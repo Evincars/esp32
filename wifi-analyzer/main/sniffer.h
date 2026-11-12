@@ -28,10 +28,14 @@ typedef enum {
     SF_ARP,
     SF_ICMP,
     SF_TCP,
+    SF_TCPDATA, /* TCP with payload: hides bare ACK/SYN/FIN segments */
     SF_UDP,
     SF_DNS,
     SF_DHCP,
-    SF_WEB,
+    SF_WEB,      /* HTTP + TLS + QUIC */
+    SF_HTTP,     /* cleartext HTTP messages */
+    SF_HTTPBODY, /* HTTP messages carrying a body (drops "200 OK" with no data, GETs...) */
+    SF_JSON,     /* HTTP messages with a JSON body */
     SF_MGMT,
     SF_EAPOL,
     SF_COUNT,
@@ -55,7 +59,7 @@ typedef struct {
     uint32_t stored;  /* frames that passed the filter */
     uint32_t dropped; /* lost to a full capture lock */
     uint64_t bytes;
-    uint32_t arp, icmp, tcp, udp, dns, dhcp, web, mgmt, data, eapol, other;
+    uint32_t arp, icmp, tcp, udp, dns, dhcp, web, http, json, mgmt, data, eapol, other;
 } sniff_stats_t;
 
 void sniffer_init(void);

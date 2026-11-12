@@ -122,8 +122,23 @@ void ui_go(ui_screen_id_t id)
     ui_load(scr, forward);
 }
 
+/* Topmost open sheet on the active screen, if any. */
+static lv_obj_t *open_sheet(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    for (int i = (int)lv_obj_get_child_count(scr) - 1; i >= 0; i--) {
+        lv_obj_t *c = lv_obj_get_child(scr, i);
+        if (lv_obj_has_flag(c, LV_OBJ_FLAG_USER_1)) return c;
+    }
+    return nullptr;
+}
+
 void ui_back(void)
 {
+    if (lv_obj_t *sheet = open_sheet()) { /* Back closes an open panel before leaving the page */
+        lv_obj_delete(sheet);
+        return;
+    }
     if (s_modal_active) { /* dismiss the keyboard back to the page that opened it */
         s_modal_active = false;
         set_current(s_modal_back);
@@ -277,6 +292,76 @@ lv_obj_t *ui_screen_create(const char *title, bool with_back)
     lv_obj_set_style_pad_all(content, 6, 0);
     lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_ACTIVE);
     return content;
+}
+
+/* ---------------- sheets (full-screen panels) ---------------- */
+
+static void on_sheet_close(lv_event_t *e)
+{
+    ui_sheet_close((lv_obj_t *)lv_event_get_target(e));
+}
+
+lv_obj_t *ui_sheet(lv_obj_t *on, const char *title, lv_obj_t **title_out)
+{
+    lv_obj_t *sh = lv_obj_create(lv_obj_get_screen(on));
+    lv_obj_remove_style_all(sh);
+    lv_obj_set_size(sh, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(sh, UI_COL_BG, 0);
+    lv_obj_set_style_bg_opa(sh, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(sh, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(sh, LV_OBJ_FLAG_CLICKABLE); /* swallow touches meant for the page below */
+    lv_obj_add_flag(sh, LV_OBJ_FLAG_USER_1);    /* marks it as a sheet */
+
+    lv_obj_t *hdr = lv_obj_create(sh);
+    lv_obj_remove_style_all(hdr);
+    lv_obj_set_size(hdr, LV_PCT(100), UI_HEADER_H);
+    lv_obj_set_style_bg_color(hdr, UI_COL_HEADER, 0);
+    lv_obj_set_style_bg_opa(hdr, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(hdr, UI_COL_ACCENT, 0);
+    lv_obj_set_style_border_width(hdr, 1, 0);
+    lv_obj_set_style_border_side(hdr, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_remove_flag(hdr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(hdr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(hdr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_left(hdr, 10, 0);
+
+    lv_obj_t *t = ui_label(hdr, &lv_font_montserrat_14, UI_COL_TEXT, title);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+    lv_obj_set_flex_grow(t, 1);
+    lv_obj_set_width(t, 1);
+    if (title_out) *title_out = t;
+
+    lv_obj_t *x = lv_button_create(hdr);
+    lv_obj_remove_style_all(x);
+    lv_obj_set_size(x, 40, UI_HEADER_H - 1);
+    lv_obj_set_style_bg_color(x, UI_COL_CARD_HI, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(x, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(x, on_sheet_close, LV_EVENT_CLICKED, nullptr);
+    lv_obj_center(ui_label(x, &lv_font_montserrat_14, UI_COL_TEXT_DIM, LV_SYMBOL_CLOSE));
+
+    lv_obj_t *body = lv_obj_create(sh);
+    lv_obj_remove_style_all(body);
+    lv_obj_set_pos(body, 0, UI_HEADER_H);
+    lv_obj_set_size(body, LV_PCT(100), UI_CONTENT_H);
+    lv_obj_set_style_pad_all(body, 6, 0);
+    lv_obj_set_style_pad_row(body, 5, 0);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_ACTIVE);
+    ui_anim_enter(body, 0);
+    return body;
+}
+
+void ui_sheet_close(lv_obj_t *child)
+{
+    lv_obj_t *o = child;
+    while (o && !lv_obj_has_flag(o, LV_OBJ_FLAG_USER_1)) o = lv_obj_get_parent(o);
+    if (o) lv_obj_delete_async(o); /* async: usually called from an event of a child */
+}
+
+lv_color_t ui_layer_color(int osi)
+{
+    static const uint32_t C[8] = {0x8A919C, 0x8A919C, 0xA371F7, 0x58A6FF, 0x3FB950, 0xD29922, 0xDB6D28, 0xF778BA};
+    return lv_color_hex(C[osi >= 1 && osi <= 7 ? osi : 0]);
 }
 
 /* ---------------- widgets ---------------- */

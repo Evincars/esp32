@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "board.h"
+#include "procs.h"
 #include "driver/temperature_sensor.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
@@ -124,6 +125,7 @@ static void sysmon_task(void *)
     for (int tick = 0;; tick++) {
         vTaskDelay(pdMS_TO_TICKS(SAMPLE_MS));
         sample(&s, prev_idle, &prev_t, tick);
+        procs_sample();
         dfs_govern(std::max(s.cpu[0], s.cpu[1]));
 
         taskENTER_CRITICAL(&s_mux);
@@ -148,6 +150,7 @@ void sysmon_init(void)
     }
 
     dfs_init();
+    procs_init();
 
     sysmon_t s = {};
     read_static(&s);

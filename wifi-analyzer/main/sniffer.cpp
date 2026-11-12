@@ -34,12 +34,15 @@ static netif_input_fn s_orig_input;
 static netif_linkoutput_fn s_orig_linkoutput;
 static bool s_hooked; /* the originals are kept after unhooking: a frame may still be in flight */
 
-static const char *FILTER_NAMES[SF_COUNT] = {"All",  "ARP",  "ICMP",      "TCP",  "UDP",
-                                             "DNS",  "DHCP", "HTTP/TLS", "Mgmt", "EAPOL"};
-static const uint32_t FILTER_MASK[SF_COUNT] = {
-    0xFFFFFFFF, PKT_C_ARP,  PKT_C_ICMP, PKT_C_TCP,  PKT_C_UDP,
-    PKT_C_DNS,  PKT_C_DHCP, PKT_C_WEB,  PKT_C_MGMT, PKT_C_EAPOL,
+static const char *FILTER_NAMES[] = {"All",      "ARP",  "ICMP",      "TCP",  "TCP data",
+                                             "UDP",      "DNS",  "DHCP",      "HTTP/TLS", "HTTP",
+                                             "HTTP body", "JSON", "Mgmt",     "EAPOL"};
+static const uint32_t FILTER_MASK[] = {
+    0xFFFFFFFF, PKT_C_ARP,  PKT_C_ICMP, PKT_C_TCP,      PKT_C_TCPDATA, PKT_C_UDP,  PKT_C_DNS,
+    PKT_C_DHCP, PKT_C_WEB,  PKT_C_HTTP, PKT_C_HTTPBODY, PKT_C_JSON,    PKT_C_MGMT, PKT_C_EAPOL,
 };
+static_assert(sizeof(FILTER_NAMES) / sizeof(FILTER_NAMES[0]) == SF_COUNT, "one name per filter");
+static_assert(sizeof(FILTER_MASK) / sizeof(FILTER_MASK[0]) == SF_COUNT, "one mask per filter");
 
 /* ---------------- ring ---------------- */
 
@@ -54,6 +57,8 @@ static void count(uint32_t cls, int len)
     if (cls & PKT_C_DNS) s_stats.dns++;
     if (cls & PKT_C_DHCP) s_stats.dhcp++;
     if (cls & PKT_C_WEB) s_stats.web++;
+    if (cls & PKT_C_HTTP) s_stats.http++;
+    if (cls & PKT_C_JSON) s_stats.json++;
     if (cls & PKT_C_MGMT) s_stats.mgmt++;
     if (cls & PKT_C_DATA) s_stats.data++;
     if (cls & PKT_C_EAPOL) s_stats.eapol++;

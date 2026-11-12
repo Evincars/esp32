@@ -20,6 +20,10 @@ enum {
     PKT_C_MGMT = 1 << 7, /* 802.11 management */
     PKT_C_DATA = 1 << 8, /* 802.11 data */
     PKT_C_EAPOL = 1 << 9,
+    PKT_C_HTTP = 1 << 10,     /* cleartext HTTP message (request or response start) */
+    PKT_C_HTTPBODY = 1 << 11, /* ... that carries body bytes in this frame */
+    PKT_C_JSON = 1 << 12,     /* ... and the body is JSON */
+    PKT_C_TCPDATA = 1 << 13,  /* TCP segment with payload (not a bare ACK/SYN/FIN) */
 };
 
 typedef struct {
@@ -53,8 +57,9 @@ void pkt_summarize(const sniff_pkt_t *p, pkt_summary_t *out);
 /* Fills up to `max` layers, lowest first; returns how many. */
 int pkt_dissect(const sniff_pkt_t *p, pkt_layer_t *layers, int max);
 const char *pkt_osi_name(int osi);
-/* Writes "off  hex bytes  ascii" lines, `per_line` bytes each. */
-void pkt_hexdump(const uint8_t *d, int len, int per_line, char *out, size_t out_len);
+/* Writes "off  hex bytes  ascii" lines, `per_line` bytes each. Offsets start at `base`
+   (for dumping one slice of a frame with its real offsets). */
+void pkt_hexdump(const uint8_t *d, int len, int per_line, char *out, size_t out_len, int base = 0);
 
 /* Extracts a readable application payload for cleartext HTTP frames (headers and,
    if present, the body - JSON is pretty-printed). Returns bytes written (0 if the

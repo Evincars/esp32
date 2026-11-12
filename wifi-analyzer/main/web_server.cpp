@@ -1,6 +1,7 @@
 #include "web_server.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -14,9 +15,11 @@
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "lwip/sockets.h"
+#include "netping.h"
 #include "oui.h"
 #include "pkt_decode.h"
 #include "portscan.h"
+#include "procs.h"
 #include "repeater.h"
 #include "sdkconfig.h"
 #include "sniffer.h"
@@ -41,6 +44,9 @@ typedef struct {
     sniff_pkt_t pkt;
     pkt_layer_t layers[PKT_MAX_LAYERS];
     char payload[3072];
+    proc_t procs[PROC_MAX];
+    uint8_t hist[PROC_HIST];
+    netping_status_t ping;
 } scratch_t;
 
 static scratch_t *W;
@@ -381,6 +387,34 @@ static uint32_t query_u32(httpd_req_t *req, const char *key, uint32_t def)
     return strtoul(v, nullptr, 10);
 }
 
+/* String query parameter, %XX- and '+'-decoded. False if missing. */
+static bool query_str(httpd_req_t *req, const char *key, char *out, size_t len)
+{
+    char q[192], v[128];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK) return false;
+    if (httpd_query_key_value(q, key, v, sizeof(v)) != ESP_OK) return false;
+    size_t k = 0;
+    for (const char *s = v; *s && k + 1 < len; s++) {
+        if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) {
+            char hex[3] = {s[1], s[2], 0};
+            out[k++] = (char)strtol(hex, nullptr, 16);
+            s += 2;
+        } else {
+            out[k++] = *s == '+' ? ' ' : *s;
+        }
+    }
+    out[k] = 0;
+    return true;
+}
+
+static esp_err_t send_json(httpd_req_t *req, const char *status, const char *body)
+{
+    if (status) httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, body);
+}
+
 static esp_err_t h_packets(httpd_req_t *req)
 {
     note_client(req);
@@ -397,8 +431,9 @@ static esp_err_t h_packets(httpd_req_t *req)
     j.fmt("\"stats\":{\"total\":%lu,\"stored\":%lu,\"bytes\":%llu,\"arp\":%lu,\"icmp\":%lu,\"tcp\":%lu,\"udp\":%lu,",
           (unsigned long)st.total, (unsigned long)st.stored, (unsigned long long)st.bytes, (unsigned long)st.arp,
           (unsigned long)st.icmp, (unsigned long)st.tcp, (unsigned long)st.udp);
-    j.fmt("\"dns\":%lu,\"dhcp\":%lu,\"web\":%lu,\"mgmt\":%lu,\"data\":%lu,\"eapol\":%lu,\"other\":%lu},",
-          (unsigned long)st.dns, (unsigned long)st.dhcp, (unsigned long)st.web, (unsigned long)st.mgmt,
+    j.fmt("\"dns\":%lu,\"dhcp\":%lu,\"web\":%lu,\"http\":%lu,\"json\":%lu,", (unsigned long)st.dns,
+          (unsigned long)st.dhcp, (unsigned long)st.web, (unsigned long)st.http, (unsigned long)st.json);
+    j.fmt("\"mgmt\":%lu,\"data\":%lu,\"eapol\":%lu,\"other\":%lu},", (unsigned long)st.mgmt,
           (unsigned long)st.data, (unsigned long)st.eapol, (unsigned long)st.other);
 
     /* oldest first, at most 60 frames newer than `since` */
@@ -409,9 +444,10 @@ static esp_err_t h_packets(httpd_req_t *req)
     for (uint32_t seq = first; seq <= last && seq != 0; seq++) {
         if (!sniffer_get(seq, &pkt)) continue;
         pkt_summarize(&pkt, &sum);
-        j.fmt("%s{\"seq\":%lu,\"t\":%lu,\"len\":%u,\"dir\":\"%s\",\"osi\":%d,", comma ? "," : "",
-              (unsigned long)seq, (unsigned long)pkt.t_ms, pkt.len,
-              pkt.src == SNIFF_SRC_TX ? "tx" : pkt.src == SNIFF_SRC_RX ? "rx" : "air", sum.top_osi);
+        j.fmt("%s{\"seq\":%lu,\"t\":%lu,\"len\":%u,\"dir\":\"%s\",\"osi\":%d,\"c\":%lu,\"rssi\":%d,",
+              comma ? "," : "", (unsigned long)seq, (unsigned long)pkt.t_ms, pkt.len,
+              pkt.src == SNIFF_SRC_TX ? "tx" : pkt.src == SNIFF_SRC_RX ? "rx" : "air", sum.top_osi,
+              (unsigned long)sum.cls, pkt.rssi);
         j.kv_str("proto", sum.proto);
         j.raw(",");
         j.kv_str("src", sum.src);
@@ -438,8 +474,20 @@ static esp_err_t h_packet(httpd_req_t *req)
         return httpd_resp_sendstr(req, "{\"error\":\"packet no longer in the buffer\"}");
     }
     int n = pkt_dissect(&pkt, layers, PKT_MAX_LAYERS);
+    pkt_summary_t sum;
+    pkt_summarize(&pkt, &sum);
     Json j(req);
-    j.fmt("{\"seq\":%lu,\"len\":%u,\"caplen\":%u,\"layers\":[", (unsigned long)seq, pkt.len, pkt.caplen);
+    j.fmt("{\"seq\":%lu,\"len\":%u,\"caplen\":%u,\"cap_limit\":%d,\"t\":%lu,\"c\":%lu,\"dir\":\"%s\",",
+          (unsigned long)seq, pkt.len, pkt.caplen, SNIFF_CAP, (unsigned long)pkt.t_ms, (unsigned long)sum.cls,
+          pkt.src == SNIFF_SRC_TX ? "tx" : pkt.src == SNIFF_SRC_RX ? "rx" : "air");
+    j.kv_str("proto", sum.proto);
+    j.raw(",");
+    j.kv_str("src", sum.src);
+    j.raw(",");
+    j.kv_str("dst", sum.dst);
+    j.raw(",");
+    j.kv_str("info", sum.info);
+    j.raw(",\"layers\":[");
     for (int i = 0; i < n; i++) {
         const pkt_layer_t &l = layers[i];
         j.fmt("%s{\"osi\":%d,\"osi_name\":\"%s\",\"off\":%u,\"len\":%u,", i ? "," : "", l.osi, pkt_osi_name(l.osi),
@@ -468,6 +516,122 @@ static esp_err_t h_packet(httpd_req_t *req)
     return j.finish();
 }
 
+/* ---------------- processes ---------------- */
+
+static void json_proc(Json &j, const proc_t &p)
+{
+    j.fmt("{\"id\":%lu,", (unsigned long)p.id);
+    j.kv_str("name", p.name);
+    j.fmt(",\"cpu\":%u,\"st\":\"%s\",\"stat\":\"%c\",\"core\":%d,\"prio\":%u,\"base\":%u,", p.cpu,
+          procs_state_name(&p), procs_state_letter(&p), p.core, p.prio, p.base_prio);
+    j.fmt("\"stack\":%lu,\"rt\":%llu,\"idle\":%s,\"sys\":%s,\"stopped\":%s}", (unsigned long)p.stack_free,
+          (unsigned long long)p.runtime_us, p.idle ? "true" : "false", p.system ? "true" : "false",
+          p.stopped ? "true" : "false");
+}
+
+/* GET /api/tasks[?id=N]: the process table; with id, also that task's details + CPU history */
+static esp_err_t h_tasks(httpd_req_t *req)
+{
+    note_client(req);
+    uint32_t interval = 0;
+    int n = procs_list(W->procs, PROC_MAX, &interval);
+    uint32_t id = query_u32(req, "id", 0);
+    sysmon_t s;
+    sysmon_get(&s);
+    Json j(req);
+    j.fmt("{\"interval_us\":%lu,\"uptime\":%lu,\"cpu\":[%.1f,%.1f],\"mhz\":%lu,\"tasks\":[", (unsigned long)interval,
+          (unsigned long)s.uptime_s, s.cpu[0], s.cpu[1], (unsigned long)s.cpu_freq_mhz);
+    for (int i = 0; i < n; i++) {
+        if (i) j.raw(",");
+        json_proc(j, W->procs[i]);
+    }
+    j.raw("]");
+    if (id) {
+        const proc_t *p = nullptr;
+        for (int i = 0; i < n; i++)
+            if (W->procs[i].id == id) p = &W->procs[i];
+        if (p) {
+            j.raw(",\"task\":");
+            json_proc(j, *p);
+            j.fmt(",\"handle\":\"0x%08lx\",\"stack_base\":\"0x%08lx\",\"hist\":[", (unsigned long)p->handle,
+                  (unsigned long)p->stack_base);
+            int h = procs_history(id, W->hist, PROC_HIST);
+            for (int i = 0; i < h; i++) j.fmt("%s%u", i ? "," : "", W->hist[i]);
+            j.raw("]");
+        } else {
+            j.raw(",\"task\":null");
+        }
+    }
+    j.raw("}");
+    return j.finish();
+}
+
+/* POST /api/task?id=N&op=stop|cont|kill */
+static esp_err_t h_task_op(httpd_req_t *req)
+{
+    note_client(req);
+    char op[8] = "";
+    uint32_t id = query_u32(req, "id", 0);
+    query_str(req, "op", op, sizeof(op));
+    proc_op_t o;
+    if (strcmp(op, "stop") == 0) o = PROC_OP_STOP;
+    else if (strcmp(op, "cont") == 0) o = PROC_OP_CONT;
+    else if (strcmp(op, "kill") == 0) o = PROC_OP_KILL;
+    else return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be stop, cont or kill\"}");
+    const char *err = procs_signal(id, o);
+    if (!err) return send_json(req, nullptr, "{\"ok\":true}");
+    char body[96];
+    snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", err);
+    return send_json(req, "409 Conflict", body);
+}
+
+/* ---------------- ping ---------------- */
+
+static esp_err_t h_ping(httpd_req_t *req)
+{
+    note_client(req);
+    netping_status_t &p = W->ping;
+    netping_status(&p);
+    Json j(req);
+    j.fmt("{\"running\":%s,\"resolving\":%s,", p.running ? "true" : "false", p.resolving ? "true" : "false");
+    j.kv_str("target", p.target);
+    j.raw(",");
+    j.kv_str("ip", p.ip);
+    j.raw(",");
+    j.kv_str("error", p.error);
+    j.fmt(",\"count\":%d,\"sent\":%lu,\"received\":%lu,\"last\":%lu,\"min\":%lu,\"max\":%lu,\"avg\":%lu,\"ttl\":%d,",
+          p.count, (unsigned long)p.sent, (unsigned long)p.received, (unsigned long)p.last_ms,
+          (unsigned long)p.min_ms, (unsigned long)p.max_ms, p.received ? (unsigned long)(p.sum_ms / p.received) : 0UL,
+          p.last_ttl);
+    j.raw("\"hist\":[");
+    for (int i = 0; i < p.nhist; i++) j.fmt("%s%d", i ? "," : "", p.hist[i]);
+    j.raw("],\"lines\":[");
+    for (int i = 0; i < p.nlines; i++) {
+        if (i) j.raw(",");
+        j.str(p.lines[i]);
+    }
+    j.raw("]}");
+    return j.finish();
+}
+
+/* POST /api/ping?host=H[&count=N] starts, POST /api/ping?stop=1 stops */
+static esp_err_t h_ping_op(httpd_req_t *req)
+{
+    note_client(req);
+    if (query_u32(req, "stop", 0)) {
+        netping_stop();
+        return send_json(req, nullptr, "{\"ok\":true}");
+    }
+    char host[64];
+    if (!query_str(req, "host", host, sizeof(host))) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"host missing\"}");
+    int count = (int)std::min<uint32_t>(query_u32(req, "count", 4), 1000);
+    const char *err = netping_start(host, count);
+    if (!err) return send_json(req, nullptr, "{\"ok\":true}");
+    char body[96];
+    snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", err);
+    return send_json(req, "409 Conflict", body);
+}
+
 static esp_err_t h_scan(httpd_req_t *req)
 {
     note_client(req);
@@ -486,7 +650,7 @@ bool web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.max_open_sockets = 4;
-    cfg.max_uri_handlers = 12;
+    cfg.max_uri_handlers = 16;
     cfg.lru_purge_enable = true;
     cfg.core_id = 0;
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
@@ -503,6 +667,10 @@ bool web_server_start(void)
         {"/api/packets", HTTP_GET, h_packets, nullptr},
         {"/api/packet", HTTP_GET, h_packet, nullptr},
         {"/api/scan", HTTP_POST, h_scan, nullptr},
+        {"/api/tasks", HTTP_GET, h_tasks, nullptr},
+        {"/api/task", HTTP_POST, h_task_op, nullptr},
+        {"/api/ping", HTTP_GET, h_ping, nullptr},
+        {"/api/ping", HTTP_POST, h_ping_op, nullptr},
     };
     for (const httpd_uri_t &u : uris) httpd_register_uri_handler(s_server, &u);
     ESP_LOGI(TAG, "dashboard listening on port %d", cfg.server_port);

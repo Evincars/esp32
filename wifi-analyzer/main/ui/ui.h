@@ -106,6 +106,14 @@ lv_obj_t *ui_signal_bars(lv_obj_t *parent, int rssi);
 void ui_signal_bars_set(lv_obj_t *bars, int rssi);
 lv_color_t ui_rssi_color(int rssi);
 void ui_fmt_mac(char *buf, size_t len, const uint8_t mac[6]);
+/* Full-screen panel over the screen `on` belongs to (deleted with that screen), with
+   a title bar and a close button; Back / BOOT close it first. Returns the scrollable
+   body (flex column). `title_out`, if given, receives the title label. */
+lv_obj_t *ui_sheet(lv_obj_t *on, const char *title, lv_obj_t **title_out = nullptr);
+/* Closes the sheet that `child` is part of. */
+void ui_sheet_close(lv_obj_t *child);
+/* Fixed per-OSI-layer colors (1..7), shared by the packet views. */
+lv_color_t ui_layer_color(int osi);
 /* Simple yes/no dialog; `on_yes` runs when the confirm button is pressed. */
 void ui_confirm(const char *title, const char *text, const char *yes, lv_color_t yes_color, void (*on_yes)(void));
 

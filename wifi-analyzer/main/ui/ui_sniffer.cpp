@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "netping.h"
 #include "pkt_decode.h"
 #include "sniffer.h"
 #include "ui.h"
@@ -10,13 +12,16 @@
 
 #define ROWS 40
 #define ROW_H 28
-#define TOOLBAR_H 26
-#define LIST_Y 46
+#define TOOLBAR_H 24
+#define LIST_Y 42
+#define COL0_W 40 /* direction / signal + time column */
 
 static sniff_mode_t s_mode = SNIFF_MODE_LAN; /* survives screen rebuilds */
+static char s_ping_target[64];
+static bool s_open_ping; /* show the ping panel when the sniffer screen is rebuilt */
 
 static struct {
-    lv_obj_t *mode_btn, *filter_dd, *ch_btn, *run_btn, *stats, *list, *empty;
+    lv_obj_t *mode_btn, *filter_dd, *ch_btn, *ping_btn, *run_btn, *stats, *list, *empty;
     lv_obj_t *rows[ROWS];
     uint32_t row_seq[ROWS];
     int nrows;
@@ -31,8 +36,10 @@ typedef struct {
     sniff_pkt_t row_pkt;
     sniff_pkt_t detail;
     pkt_layer_t layers[PKT_MAX_LAYERS];
-    char dump[3200];
+    int nlayers;
+    char dump[5200]; /* a full 1024-byte frame at 8 bytes per line */
     char payload[3072];
+    netping_status_t ping;
 } scratch_t;
 
 static scratch_t *W;
@@ -42,13 +49,15 @@ static void scratch_init(void)
     if (!W) W = (scratch_t *)heap_caps_calloc_prefer(1, sizeof(scratch_t), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
 }
 
+static void open_ping_sheet(lv_obj_t *on);
+
 /* ---------------- toolbar ---------------- */
 
 static lv_obj_t *small_button(lv_obj_t *parent, const char *text, bool filled)
 {
     lv_obj_t *b = filled ? ui_button(parent, text, UI_COL_ACCENT) : ui_button_outline(parent, text);
     lv_obj_set_height(b, TOOLBAR_H);
-    lv_obj_set_style_pad_hor(b, 6, 0);
+    lv_obj_set_style_pad_hor(b, 3, 0);
     lv_obj_set_style_pad_ver(b, 0, 0);
     lv_obj_set_style_text_font(lv_obj_get_child(b, 0), &lv_font_montserrat_12, 0);
     return b;
@@ -63,14 +72,18 @@ static void refresh_toolbar(void)
 {
     bool running = sniffer_running();
     set_btn_text(S.mode_btn, s_mode == SNIFF_MODE_LAN ? "LAN" : "802.11");
-    set_btn_text(S.run_btn, running ? "Stop" : "Start");
+    set_btn_text(S.run_btn, running ? LV_SYMBOL_STOP " Stop" : LV_SYMBOL_PLAY " Start");
     lv_obj_set_style_bg_color(S.run_btn, running ? UI_COL_BAD : UI_COL_ACCENT, 0);
     char ch[12];
-    snprintf(ch, sizeof(ch), "ch %d", sniffer_channel());
+    snprintf(ch, sizeof(ch), "ch%d", sniffer_channel());
     set_btn_text(S.ch_btn, ch);
     bool can_hop = s_mode == SNIFF_MODE_AIR && wifi_mgr_state() != WIFI_ST_CONNECTED;
     if (can_hop) lv_obj_remove_state(S.ch_btn, LV_STATE_DISABLED);
     else lv_obj_add_state(S.ch_btn, LV_STATE_DISABLED);
+    /* the ping button lights up while a ping runs */
+    bool pinging = netping_active();
+    lv_obj_set_style_border_color(S.ping_btn, pinging ? UI_COL_GOOD : UI_COL_BORDER, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(S.ping_btn, 0), pinging ? UI_COL_GOOD : UI_COL_TEXT, 0);
 }
 
 static bool start_capture(void)
@@ -121,6 +134,41 @@ static void on_filter(lv_event_t *e)
     on_clear(e);
 }
 
+/* ---------------- ping ---------------- */
+
+static void on_ping_target(const char *text, void *)
+{
+    const char *err = netping_start(text, 10);
+    if (err) ui_toast(err, UI_COL_BAD);
+    else strlcpy(s_ping_target, text, sizeof(s_ping_target));
+    s_open_ping = err == nullptr;
+    ui_go(UI_SCR_SNIFFER);
+}
+
+static void ask_ping_target(void)
+{
+    char init[64];
+    strlcpy(init, s_ping_target, sizeof(init));
+    if (!init[0]) { /* default to the gateway */
+        wifi_conn_info_t w;
+        if (wifi_mgr_conn_info(&w)) {
+            esp_ip4_addr_t gw = {w.ip.gw.addr};
+            snprintf(init, sizeof(init), IPSTR, IP2STR(&gw));
+        }
+    }
+    ui_text_input("Ping", "IP address or host name", init, false, on_ping_target, nullptr, UI_SCR_SNIFFER);
+}
+
+static void on_ping(lv_event_t *e)
+{
+    if (wifi_mgr_state() != WIFI_ST_CONNECTED) {
+        ui_toast("Ping needs a Wi-Fi connection", UI_COL_ACCENT);
+        return;
+    }
+    if (netping_active()) open_ping_sheet((lv_obj_t *)lv_event_get_target(e));
+    else ask_ping_target();
+}
+
 /* ---------------- packet list ---------------- */
 
 static void on_row_clicked(lv_event_t *e)
@@ -141,19 +189,35 @@ static lv_obj_t *make_row(int i)
     lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_add_event_cb(row, on_row_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
 
-    lv_obj_t *no = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT_DIM, ""); /* child 0 */
-    lv_obj_set_pos(no, 0, 1);
+    /* child 0: direction + length (LAN) or signal (802.11) */
+    lv_obj_t *dir = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
+    lv_label_set_long_mode(dir, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(dir, COL0_W);
+    lv_obj_set_pos(dir, 0, 1);
     lv_obj_t *proto = ui_label(row, &lv_font_montserrat_12, UI_COL_TEXT, ""); /* child 1 */
-    lv_obj_set_pos(proto, 36, 0);
+    lv_obj_set_pos(proto, COL0_W + 2, 0);
     lv_obj_t *addr = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT, ""); /* child 2 */
     lv_label_set_long_mode(addr, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(addr, 200);
-    lv_obj_set_pos(addr, 104, 1);
+    lv_obj_set_width(addr, 196);
+    lv_obj_set_pos(addr, 108, 1);
     lv_obj_t *info = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT_DIM, ""); /* child 3 */
     lv_label_set_long_mode(info, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(info, 268);
-    lv_obj_set_pos(info, 36, 14);
+    lv_obj_set_width(info, 262);
+    lv_obj_set_pos(info, COL0_W + 2, 14);
+    lv_obj_t *t = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT_DIM, ""); /* child 4: time */
+    lv_label_set_long_mode(t, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(t, COL0_W);
+    lv_obj_set_pos(t, 0, 14);
     return row;
+}
+
+/* "+1.23s" / "+12.3s" / "+123s" / "+12m": short enough for the first column */
+static void fmt_reltime(char *buf, size_t len, uint32_t ms)
+{
+    if (ms < 10000) snprintf(buf, len, "%lu.%02lus", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000 / 10));
+    else if (ms < 100000) snprintf(buf, len, "%lu.%lus", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000 / 100));
+    else if (ms < 1000000) snprintf(buf, len, "%lus", (unsigned long)(ms / 1000));
+    else snprintf(buf, len, "%lum", (unsigned long)(ms / 60000));
 }
 
 static void fill_row(int i, const sniff_pkt_t *p)
@@ -162,10 +226,24 @@ static void fill_row(int i, const sniff_pkt_t *p)
     pkt_summarize(p, &sum);
     lv_obj_t *row = S.rows[i];
     S.row_seq[i] = p->seq;
-    lv_label_set_text_fmt(lv_obj_get_child(row, 0), "%lu", (unsigned long)p->seq);
+
+    lv_obj_t *dir = lv_obj_get_child(row, 0);
+    if (p->src == SNIFF_SRC_AIR) {
+        lv_label_set_text_fmt(dir, "%ddBm", p->rssi);
+        lv_obj_set_style_text_color(dir, ui_rssi_color(p->rssi), 0);
+    } else {
+        bool tx = p->src == SNIFF_SRC_TX;
+        lv_label_set_text_fmt(dir, "%s%u", tx ? LV_SYMBOL_UP : LV_SYMBOL_DOWN, p->len);
+        lv_obj_set_style_text_color(dir, tx ? UI_COL_ACCENT : UI_COL_GOOD, 0);
+    }
+    char t[12];
+    fmt_reltime(t, sizeof(t), p->t_ms);
+    lv_label_set_text(lv_obj_get_child(row, 4), t);
+
     lv_obj_t *proto = lv_obj_get_child(row, 1);
-    lv_label_set_text(proto, sum.proto);
-    lv_obj_set_style_text_color(proto, sum.top_osi >= 5 ? UI_COL_ACCENT : sum.top_osi == 4 ? UI_COL_GOOD : UI_COL_TEXT, 0);
+    bool json = sum.cls & PKT_C_JSON;
+    lv_label_set_text(proto, json ? "HTTP {}" : sum.proto);
+    lv_obj_set_style_text_color(proto, json ? UI_COL_GOOD : sum.top_osi >= 5 ? UI_COL_ACCENT : sum.top_osi == 4 ? UI_COL_TEXT : UI_COL_TEXT_DIM, 0);
     lv_label_set_text_fmt(lv_obj_get_child(row, 2), "%s > %s", sum.src, sum.dst);
     lv_label_set_text(lv_obj_get_child(row, 3), sum.info[0] ? sum.info : "-");
     lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
@@ -204,12 +282,14 @@ static void poll(lv_timer_t *)
                               (unsigned long)S.rate, (unsigned long)(st.bytes / 1024), (unsigned long)st.mgmt,
                               (unsigned long)st.data, (unsigned long)st.eapol);
     } else {
-        lv_label_set_text_fmt(S.stats, "%lu frames  %lu/s  %lu KB   TCP %lu  UDP %lu  ARP %lu  DNS %lu",
+        lv_label_set_text_fmt(S.stats, "%lu fr  %lu/s  %lu KB  TCP %lu  UDP %lu  DNS %lu  HTTP %lu  JSON %lu",
                               (unsigned long)st.total, (unsigned long)S.rate, (unsigned long)(st.bytes / 1024),
-                              (unsigned long)st.tcp, (unsigned long)st.udp, (unsigned long)st.arp, (unsigned long)st.dns);
+                              (unsigned long)st.tcp, (unsigned long)st.udp, (unsigned long)st.dns,
+                              (unsigned long)st.http, (unsigned long)st.json);
     }
 
     refresh_list();
+    refresh_toolbar();
     bool any = S.nrows && !lv_obj_has_flag(S.rows[0], LV_OBJ_FLAG_HIDDEN);
     if (any) {
         lv_obj_add_flag(S.empty, LV_OBJ_FLAG_HIDDEN);
@@ -233,35 +313,41 @@ lv_obj_t *ui_sniffer_create(void)
     lv_obj_remove_style_all(bar);
     lv_obj_set_size(bar, LV_PCT(100), TOOLBAR_H);
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(bar, 4, 0);
+    lv_obj_set_style_pad_column(bar, 3, 0);
 
     S.mode_btn = small_button(bar, "", false);
-    lv_obj_set_width(S.mode_btn, 58);
+    lv_obj_set_width(S.mode_btn, 46);
     lv_obj_add_event_cb(S.mode_btn, on_mode, LV_EVENT_CLICKED, nullptr);
 
     S.filter_dd = lv_dropdown_create(bar);
-    char opts[96] = "";
+    char opts[200] = "";
     for (int i = 0; i < SF_COUNT; i++) {
         strlcat(opts, sniffer_filter_name((sniff_filter_t)i), sizeof(opts));
         if (i < SF_COUNT - 1) strlcat(opts, "\n", sizeof(opts));
     }
     lv_dropdown_set_options(S.filter_dd, opts);
     lv_dropdown_set_selected(S.filter_dd, sniffer_filter());
-    lv_obj_set_size(S.filter_dd, 92, TOOLBAR_H);
+    lv_obj_set_size(S.filter_dd, 86, TOOLBAR_H);
     lv_obj_set_style_pad_ver(S.filter_dd, 4, 0);
+    lv_obj_set_style_pad_hor(S.filter_dd, 6, 0);
     lv_obj_set_style_radius(S.filter_dd, 3, 0);
     lv_obj_set_style_bg_color(S.filter_dd, UI_COL_CARD, 0);
     lv_obj_set_style_border_color(S.filter_dd, UI_COL_BORDER, 0);
     lv_obj_set_style_text_font(S.filter_dd, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(lv_dropdown_get_list(S.filter_dd), &lv_font_montserrat_12, 0);
     lv_obj_add_event_cb(S.filter_dd, on_filter, LV_EVENT_VALUE_CHANGED, nullptr);
 
     S.ch_btn = small_button(bar, "", false);
-    lv_obj_set_width(S.ch_btn, 46);
+    lv_obj_set_width(S.ch_btn, 36);
     lv_obj_add_event_cb(S.ch_btn, on_channel, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t *clear = small_button(bar, "Clear", false);
-    lv_obj_set_width(clear, 44);
+    lv_obj_t *clear = small_button(bar, LV_SYMBOL_TRASH, false);
+    lv_obj_set_width(clear, 26);
     lv_obj_add_event_cb(clear, on_clear, LV_EVENT_CLICKED, nullptr);
+
+    S.ping_btn = small_button(bar, "Ping", false);
+    lv_obj_set_width(S.ping_btn, 36);
+    lv_obj_add_event_cb(S.ping_btn, on_ping, LV_EVENT_CLICKED, nullptr);
 
     S.run_btn = small_button(bar, "", true);
     lv_obj_set_flex_grow(S.run_btn, 1);
@@ -270,7 +356,7 @@ lv_obj_t *ui_sniffer_create(void)
     S.stats = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
     lv_label_set_long_mode(S.stats, LV_LABEL_LONG_DOT);
     lv_obj_set_width(S.stats, LV_PCT(100));
-    lv_obj_align(S.stats, LV_ALIGN_TOP_LEFT, 0, TOOLBAR_H + 5);
+    lv_obj_align(S.stats, LV_ALIGN_TOP_LEFT, 0, TOOLBAR_H + 3);
 
     S.list = lv_obj_create(content);
     lv_obj_remove_style_all(S.list);
@@ -290,7 +376,160 @@ lv_obj_t *ui_sniffer_create(void)
     refresh_toolbar();
     lv_timer_t *t = ui_screen_timer(content, poll, 500, nullptr);
     poll(t);
+    if (s_open_ping) {
+        s_open_ping = false;
+        open_ping_sheet(content);
+    }
     return lv_obj_get_screen(content);
+}
+
+/* ---------------- ping panel ---------------- */
+
+static struct {
+    lv_obj_t *body, *title, *val[4], *rtt, *chart, *log, *again;
+    lv_chart_series_t *ser;
+    uint32_t shown_lines;
+} PG;
+
+static void on_ping_delete(lv_event_t *)
+{
+    PG.body = nullptr;
+}
+
+static void on_ping_again(lv_event_t *)
+{
+    if (netping_active()) {
+        netping_stop();
+        return;
+    }
+    char tgt[64];
+    strlcpy(tgt, W->ping.target[0] ? W->ping.target : s_ping_target, sizeof(tgt)); /* may have come from the web */
+    const char *err = netping_start(tgt, 10);
+    if (err) ui_toast(err, UI_COL_BAD);
+}
+
+static void on_ping_target_btn(lv_event_t *)
+{
+    netping_stop();
+    ask_ping_target();
+}
+
+static void ping_update(lv_timer_t *)
+{
+    if (!PG.body) return;
+    netping_status_t &st = W->ping;
+    netping_status(&st);
+
+    lv_label_set_text_fmt(PG.title, "Ping %s", st.ip[0] ? st.ip : st.target);
+    uint32_t lost = st.sent > st.received ? st.sent - st.received : 0;
+    unsigned loss = st.sent ? (unsigned)(lost * 100 / st.sent) : 0;
+    lv_label_set_text_fmt(PG.val[0], "%lu", (unsigned long)st.sent);
+    lv_label_set_text_fmt(PG.val[1], "%lu", (unsigned long)st.received);
+    lv_label_set_text_fmt(PG.val[2], "%u%%", loss);
+    lv_obj_set_style_text_color(PG.val[2], !st.sent ? UI_COL_TEXT_DIM : loss == 0 ? UI_COL_GOOD : loss < 50 ? UI_COL_ACCENT : UI_COL_BAD, 0);
+    if (st.received) lv_label_set_text_fmt(PG.val[3], "%lu", (unsigned long)(st.sum_ms / st.received));
+    else lv_label_set_text(PG.val[3], "-");
+
+    if (st.error[0]) lv_label_set_text(PG.rtt, st.error);
+    else if (st.resolving) lv_label_set_text_fmt(PG.rtt, "resolving %s...", st.target);
+    else if (st.received)
+        lv_label_set_text_fmt(PG.rtt, "rtt min %lu / avg %lu / max %lu ms    last %lu ms, ttl %d", (unsigned long)st.min_ms,
+                              (unsigned long)(st.sum_ms / st.received), (unsigned long)st.max_ms,
+                              (unsigned long)st.last_ms, st.last_ttl);
+    else lv_label_set_text(PG.rtt, st.running ? "waiting for replies..." : "");
+    lv_obj_set_style_text_color(PG.rtt, st.error[0] ? UI_COL_BAD : UI_COL_TEXT_DIM, 0);
+
+    int maxv = 10;
+    for (int i = 0; i < st.nhist; i++) maxv = std::max<int>(maxv, st.hist[i]);
+    lv_chart_set_range(PG.chart, LV_CHART_AXIS_PRIMARY_Y, 0, maxv + maxv / 5);
+    for (int i = 0; i < NETPING_HIST; i++) {
+        int k = i - (NETPING_HIST - st.nhist);
+        int v = k >= 0 ? st.hist[k] : LV_CHART_POINT_NONE;
+        lv_chart_set_value_by_id(PG.chart, PG.ser, i, v < 0 ? LV_CHART_POINT_NONE : v);
+    }
+    lv_chart_refresh(PG.chart);
+
+    if (st.total_lines != PG.shown_lines) {
+        PG.shown_lines = st.total_lines;
+        char *buf = W->dump;
+        size_t k = 0;
+        buf[0] = 0;
+        for (int i = 0; i < st.nlines; i++) k += snprintf(buf + k, sizeof(W->dump) - k, "%s%s", i ? "\n" : "", st.lines[i]);
+        lv_label_set_text(PG.log, buf);
+    }
+
+    bool active = st.running || st.resolving;
+    set_btn_text(PG.again, active ? LV_SYMBOL_STOP "  Stop" : LV_SYMBOL_REFRESH "  Again");
+    lv_obj_set_style_bg_color(PG.again, active ? UI_COL_BAD : UI_COL_ACCENT, 0);
+}
+
+static void open_ping_sheet(lv_obj_t *on)
+{
+    scratch_init();
+    memset(&PG, 0, sizeof(PG));
+    PG.body = ui_sheet(on, "Ping", &PG.title);
+    lv_obj_add_event_cb(PG.body, on_ping_delete, LV_EVENT_DELETE, nullptr);
+
+    /* sent / received / loss / avg tiles */
+    lv_obj_t *tiles = lv_obj_create(PG.body);
+    lv_obj_remove_style_all(tiles);
+    lv_obj_set_size(tiles, LV_PCT(100), 36);
+    lv_obj_set_flex_flow(tiles, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(tiles, 4, 0);
+    static const char *CAPS[4] = {"SENT", "RECEIVED", "LOSS", "AVG MS"};
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *c = ui_card(tiles);
+        lv_obj_set_height(c, 36);
+        lv_obj_set_flex_grow(c, 1);
+        lv_obj_set_style_pad_all(c, 3, 0);
+        lv_obj_t *cap = ui_label(c, &lv_font_montserrat_10, UI_COL_TEXT_DIM, CAPS[i]);
+        lv_obj_align(cap, LV_ALIGN_TOP_LEFT, 0, 0);
+        PG.val[i] = ui_label(c, &lv_font_montserrat_14, i == 1 ? UI_COL_GOOD : UI_COL_TEXT, "-");
+        lv_obj_align(PG.val[i], LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    }
+
+    PG.rtt = ui_label(PG.body, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
+    lv_label_set_long_mode(PG.rtt, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(PG.rtt, LV_PCT(100));
+
+    PG.chart = lv_chart_create(PG.body);
+    lv_obj_set_size(PG.chart, LV_PCT(100), 44);
+    lv_chart_set_type(PG.chart, LV_CHART_TYPE_BAR);
+    lv_chart_set_point_count(PG.chart, NETPING_HIST);
+    lv_chart_set_div_line_count(PG.chart, 2, 0);
+    lv_obj_set_style_bg_color(PG.chart, UI_COL_CARD, 0);
+    lv_obj_set_style_border_color(PG.chart, UI_COL_BORDER, 0);
+    lv_obj_set_style_border_width(PG.chart, 1, 0);
+    lv_obj_set_style_radius(PG.chart, UI_RADIUS, 0);
+    lv_obj_set_style_pad_all(PG.chart, 3, 0);
+    lv_obj_set_style_pad_column(PG.chart, 2, 0);
+    lv_obj_set_style_line_color(PG.chart, UI_COL_BORDER, LV_PART_MAIN);
+    PG.ser = lv_chart_add_series(PG.chart, UI_COL_GOOD, LV_CHART_AXIS_PRIMARY_Y);
+
+    lv_obj_t *btns = lv_obj_create(PG.body);
+    lv_obj_remove_style_all(btns);
+    lv_obj_set_size(btns, LV_PCT(100), 28);
+    lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(btns, 6, 0);
+    PG.again = ui_button(btns, "", UI_COL_ACCENT);
+    lv_obj_set_flex_grow(PG.again, 1);
+    lv_obj_set_height(PG.again, 28);
+    lv_obj_add_event_cb(PG.again, on_ping_again, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *tgt = ui_button_outline(btns, LV_SYMBOL_EDIT "  Target");
+    lv_obj_set_flex_grow(tgt, 1);
+    lv_obj_set_height(tgt, 28);
+    lv_obj_add_event_cb(tgt, on_ping_target_btn, LV_EVENT_CLICKED, nullptr);
+
+    lv_obj_t *lc = ui_card(PG.body);
+    lv_obj_set_size(lc, LV_PCT(100), LV_SIZE_CONTENT);
+    PG.log = ui_label(lc, &lv_font_montserrat_10, UI_COL_TEXT, "");
+    lv_label_set_long_mode(PG.log, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(PG.log, LV_PCT(100));
+    lv_obj_set_style_text_line_space(PG.log, 2, 0);
+
+    PG.shown_lines = UINT32_MAX;
+    lv_timer_t *t = ui_screen_timer(PG.body, ping_update, 500, nullptr);
+    ping_update(t);
 }
 
 /* ---------------- packet detail ---------------- */
@@ -308,70 +547,297 @@ void ui_packet_open(uint32_t seq)
     ui_go(UI_SCR_PACKET);
 }
 
-/* Builds a short OSI/TCP-IP encapsulation explainer for the current frame. */
-static void osi_help_text(char *out, size_t cap)
+/* The frame split into consecutive byte ranges, one per protocol header (plus the
+   innermost payload and any trailing padding), from the dissected layer offsets. */
+typedef struct {
+    int off, len, osi;
+    const char *name;
+} sect_t;
+
+#define MAX_SECT (PKT_MAX_LAYERS + 2)
+static const char PAD_NAME[] = "padding / trailer";
+
+static int build_sections(sect_t *out)
 {
-    const uint8_t *d = s_detail.data;
-    int n = s_detail.caplen;
-    size_t k = 0;
-    k += snprintf(out + k, cap - k,
-                  "The %u-byte frame is built in layers: the app message is wrapped\n"
-                  "in a transport segment, in a network packet, in a link frame.\n\n",
-                  s_detail.len);
-    int off = 0;
-    if (s_detail.src == SNIFF_SRC_AIR || n < 14) {
-        k += snprintf(out + k, cap - k, "L2  802.11 radio frame\nL7  payload\n");
-    } else {
-        uint16_t et = d[12] << 8 | d[13];
-        off = 14;
-        if (et == 0x8100 && n >= 18) { et = d[16] << 8 | d[17]; off = 18; }
-        k += snprintf(out + k, cap - k, "L2  Ethernet frame      %d B header\n", off);
-        if (et == 0x0800 && n >= off + 20) {
-            int ihl = (d[off] & 0x0F) * 4, proto = d[off + 9], l4 = off + ihl;
-            k += snprintf(out + k, cap - k, "L3  IPv4 packet         %d B header\n", ihl);
-            if (proto == 6 && n >= l4 + 20) {
-                int doff = (d[l4 + 12] >> 4) * 4;
-                k += snprintf(out + k, cap - k, "L4  TCP segment         %d B header\n", doff);
-                off = l4 + doff;
-            } else if (proto == 17) {
-                k += snprintf(out + k, cap - k, "L4  UDP datagram        8 B header\n");
-                off = l4 + 8;
-            } else {
-                off = l4;
-            }
-        } else if (et == 0x86DD) {
-            k += snprintf(out + k, cap - k, "L3  IPv6 packet         40 B header\n");
-            off += 40;
-        } else if (et == 0x0806) {
-            k += snprintf(out + k, cap - k, "L3  ARP packet\n");
-            off = s_detail.len;
+    int cap = s_detail.caplen;
+    int bound[PKT_MAX_LAYERS], idx[PKT_MAX_LAYERS], nb = 0, end = 0;
+    for (int i = 0; i < W->nlayers; i++) {
+        const pkt_layer_t &ly = s_layers[i];
+        if (ly.osi < 2 || ly.off >= cap) continue;
+        end = std::max(end, ly.off + ly.len);
+        int j = 0;
+        while (j < nb && bound[j] != ly.off) j++;
+        if (j < nb) {
+            idx[j] = i; /* same start: the deeper layer names the range */
+        } else {
+            bound[nb] = ly.off;
+            idx[nb++] = i;
         }
-        int app = (int)s_detail.len - off;
-        if (app > 0) k += snprintf(out + k, cap - k, "L7  application data    %d B\n", app);
     }
-    k += snprintf(out + k, cap - k,
-                  "\nCommon protocols:\n  L7 app  HTTP DNS TLS DHCP\n  L4 transport  TCP UDP QUIC\n"
-                  "  L3 network  IP ICMP ARP\n  L2 link  Ethernet Wi-Fi\n\n"
-                  "Names: L2 unit = frame, L3 = packet, L4 = TCP segment /\nUDP datagram, L7 = message.");
+    for (int a = 1; a < nb; a++) /* insertion sort by offset */
+        for (int b = a; b > 0 && bound[b] < bound[b - 1]; b--) {
+            std::swap(bound[b], bound[b - 1]);
+            std::swap(idx[b], idx[b - 1]);
+        }
+    int n = 0;
+    if (nb == 0) {
+        out[n++] = {0, cap, 2, "frame"};
+        return n;
+    }
+    if (bound[0] > 0) out[n++] = {0, bound[0], 2, "frame"};
+    for (int k = 0; k < nb; k++) {
+        int start = bound[k];
+        int stop = k + 1 < nb ? bound[k + 1] : (end > start ? std::min(cap, end) : cap);
+        if (stop > start) out[n++] = {start, stop - start, s_layers[idx[k]].osi, s_layers[idx[k]].name};
+    }
+    int last = out[n - 1].off + out[n - 1].len;
+    if (last < cap && n < MAX_SECT) out[n++] = {last, cap - last, 2, PAD_NAME};
+    return n;
 }
 
-static void osi_close(lv_event_t *e) { lv_msgbox_close((lv_obj_t *)lv_event_get_user_data(e)); }
-
-static void on_osi_info(lv_event_t *)
+/* first word of a layer name, for tight spaces ("IPv4", "TCP", "Ethernet") */
+static void short_name(char *buf, size_t len, const char *name)
 {
-    static char txt[640];
-    osi_help_text(txt, sizeof(txt));
-    lv_obj_t *mb = lv_msgbox_create(nullptr);
-    lv_obj_set_size(mb, 300, 232);
-    lv_obj_set_style_bg_color(mb, UI_COL_CARD, 0);
-    lv_obj_set_style_border_color(mb, UI_COL_ACCENT, 0);
-    lv_obj_set_style_border_width(mb, 1, 0);
-    lv_msgbox_add_title(mb, "OSI / TCP-IP layers");
-    lv_obj_t *t = lv_msgbox_add_text(mb, txt);
-    lv_obj_set_style_text_font(t, &lv_font_unscii_8, 0);
-    lv_obj_t *c = lv_msgbox_add_footer_button(mb, "Close");
-    lv_obj_set_style_bg_color(c, UI_COL_CARD_HI, 0);
-    lv_obj_add_event_cb(c, osi_close, LV_EVENT_CLICKED, mb);
+    strlcpy(buf, name, len);
+    char *sp = strchr(buf, ' ');
+    if (sp) *sp = 0;
+}
+
+static lv_obj_t *plain_box(lv_obj_t *parent)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_size(o, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+
+static lv_obj_t *wrap_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text)
+{
+    lv_obj_t *l = ui_label(parent, font, color, text);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, LV_PCT(100));
+    return l;
+}
+
+static lv_obj_t *layer_badge(lv_obj_t *parent, int osi)
+{
+    lv_obj_t *b = ui_label(parent, &lv_font_montserrat_10, UI_COL_ON_FILL, "");
+    lv_label_set_text_fmt(b, "L%d", osi);
+    lv_obj_set_style_bg_color(b, ui_layer_color(osi), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(b, 3, 0);
+    lv_obj_set_style_pad_hor(b, 4, 0);
+    lv_obj_set_style_pad_ver(b, 1, 0);
+    return b;
+}
+
+/* proportional strip: one colored block per byte range */
+static void encap_bar(lv_obj_t *parent, const sect_t *sec, int ns, int total)
+{
+    const int W_PX = 296, H = 22;
+    lv_obj_t *bar = lv_obj_create(parent);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_size(bar, W_PX, H);
+    lv_obj_set_style_radius(bar, 3, 0);
+    lv_obj_set_style_clip_corner(bar, true, 0);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+    int x = 0;
+    for (int i = 0; i < ns; i++) {
+        int w = i == ns - 1 ? W_PX - x : std::max(4, sec[i].len * W_PX / std::max(1, total));
+        w = std::min(w, W_PX - x - (ns - 1 - i) * 4); /* leave room for the rest */
+        if (w <= 0) break;
+        lv_obj_t *seg = lv_obj_create(bar);
+        lv_obj_remove_style_all(seg);
+        lv_obj_set_pos(seg, x, 0);
+        lv_obj_set_size(seg, w, H);
+        lv_obj_set_style_bg_color(seg, ui_layer_color(sec[i].osi), 0);
+        lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(seg, UI_COL_BG, 0);
+        lv_obj_set_style_border_width(seg, 1, 0);
+        lv_obj_set_style_border_side(seg, LV_BORDER_SIDE_RIGHT, 0);
+        if (w >= 26) {
+            char nm[16];
+            short_name(nm, sizeof(nm), sec[i].name);
+            lv_obj_t *l = ui_label(seg, &lv_font_montserrat_10, UI_COL_ON_FILL, "");
+            if (w >= 60) lv_label_set_text_fmt(l, "%s %d", nm, sec[i].len);
+            else lv_label_set_text_fmt(l, "%d", sec[i].len);
+            lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+            lv_obj_set_width(l, w - 4);
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_center(l);
+        }
+        x += w;
+    }
+}
+
+typedef struct {
+    const char *name, *pdu, *tcpip, *desc, *eg;
+} osi_info_t;
+
+static const osi_info_t OSI_INFO[8] = {
+    {},
+    {"Physical", "bits", "Link",
+     "Turns bits into signals on the medium: voltage on copper, light in fibre, radio on Wi-Fi (2.4/5 GHz "
+     "channels, DSSS/OFDM modulation, MCS data rates, signal strength).",
+     "Wi-Fi PHY, Ethernet PHY - cables, antennas, hubs"},
+    {"Data link", "frame", "Link",
+     "Moves frames between neighbours on one link, addressed by MAC address. Detects corrupted frames "
+     "(CRC-32 checksum) and shares the medium (Wi-Fi: CSMA/CA, ACKs, retries).",
+     "Ethernet II, 802.11, VLAN, ARP, EAPOL - switches, access points"},
+    {"Network", "packet", "Internet",
+     "Carries packets end to end across networks by IP address. Routers pick the next hop; TTL / hop limit "
+     "stops loops; ICMP reports errors (ping uses it too).",
+     "IPv4, IPv6, ICMP, IGMP - routers"},
+    {"Transport", "segment", "Transport",
+     "Delivers data between programs, identified by port numbers. TCP: connection (SYN, SYN-ACK, ACK), "
+     "ordering by sequence numbers, retransmission, flow control (window). UDP: datagrams, no guarantees, "
+     "low latency.",
+     "TCP, UDP, QUIC - firewalls, NAT"},
+    {"Session", "data", "Application",
+     "Opens, keeps and closes the dialogue between two programs and can resume it. In TCP/IP this lives "
+     "inside the application protocol.",
+     "TLS sessions, HTTP keep-alive, RPC, SOCKS"},
+    {"Presentation", "data", "Application",
+     "How the data is represented: character encoding, serialization, compression and encryption, so both "
+     "ends read the bytes the same way.",
+     "TLS encryption, gzip, UTF-8, JSON, XML"},
+    {"Application", "message", "Application",
+     "The service a program actually uses: requests and responses, names, addresses, configuration, files.",
+     "HTTP, DNS, DHCP, MQTT, SSH, mDNS, SSDP, NTP"},
+};
+
+static void on_osi_info(lv_event_t *e)
+{
+    lv_obj_t *body = ui_sheet((lv_obj_t *)lv_event_get_target(e), "OSI layers of this frame");
+    sect_t sec[MAX_SECT];
+    int ns = build_sections(sec);
+    int cap = s_detail.caplen;
+
+    /* --- this frame as a proportional strip + byte map --- */
+    lv_obj_t *c = ui_card(body);
+    lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(c, 3, 0);
+    ui_caption(c, "THIS FRAME, BYTE BY BYTE");
+    encap_bar(c, sec, ns, cap);
+    for (int i = 0; i < ns; i++) {
+        lv_obj_t *l = ui_label(c, &lv_font_montserrat_10, ui_layer_color(sec[i].osi), "");
+        lv_label_set_text_fmt(l, "L%d  %-s   bytes %d-%d  (%d B)", sec[i].osi, sec[i].name, sec[i].off,
+                              sec[i].off + sec[i].len - 1, sec[i].len);
+    }
+    if (s_detail.len > cap) {
+        lv_obj_t *l = ui_label(c, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
+        lv_label_set_text_fmt(l, "+ %d B on the wire not captured (limit %d B per frame)", s_detail.len - cap, SNIFF_CAP);
+    }
+
+    /* --- encapsulation as nested boxes: each header wraps everything after it --- */
+    lv_obj_t *enc = ui_card(body);
+    lv_obj_set_size(enc, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(enc, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(enc, 3, 0);
+    ui_caption(enc, "ENCAPSULATION");
+    wrap_label(enc, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
+               "Sending, each layer puts its header in front of what the layer above gave it; the receiver "
+               "peels them off in reverse order.");
+    lv_obj_t *parent = enc;
+    int inner = ns - 1;
+    if (inner > 0 && sec[inner].name == PAD_NAME) inner--; /* padding is not part of the nesting */
+    for (int i = 0; i <= inner; i++) {
+        lv_obj_t *box = plain_box(parent);
+        lv_obj_set_style_border_color(box, ui_layer_color(sec[i].osi), 0);
+        lv_obj_set_style_border_width(box, 1, 0);
+        lv_obj_set_style_radius(box, 3, 0);
+        lv_obj_set_style_pad_all(box, 3, 0);
+        lv_obj_set_style_pad_left(box, 5, 0);
+        lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(box, 3, 0);
+        bool payload = i == inner; /* the innermost range is what all the headers carry */
+        lv_obj_t *l = ui_label(box, &lv_font_montserrat_10, ui_layer_color(sec[i].osi), "");
+        lv_label_set_text_fmt(l, "L%d %s  -  %s %d B", sec[i].osi, sec[i].name, payload ? "data" : "header", sec[i].len);
+        if (!payload) parent = box;
+    }
+
+    /* --- the reference model, top layer first; layers present here are highlighted --- */
+    ui_caption(body, "THE 7 OSI LAYERS  (TCP/IP MODEL IN BRACKETS)");
+    for (int osi = 7; osi >= 1; osi--) {
+        const osi_info_t &in = OSI_INFO[osi];
+        char here[64] = "";
+        const pkt_layer_t *first = nullptr;
+        for (int i = 0; i < W->nlayers; i++) {
+            if (s_layers[i].osi != osi) continue;
+            if (!first) first = &s_layers[i];
+            if (here[0]) strlcat(here, " + ", sizeof(here));
+            strlcat(here, s_layers[i].name, sizeof(here));
+        }
+        lv_obj_t *card = ui_card(body);
+        lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(card, 2, 0);
+        if (first) {
+            lv_obj_set_style_border_color(card, ui_layer_color(osi), 0);
+            lv_obj_set_style_border_side(card, LV_BORDER_SIDE_LEFT, 0);
+            lv_obj_set_style_border_width(card, 3, 0);
+        }
+
+        lv_obj_t *row = plain_box(card);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(row, 6, 0);
+        layer_badge(row, osi);
+        lv_obj_t *nm = ui_label(row, &lv_font_montserrat_12, first ? UI_COL_TEXT : UI_COL_TEXT_DIM, "");
+        lv_label_set_text_fmt(nm, "%s  (%s)", in.name, in.tcpip);
+        lv_obj_set_flex_grow(nm, 1);
+        lv_obj_t *pdu = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
+        lv_label_set_text_fmt(pdu, "unit: %s", in.pdu);
+
+        wrap_label(card, &lv_font_montserrat_10, UI_COL_TEXT_DIM, in.desc);
+        lv_obj_t *eg = wrap_label(card, &lv_font_montserrat_10, UI_COL_TEXT, "");
+        lv_label_set_text_fmt(eg, "e.g. %s", in.eg);
+
+        if (first) {
+            lv_obj_t *h = wrap_label(card, &lv_font_montserrat_10, ui_layer_color(osi), "");
+            lv_label_set_text_fmt(h, LV_SYMBOL_RIGHT " here: %s", here);
+            for (int f = 0; f < first->nfields && f < 3; f++) {
+                lv_obj_t *fl = ui_label(card, &lv_font_montserrat_10, UI_COL_TEXT, "");
+                lv_label_set_long_mode(fl, LV_LABEL_LONG_DOT);
+                lv_obj_set_width(fl, LV_PCT(100));
+                lv_label_set_text_fmt(fl, "   %s: %s", first->f[f].k, first->f[f].v);
+            }
+        } else if (osi == 5 || osi == 6) {
+            wrap_label(card, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "not a separate header in this frame");
+        }
+    }
+}
+
+/* complete hex dump, one block per layer so you can see which bytes are which */
+static void on_raw_bytes(lv_event_t *e)
+{
+    char title[40];
+    snprintf(title, sizeof(title), "Raw bytes  -  %u B", s_detail.caplen);
+    lv_obj_t *body = ui_sheet((lv_obj_t *)lv_event_get_target(e), title);
+    if (s_detail.len > s_detail.caplen) {
+        lv_obj_t *n = wrap_label(body, &lv_font_montserrat_10, UI_COL_ACCENT, "");
+        lv_label_set_text_fmt(n, "Captured the first %u of %u bytes (the capture keeps up to %d B per frame).",
+                              s_detail.caplen, s_detail.len, SNIFF_CAP);
+    }
+    sect_t sec[MAX_SECT];
+    int ns = build_sections(sec);
+    for (int i = 0; i < ns; i++) {
+        lv_obj_t *blk = plain_box(body);
+        lv_obj_set_flex_flow(blk, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(blk, 2, 0);
+        lv_obj_set_style_pad_left(blk, 6, 0);
+        lv_obj_set_style_border_color(blk, ui_layer_color(sec[i].osi), 0);
+        lv_obj_set_style_border_width(blk, 2, 0);
+        lv_obj_set_style_border_side(blk, LV_BORDER_SIDE_LEFT, 0);
+        lv_obj_t *h = ui_label(blk, &lv_font_montserrat_10, ui_layer_color(sec[i].osi), "");
+        lv_label_set_text_fmt(h, "L%d %s   0x%03x-0x%03x   %d B", sec[i].osi, sec[i].name, sec[i].off,
+                              sec[i].off + sec[i].len - 1, sec[i].len);
+        pkt_hexdump(s_detail.data + sec[i].off, sec[i].len, 8, W->dump, sizeof(W->dump), sec[i].off);
+        lv_obj_t *d = ui_label(blk, &lv_font_unscii_8, UI_COL_TEXT, W->dump);
+        lv_obj_set_style_text_line_space(d, 2, 0);
+    }
 }
 
 lv_obj_t *ui_packet_create(void)
@@ -384,19 +850,18 @@ lv_obj_t *ui_packet_create(void)
     lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(content, 4, 0);
 
-    lv_obj_t *info = ui_button_outline(content, LV_SYMBOL_LIST "  OSI layers / help");
-    lv_obj_set_size(info, LV_PCT(100), 30);
-    lv_obj_add_event_cb(info, on_osi_info, LV_EVENT_CLICKED, nullptr);
-
     pkt_summary_t sum;
     pkt_summarize(&s_detail, &sum);
+    W->nlayers = pkt_dissect(&s_detail, s_layers, PKT_MAX_LAYERS);
+
     lv_obj_t *card = ui_card(content);
     lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(card, 2, 0);
     lv_obj_t *l = ui_label(card, &lv_font_montserrat_14, UI_COL_ACCENT, "");
-    lv_label_set_text_fmt(l, "%s   %u bytes   +%lu.%03lu s", sum.proto, s_detail.len, (unsigned long)(s_detail.t_ms / 1000),
-                          (unsigned long)(s_detail.t_ms % 1000));
+    const char *dir = s_detail.src == SNIFF_SRC_TX ? LV_SYMBOL_UP " sent" : s_detail.src == SNIFF_SRC_RX ? LV_SYMBOL_DOWN " received" : LV_SYMBOL_WIFI " air";
+    lv_label_set_text_fmt(l, "%s   %u B   %s   +%lu.%03lu s", sum.proto, s_detail.len, dir,
+                          (unsigned long)(s_detail.t_ms / 1000), (unsigned long)(s_detail.t_ms % 1000));
     l = ui_label(card, &lv_font_montserrat_12, UI_COL_TEXT, "");
     lv_label_set_text_fmt(l, "%s  >  %s", sum.src, sum.dst);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
@@ -405,22 +870,40 @@ lv_obj_t *ui_packet_create(void)
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(l, LV_PCT(100));
 
+    /* OSI explainer + full hex dump live in their own panels */
+    lv_obj_t *btns = plain_box(content);
+    lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(btns, 4, 0);
+    lv_obj_t *osi = ui_button_outline(btns, LV_SYMBOL_LIST "  OSI layers");
+    lv_obj_set_height(osi, 28);
+    lv_obj_set_flex_grow(osi, 1);
+    lv_obj_add_event_cb(osi, on_osi_info, LV_EVENT_CLICKED, nullptr);
+    char rb[32];
+    snprintf(rb, sizeof(rb), LV_SYMBOL_FILE "  Raw bytes (%u)", s_detail.caplen);
+    lv_obj_t *raw = ui_button_outline(btns, rb);
+    lv_obj_set_height(raw, 28);
+    lv_obj_set_flex_grow(raw, 1);
+    lv_obj_add_event_cb(raw, on_raw_bytes, LV_EVENT_CLICKED, nullptr);
+
     /* one card per OSI layer, lowest first */
-    int n = pkt_dissect(&s_detail, s_layers, PKT_MAX_LAYERS);
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < W->nlayers; i++) {
         const pkt_layer_t &ly = s_layers[i];
         lv_obj_t *c = ui_card(content);
         lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_border_color(c, ui_layer_color(ly.osi), 0);
+        lv_obj_set_style_border_side(c, LV_BORDER_SIDE_LEFT, 0);
+        lv_obj_set_style_border_width(c, 3, 0);
 
-        lv_obj_t *hdr = lv_obj_create(c);
-        lv_obj_remove_style_all(hdr);
-        lv_obj_set_size(hdr, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_t *hdr = plain_box(c);
+        lv_obj_set_flex_flow(hdr, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(hdr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(hdr, 6, 0);
         lv_obj_set_style_pad_bottom(hdr, 2, 0);
-        lv_obj_t *osi = ui_label(hdr, &lv_font_montserrat_12, UI_COL_ACCENT, "");
-        lv_label_set_text_fmt(osi, "L%d %s", ly.osi, pkt_osi_name(ly.osi));
-        lv_obj_t *name = ui_label(hdr, &lv_font_montserrat_12, UI_COL_TEXT, ly.name);
-        lv_obj_align(name, LV_ALIGN_TOP_RIGHT, 0, 0);
+        layer_badge(hdr, ly.osi);
+        lv_obj_t *on = ui_label(hdr, &lv_font_montserrat_12, ui_layer_color(ly.osi), pkt_osi_name(ly.osi));
+        lv_obj_set_flex_grow(on, 1);
+        ui_label(hdr, &lv_font_montserrat_12, UI_COL_TEXT, ly.name);
 
         for (int f = 0; f < ly.nfields; f++) {
             lv_obj_t *v = ui_kv_row(c, ly.f[f].k);
@@ -435,27 +918,14 @@ lv_obj_t *ui_packet_create(void)
         lv_obj_t *pc = ui_card(content);
         lv_obj_set_size(pc, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(pc, LV_FLEX_FLOW_COLUMN);
-        char cap[24];
+        lv_obj_set_style_border_color(pc, ui_layer_color(7), 0);
+        char cap[32];
         snprintf(cap, sizeof(cap), "PAYLOAD (%s)", kind);
         ui_caption(pc, cap);
         lv_obj_t *pt = ui_label(pc, &lv_font_unscii_8, UI_COL_GOOD, W->payload);
         lv_label_set_long_mode(pt, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(pt, LV_PCT(100));
         lv_obj_set_style_text_line_space(pt, 2, 0);
-    }
-
-    /* hex dump in a monospace font: 8 bytes per line fits the 320 px screen */
-    lv_obj_t *hex = ui_card(content);
-    lv_obj_set_size(hex, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(hex, LV_FLEX_FLOW_COLUMN);
-    ui_caption(hex, "RAW BYTES");
-    int show = s_detail.caplen < 256 ? s_detail.caplen : 256;
-    pkt_hexdump(s_detail.data, show, 8, W->dump, sizeof(W->dump));
-    lv_obj_t *d = ui_label(hex, &lv_font_unscii_8, UI_COL_TEXT_DIM, W->dump);
-    lv_obj_set_style_text_line_space(d, 2, 0);
-    if (s_detail.caplen > show || s_detail.len > s_detail.caplen) {
-        lv_obj_t *more = ui_label(hex, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
-        lv_label_set_text_fmt(more, "showing %d of %u bytes", show, s_detail.len);
     }
     return lv_obj_get_screen(content);
 }

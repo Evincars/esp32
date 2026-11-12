@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WiFi Toolkit</title>
 <style>
-:root{--bg:#0f1115;--surface:#171a20;--border:#2a2f38;--text:#e6e8ec;--dim:#8a919c;--accent:#4c8dff;--good:#3ccb8b;--bad:#e5534b}
+:root{--bg:#0f1115;--surface:#171a20;--border:#2a2f38;--text:#e6e8ec;--dim:#8a919c;--accent:#4c8dff;--good:#3ccb8b;--bad:#e5534b;
+  --l1:#8a919c;--l2:#a371f7;--l3:#58a6ff;--l4:#3fb950;--l5:#d29922;--l6:#db6d28;--l7:#f778ba}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;padding:14px 16px;border-bottom:1px solid var(--border)}
@@ -15,15 +16,17 @@ header .right{margin-left:auto;color:var(--dim);font-size:13px;font-variant-nume
 main{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;padding:12px 16px 32px;max-width:1400px;margin:0 auto}
 section{background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px 14px;min-width:0}
 section.wide{grid-column:1/-1}
-h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 0 10px;font-weight:600;display:flex;align-items:center;gap:8px}
-h2 .aside{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
+h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 0 10px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h2 .aside{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:13px}
 .kv dt{color:var(--dim)}
 .kv dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}
-.tile{border:1px solid var(--border);border-radius:4px;padding:6px 8px}
+.tile{border:1px solid var(--border);border-radius:4px;padding:6px 8px;min-width:0}
 .tile .l{font-size:11px;color:var(--dim)}
 .tile .v{font-size:19px;font-weight:600;font-variant-numeric:tabular-nums}
+.tile.c0{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}.tile.c0 .l{color:var(--accent)}
+.tile.c1{border-color:color-mix(in srgb,var(--good) 45%,var(--border))}.tile.c1 .l{color:var(--good)}
 .bar{height:5px;background:var(--border);border-radius:2px;overflow:hidden;margin:3px 0 8px}
 .bar i{display:block;height:100%;background:var(--accent)}
 .barlabel{display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}
@@ -32,6 +35,7 @@ canvas{width:100%;height:70px;display:block}
 table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
 th{text-align:left;color:var(--dim);font-weight:500;border-bottom:1px solid var(--border);padding:4px 8px 4px 0;white-space:nowrap}
 td{border-bottom:1px solid var(--border);padding:4px 8px 4px 0;white-space:nowrap}
+th.num,td.num{text-align:right}
 /* long free-text cells (packet Info, port banners) stay on one line and ellipsize
    so rows keep a compact height on mobile; the table itself scrolls horizontally,
    and the full text is in the cell's title (and in the packet detail on tap) */
@@ -39,26 +43,63 @@ td.wrap{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:38ch
 @media (max-width:560px){td.wrap{max-width:20ch}}
 tr.sel td{background:color-mix(in srgb,var(--accent) 14%,transparent)}
 tbody tr{cursor:default}
-#pk tbody tr{cursor:pointer}
+#pk tbody tr,#procs tbody tr{cursor:pointer}
+#pk tbody tr:hover td,#procs tbody tr:hover td{background:color-mix(in srgb,var(--text) 4%,transparent)}
 .good{color:var(--good)}.bad{color:var(--bad)}.acc{color:var(--accent)}.dim{color:var(--dim)}
 .tag{font-size:11px;border:1px solid var(--border);border-radius:3px;padding:0 4px;color:var(--dim)}
+.badge{font-size:10px;font-weight:600;border-radius:3px;padding:0 4px;margin-right:6px;background:color-mix(in srgb,var(--good) 22%,transparent);color:var(--good)}
+.chip{display:inline-flex;align-items:baseline;gap:5px;font-size:12px;border:1px solid var(--border);border-radius:10px;padding:0 8px;font-variant-numeric:tabular-nums;color:var(--dim)}
+.chip b{font-weight:600}
+.chip.c0{border-color:color-mix(in srgb,var(--accent) 50%,var(--border))}.chip.c0 .k{color:var(--accent)}
+.chip.c1{border-color:color-mix(in srgb,var(--good) 50%,var(--border))}.chip.c1 .k{color:var(--good)}
 button{background:transparent;color:var(--text);border:1px solid var(--border);border-radius:3px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
 button:hover{border-color:var(--accent)}
-input{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:3px 8px;font:inherit;font-size:12px;width:160px}
+button:disabled{opacity:.4;cursor:not-allowed}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+button.danger{border-color:color-mix(in srgb,var(--bad) 60%,var(--border));color:var(--bad)}
+button.danger:hover{background:color-mix(in srgb,var(--bad) 15%,transparent)}
+input,select{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:3px 8px;font:inherit;font-size:12px}
+input{width:160px}
+input[type=checkbox]{width:auto;margin:0}
+/* segmented control */
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:3px;overflow:hidden}
+.seg button{border:0;border-radius:0;border-right:1px solid var(--border);padding:2px 8px}
+.seg button:last-child{border-right:0}
+.seg button.on{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent)}
+.chk{font-size:12px;color:var(--dim);display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none}
 .layers{display:grid;gap:8px;margin-top:10px}
 .layer{border:1px solid var(--border);border-radius:4px;padding:8px 10px}
-.layer h3{margin:0 0 6px;font-size:13px;font-weight:600;display:flex;gap:8px}
-.layer h3 .osi{color:var(--accent);min-width:110px}
+.layer h3{margin:0 0 6px;font-size:13px;font-weight:600;display:flex;gap:8px;align-items:center}
+.layer h3 .osi{min-width:110px}
+.lb{display:inline-block;font-size:10px;font-weight:700;border-radius:3px;padding:1px 5px;color:var(--bg);background:var(--lc,var(--dim))}
 pre{margin:10px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dim);overflow-x:auto}
 .empty{color:var(--dim);font-size:13px;padding:6px 0}
 .iconbtn{cursor:pointer;color:var(--accent);border:1px solid var(--border);border-radius:4px;padding:1px 7px;font-size:12px;user-select:none}
 .iconbtn:hover{border-color:var(--accent)}
+.pksum{border:1px solid var(--border);border-radius:4px;padding:8px 10px;margin-top:10px;font-size:13px}
+.pksum .h{font-size:15px;font-weight:600;color:var(--accent)}
+/* processes */
+#procs td,#procs th{padding:3px 10px 3px 0}
+#procs th[data-k]{cursor:pointer;user-select:none}
+#procs th[data-k]:hover{color:var(--text)}
+#procs th.on{color:var(--accent)}
+#procs tr.idle td{color:var(--dim)}
+.cpu{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+.mbar{display:inline-block;width:42px;height:5px;border-radius:2px;background:var(--border);overflow:hidden}
+.mbar i{display:block;height:100%;background:currentColor}
+.c0t{color:var(--accent)}.c1t{color:var(--good)}
+@media (max-width:560px){.hide-sm{display:none}}
+/* ping */
+.pingform{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.pingform input{flex:1;min-width:140px}
+.log{max-height:190px;overflow:auto;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px}
 /* modal dialog */
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:flex-start;justify-content:center;z-index:50;padding:18px;overflow:auto}
 .modal.show{display:flex}
-.sheet{background:var(--surface);border:1px solid var(--border);border-radius:8px;max-width:780px;width:100%;padding:14px 18px;box-shadow:0 12px 48px rgba(0,0,0,.55)}
+.sheet{background:var(--surface);border:1px solid var(--border);border-radius:8px;max-width:820px;width:100%;padding:14px 18px;box-shadow:0 12px 48px rgba(0,0,0,.55)}
 .sheet h3{margin:0 0 12px;font-size:15px;display:flex;justify-content:space-between;align-items:center;gap:10px}
-.sheet .x{cursor:pointer;color:var(--dim);border:1px solid var(--border);border-radius:4px;padding:2px 9px;font-size:12px}
+.sheet .x{cursor:pointer;color:var(--dim);border:1px solid var(--border);border-radius:4px;padding:2px 9px;font-size:12px;white-space:nowrap}
+@media (max-width:560px){.modal{padding:6px}.sheet{padding:12px}}
 /* collapsible JSON / XML tree */
 .tree{font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;overflow:auto;max-height:70vh}
 .tree details{margin-left:13px;border-left:1px solid var(--border);padding-left:8px}
@@ -68,14 +109,34 @@ pre{margin:10px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,mon
 .tree details[open]>summary::before{content:'▾'}
 .tree .k{color:var(--accent)}.tree .s{color:var(--good)}.tree .n{color:var(--bad)}.tree .bo{color:var(--accent)}
 .tree .tg{color:var(--accent)}.tree .muted{color:var(--dim)}.tree div{margin-left:13px}
-/* OSI encapsulation diagram */
-.encbar{display:flex;height:34px;border-radius:5px;overflow:hidden;border:1px solid var(--border);margin:4px 0 14px}
-.encbar>div{display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--text);overflow:hidden;white-space:nowrap;min-width:2px}
-.osit{width:100%;border-collapse:collapse;font-size:12px}
-.osit td,.osit th{border:1px solid var(--border);padding:5px 8px;text-align:left;vertical-align:top}
-.osit th{color:var(--dim);font-weight:600}
-.osit .ln{color:var(--accent);font-weight:600;white-space:nowrap}
-@media (max-width:560px){.tiles{grid-template-columns:repeat(2,1fr)}main{padding:10px}header{padding:12px 10px}.osit .hide{display:none}}
+.muted{color:var(--dim)}
+/* OSI explainer */
+.encbar{display:flex;height:30px;border-radius:5px;overflow:hidden;margin:6px 0 6px}
+.encbar>div{display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;color:var(--bg);overflow:hidden;white-space:nowrap;min-width:3px;border-right:1px solid var(--surface)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;margin:4px 0 10px}
+.legend>span{white-space:nowrap}
+.legend>span::before{content:'';display:inline-block;width:10px;height:10px;border-radius:2px;background:currentColor;margin-right:5px;vertical-align:-1px}
+.nest{border:1px solid var(--lc);border-radius:6px;padding:5px 8px 7px;margin-top:6px;background:color-mix(in srgb,var(--lc) 6%,transparent)}
+.nest>.t{font-size:12px;color:var(--lc);font-weight:600}
+.nest>.t span{color:var(--dim);font-weight:400}
+.osigrid{display:grid;gap:8px;margin-top:8px}
+.ocard{border:1px solid var(--border);border-left:4px solid var(--lc);border-radius:4px;padding:8px 10px;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:4px 18px}
+.ocard.off{opacity:.55}
+.ocard .ti{display:flex;align-items:center;gap:8px;flex-wrap:wrap;grid-column:1/-1}
+.ocard .ti b{font-size:14px}
+.ocard .ti .u{margin-left:auto;font-size:11px;color:var(--dim)}
+.ocard p{margin:0;font-size:12px;color:var(--dim)}
+.ocard .meta{font-size:12px}
+.ocard .meta div{margin-top:2px}
+.ocard .here{font-size:12px;border-left:1px solid var(--border);padding-left:12px}
+.ocard .here .hh{color:var(--lc);font-weight:600;margin-bottom:2px}
+.ocard .here dl{display:grid;grid-template-columns:auto 1fr;gap:1px 10px;margin:0}
+.ocard .here dt{color:var(--dim)}.ocard .here dd{margin:0;overflow-wrap:anywhere}
+@media (max-width:640px){.ocard{grid-template-columns:1fr}.ocard .here{border-left:0;padding-left:0;border-top:1px solid var(--border);padding-top:6px}}
+/* raw bytes */
+.hex{font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;overflow:auto;max-height:65vh;margin:0}
+.hex .o{color:var(--dim)}
+@media (max-width:560px){.tiles{grid-template-columns:repeat(2,1fr)}main{padding:10px}header{padding:12px 10px}}
 </style>
 </head>
 <body>
@@ -88,13 +149,21 @@ pre{margin:10px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,mon
   <section>
     <h2>System <span class="aside" id="uptime"></span></h2>
     <div class="tiles">
-      <div class="tile"><div class="l">CPU 0</div><div class="v" id="cpu0">-</div></div>
-      <div class="tile"><div class="l">CPU 1</div><div class="v" id="cpu1">-</div></div>
+      <div class="tile c0"><div class="l">CPU 0</div><div class="v" id="cpu0">-</div></div>
+      <div class="tile c1"><div class="l">CPU 1</div><div class="v" id="cpu1">-</div></div>
       <div class="tile"><div class="l">Die temp</div><div class="v" id="temp">-</div></div>
       <div class="tile"><div class="l">Power</div><div class="v" id="batt">-</div></div>
     </div>
     <canvas id="chart" width="600" height="140"></canvas>
     <div id="mem" style="margin-top:10px"></div>
+  </section>
+
+  <section id="procsec">
+    <h2>Processes <span class="aside" id="procsum"></span></h2>
+    <div class="table" style="max-height:330px;overflow-y:auto"><table id="procs"><thead><tr>
+      <th data-k="id" class="num hide-sm">PID</th><th data-k="name">Name</th><th data-k="cpu" class="num">CPU%</th><th data-k="core">Core</th><th data-k="prio" class="num hide-sm">Pri</th><th data-k="stack" class="num">Stack</th><th data-k="st">State</th>
+    </tr></thead><tbody></tbody></table></div>
+    <div class="dim" style="font-size:11px;margin-top:6px">CPU% = share of one core over the last second. IDLE0/IDLE1 run when a core has nothing else to do, so they show each core's idle time. Click a column to sort, a row for details.</div>
   </section>
 
   <section>
@@ -128,10 +197,32 @@ pre{margin:10px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,mon
     <div class="table"><table id="ports"><thead><tr><th>Host</th><th>Port</th><th>Service</th><th>RTT</th><th>Banner</th></tr></thead><tbody></tbody></table></div>
   </section>
 
+  <section id="pingsec">
+    <h2>Ping <span class="aside" id="pingstate"></span></h2>
+    <form class="pingform" id="pingform">
+      <input id="pinghost" placeholder="IP address or host name" autocomplete="off" spellcheck="false">
+      <select id="pingcount" title="number of echo requests"><option value="4">4×</option><option value="10" selected>10×</option><option value="100">100×</option></select>
+      <button type="submit" class="primary" id="pingbtn">Ping</button>
+    </form>
+    <div class="tiles">
+      <div class="tile"><div class="l">Sent</div><div class="v" id="pg-sent">-</div></div>
+      <div class="tile"><div class="l">Received</div><div class="v good" id="pg-recv">-</div></div>
+      <div class="tile"><div class="l">Loss</div><div class="v" id="pg-loss">-</div></div>
+      <div class="tile"><div class="l">Avg RTT</div><div class="v" id="pg-avg">-</div></div>
+    </div>
+    <canvas id="pingchart" width="600" height="110"></canvas>
+    <pre class="log" id="pinglog"></pre>
+  </section>
+
   <section class="wide">
-    <h2>Packet capture <span class="aside"><span class="dim" id="pkstate"></span> <input id="pkfilter" placeholder="filter: proto, ip, text"></span></h2>
+    <h2>Packet capture <span class="aside">
+      <span class="dim" id="pkstate"></span>
+      <span class="seg" id="pkview" title="show only..."><button data-v="all">All</button><button data-v="http">HTTP</button><button data-v="body">HTTP + body</button><button data-v="json">JSON</button></span>
+      <label class="chk" title="hide TCP segments without payload (bare ACK / SYN / FIN)"><input type="checkbox" id="pknoack"> hide empty TCP</label>
+      <input id="pkfilter" placeholder="filter: proto, ip, text">
+    </span></h2>
     <div class="dim" id="pkstats" style="font-size:12px;margin-bottom:6px"></div>
-    <div class="table" style="max-height:360px;overflow-y:auto"><table id="pk"><thead><tr><th>No.</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th>Len</th><th>Info</th></tr></thead><tbody></tbody></table></div>
+    <div class="table" style="max-height:360px;overflow-y:auto"><table id="pk"><thead><tr><th title="direction (↓ received, ↑ sent) or signal for 802.11">Dir</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th class="num">Len</th><th>Info</th></tr></thead><tbody></tbody></table></div>
     <div id="detail"></div>
   </section>
 </main>
@@ -142,20 +233,30 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;
 const kb = b => (b / 1024).toFixed(0) + ' KB';
 const mb = b => (b / 1048576).toFixed(1) + ' MB';
 const css = document.documentElement.style;
-let themeName = '', pkLast = 0, pkRows = [], selSeq = 0, cur = {};
+const store = {get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+               set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }};
+/* packet class bits (pkt_decode.h) */
+const C = {TCP: 1 << 2, WEB: 1 << 6, HTTP: 1 << 10, BODY: 1 << 11, JSON: 1 << 12, TDATA: 1 << 13};
+let themeName = '', pkLast = 0, pkRows = [], selSeq = 0, cur = {}, gw = '';
+let modalKind = '', tkOpen = 0, tkData = null, tkErr = '';
+let pkView = store.get('pkView', 'all'), pkNoAck = store.get('pkNoAck', false);
+let tkSort = store.get('tkSort', {k: 'cpu', d: -1});
 
 async function get(url) { const r = await fetch(url, {cache: 'no-store'}); if (!r.ok) throw new Error(r.status); return r.json(); }
+async function post(url) { const r = await fetch(url, {method: 'POST'}); let j = {}; try { j = await r.json(); } catch (e) {} if (!r.ok || j.ok === false) throw new Error(j.error || r.status); return j; }
 function rssiClass(r) { return r >= -60 ? 'good' : r >= -75 ? 'acc' : 'bad'; }
+function loadClass(p) { return p >= 80 ? 'bad' : p >= 40 ? 'acc' : 'good'; }
 function dur(s) { const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60; return (d ? d + 'd ' : '') + h + 'h ' + String(m).padStart(2, '0') + 'm'; }
 function bar(label, used, total, fmt) {
   const pct = total ? Math.round(used * 100 / total) : 0;
   return `<div class="barlabel"><span>${label}</span><span>${fmt(used)} / ${fmt(total)} (${pct}%)</span></div><div class="bar"><i style="width:${pct}%"></i></div>`;
 }
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 function drawChart(h) {
-  const c = $('#chart'), g = c.getContext('2d'), W = c.width, H = c.height, cs = getComputedStyle(document.documentElement);
+  const c = $('#chart'), g = c.getContext('2d'), W = c.width, H = c.height;
   g.clearRect(0, 0, W, H);
-  g.strokeStyle = cs.getPropertyValue('--border'); g.lineWidth = 1;
+  g.strokeStyle = cssVar('--border'); g.lineWidth = 1;
   for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(0, H * i / 4); g.lineTo(W, H * i / 4); g.stroke(); }
   const line = (v, col, lo, hi) => {
     if (!v.length) return;
@@ -163,9 +264,31 @@ function drawChart(h) {
     v.forEach((y, i) => { const px = (i / 59) * W, py = H - (Math.min(Math.max(y, lo), hi) - lo) / (hi - lo) * (H - 4) - 2; i ? g.lineTo(px, py) : g.moveTo(px, py); });
     g.stroke();
   };
-  line(h.temp, cs.getPropertyValue('--dim'), 20, 80);
-  line(h.cpu1, cs.getPropertyValue('--good'), 0, 100);
-  line(h.cpu0, cs.getPropertyValue('--accent'), 0, 100);
+  line(h.temp, cssVar('--dim'), 20, 80);
+  line(h.cpu1, cssVar('--good'), 0, 100);
+  line(h.cpu0, cssVar('--accent'), 0, 100);
+}
+
+/* small line / bar chart for one series; null = gap */
+function spark(canvas, vals, n, color, bars) {
+  const g = canvas.getContext('2d'), W = canvas.width, H = canvas.height;
+  g.clearRect(0, 0, W, H);
+  const max = Math.max(10, ...vals.filter(v => v != null)) * 1.15;
+  g.strokeStyle = cssVar('--border'); g.lineWidth = 1;
+  for (let i = 1; i < 3; i++) { g.beginPath(); g.moveTo(0, H * i / 3); g.lineTo(W, H * i / 3); g.stroke(); }
+  g.fillStyle = cssVar('--dim'); g.font = '18px system-ui'; g.fillText(Math.round(max), 4, 18);
+  const off = n - vals.length, step = W / n;
+  if (bars) {
+    vals.forEach((v, i) => {
+      const x = (off + i) * step + 2, w = step - 4;
+      if (v == null) { g.fillStyle = cssVar('--bad'); g.fillRect(x, H - 6, w, 6); return; }
+      const h = Math.max(2, v / max * (H - 4)); g.fillStyle = color; g.fillRect(x, H - h, w, h);
+    });
+  } else {
+    g.strokeStyle = color; g.lineWidth = 3; g.beginPath(); let started = false;
+    vals.forEach((v, i) => { const x = (off + i + .5) * step, y = H - v / max * (H - 4) - 2; started ? g.lineTo(x, y) : g.moveTo(x, y); started = true; });
+    g.stroke();
+  }
 }
 
 async function status() {
@@ -178,8 +301,8 @@ async function status() {
   $('#dev').textContent = `${d.chip} rev ${Math.floor(d.rev / 100)}.${d.rev % 100} · ${d.cores} cores @ ${d.mhz} MHz · app ${d.version} · IDF ${d.idf}`;
   $('#clock').textContent = s.time.valid ? `${s.time.local} (${s.time.zone})` : 'time not synced';
   $('#uptime').textContent = 'up ' + dur(y.uptime);
-  $('#cpu0').textContent = y.cpu[0].toFixed(0) + '%';
-  $('#cpu1').textContent = y.cpu[1].toFixed(0) + '%';
+  $('#cpu0').innerHTML = `<span class="${loadClass(y.cpu[0])}">${y.cpu[0].toFixed(0)}%</span>`;
+  $('#cpu1').innerHTML = `<span class="${loadClass(y.cpu[1])}">${y.cpu[1].toFixed(0)}%</span>`;
   $('#temp').textContent = y.temp.toFixed(1) + ' °C';
   $('#batt').textContent = y.usb ? 'USB' : (y.batt_mv / 1000).toFixed(2) + ' V';
   $('#mem').innerHTML = bar('Internal RAM', y.heap_total - y.heap_free, y.heap_total, kb) +
@@ -196,6 +319,8 @@ async function status() {
     ['MAC', w.mac], ['Hostname', esc(w.hostname)], ['Dashboard requests', s.web.requests]] :
     [['MAC', w.mac], ['Hostname', esc(w.hostname)]];
   $('#wifi').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  gw = w.gw || '';
+  if (!$('#pinghost').value && gw && document.activeElement !== $('#pinghost')) $('#pinghost').value = gw;
 
   const sh = s.ssh;
   if (sh) {
@@ -226,6 +351,138 @@ async function status() {
   }
 }
 
+/* ---------- processes (ps / top) ---------- */
+const ST_CLASS = {run: 'good', ready: 'acc', sleep: 'dim', susp: 'bad', stop: 'bad', exit: 'bad'};
+function cpuClass(t) { return t.idle ? 'dim' : t.cpu >= 500 ? 'bad' : t.cpu >= 100 ? 'acc' : t.cpu >= 5 ? '' : 'dim'; }
+function stackClass(b) { return b < 512 ? 'bad' : b < 1024 ? 'acc' : 'dim'; }
+const coreHtml = c => c < 0 ? '<span class="dim">either</span>' : `<span class="c${c}t">${c}</span>`;
+const pct1 = pm => (pm / 10).toFixed(1);
+function hms(us) { const s = Math.floor(us / 1e6); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}.${String(Math.floor(us / 1000) % 1000).padStart(3, '0')}`; }
+
+function sortTasks(list) {
+  const {k, d} = tkSort;
+  return [...list].sort((a, b) => {
+    if (a.idle !== b.idle) return a.idle ? 1 : -1; /* IDLE tasks stay at the bottom */
+    const x = a[k], y = b[k];
+    const r = typeof x === 'string' ? x.localeCompare(y) : x - y;
+    return r * d || b.cpu - a.cpu;
+  });
+}
+
+function renderTasks() {
+  const t = tkData;
+  if (!t) return;
+  const c0 = t.cpu[0], c1 = t.cpu[1], stopped = t.tasks.filter(x => x.stopped).length;
+  $('#procsum').innerHTML = `<span class="chip c0"><span class="k">core 0</span><b class="${loadClass(c0)}">${c0.toFixed(0)}%</b></span>` +
+    `<span class="chip c1"><span class="k">core 1</span><b class="${loadClass(c1)}">${c1.toFixed(0)}%</b></span>` +
+    `<span class="chip">${t.tasks.length} tasks${stopped ? ` · <span class="bad">${stopped} stopped</span>` : ''}</span>`;
+  document.querySelectorAll('#procs th[data-k]').forEach(th => {
+    const on = th.dataset.k === tkSort.k;
+    th.classList.toggle('on', on);
+    th.textContent = th.textContent.replace(/ [▲▼]$/, '') + (on ? (tkSort.d < 0 ? ' ▼' : ' ▲') : '');
+  });
+  $('#procs tbody').innerHTML = sortTasks(t.tasks).map(x => `<tr data-id="${x.id}" class="${x.idle ? 'idle' : ''}">
+    <td class="num dim hide-sm">${x.id}</td>
+    <td>${esc(x.name)}${x.sys ? ' <span class="tag" title="protected system task">sys</span>' : ''}</td>
+    <td class="num"><span class="cpu ${cpuClass(x)}"><span class="mbar"><i style="width:${Math.min(100, x.cpu / 10)}%"></i></span>${pct1(x.cpu)}</span></td>
+    <td>${coreHtml(x.core)}</td>
+    <td class="num dim hide-sm">${x.prio}</td>
+    <td class="num ${stackClass(x.stack)}">${x.stack}</td>
+    <td class="${ST_CLASS[x.st] || ''}">${x.st}</td></tr>`).join('') ||
+    '<tr><td colspan="7" class="empty">No data yet</td></tr>';
+}
+
+async function tasks() {
+  tkData = await get('/api/tasks' + (tkOpen ? '?id=' + tkOpen : ''));
+  renderTasks();
+  if (modalKind === 'task' && tkOpen) renderTaskModal();
+}
+
+function renderTaskModal() {
+  const p = tkData && tkData.task;
+  const box = $('#tkbox');
+  if (!box) return;
+  if (!p) { box.innerHTML = '<div class="empty">This task has exited.</div>'; return; }
+  const up = Math.max(1, tkData.uptime) * 1e6;
+  const idleNote = p.idle ? `<p class="dim" style="font-size:12px;margin:8px 0 0">${esc(p.name)} is what core ${Math.max(0, p.core)} runs when no other task is ready. Its CPU share is that core's idle time: ${pct1(p.cpu)}% here means core ${Math.max(0, p.core)} was busy only ${(100 - p.cpu / 10).toFixed(1)}% of the last second.</p>` : '';
+  const rows = [['PID', p.id], ['State', `<span class="${ST_CLASS[p.st] || ''}">${p.st}</span> <span class="dim">(${p.stat})</span>`],
+    ['Core', p.core < 0 ? 'either (not pinned)' : coreHtml(p.core) + ' (pinned)'],
+    ['Priority', p.prio + (p.prio !== p.base ? ` <span class="dim">(base ${p.base}, inherited)</span>` : '')],
+    ['Stack (lowest free)', `<span class="${stackClass(p.stack)}">${p.stack} B</span>`],
+    ['CPU time', hms(p.rt)], ['Average since boot', (p.rt * 100 / up).toFixed(2) + '% of one core'],
+    ['Handle', `<code>${tkData.handle}</code>`], ['Stack base', `<code>${tkData.stack_base}</code>`]];
+  box.innerHTML = `
+    <div class="tiles" style="grid-template-columns:repeat(2,1fr)">
+      <div class="tile"><div class="l">CPU now (of one core)</div><div class="v ${cpuClass(p)}">${pct1(p.cpu)}%</div></div>
+      <div class="tile"><div class="l">State</div><div class="v ${ST_CLASS[p.st] || ''}">${p.st}</div></div>
+    </div>
+    <div class="dim" style="font-size:11px">CPU %, last ${tkData.hist.length} s</div>
+    <canvas id="tkchart" width="760" height="120" style="height:90px"></canvas>
+    ${idleNote}
+    <dl class="kv" style="margin-top:10px">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center">
+      <button onclick="taskOp('${p.stopped ? 'cont' : 'stop'}')" ${p.sys || p.st === 'exit' ? 'disabled' : ''}>${p.stopped ? '▶ Continue' : '⏸ Stop'}</button>
+      <button class="danger" onclick="taskOp('kill')" ${p.sys || p.st === 'exit' ? 'disabled' : ''}>✕ Kill</button>
+      <span class="dim" style="font-size:12px">${p.sys ? 'Protected system task: it cannot be stopped or killed.' : 'Stop = kill -STOP (suspend), Continue resumes. Kill = kill -9 (delete the task).'}</span>
+    </div>
+    <div class="bad" style="font-size:12px;margin-top:6px">${esc(tkErr)}</div>`;
+  spark($('#tkchart'), tkData.hist, 30, cssVar('--accent'), false);
+}
+
+async function openTask(id) {
+  tkOpen = id; tkErr = '';
+  const t = tkData && tkData.tasks.find(x => x.id === id);
+  openModal(`Task ${t ? esc(t.name) : ''} <span class="muted" style="font-size:12px">PID ${id}</span>`, '<div id="tkbox"><div class="empty">loading…</div></div>', 'task');
+  try { await tasks(); } catch (e) {}
+}
+
+async function taskOp(op) {
+  const p = tkData && tkData.task;
+  if (!p) return;
+  if (op === 'kill' && !confirm(`Kill task ${p.id} "${p.name}"?\n\nThe task is deleted; its owner is not told, memory and locks it holds are not released, and the feature it runs stays off until reboot.`)) return;
+  tkErr = '';
+  try { await post(`/api/task?id=${p.id}&op=${op}`); } catch (e) { tkErr = 'Failed: ' + e.message; }
+  await tasks().catch(() => {});
+}
+
+$('#procs thead').addEventListener('click', e => {
+  const th = e.target.closest('th[data-k]'); if (!th) return;
+  const k = th.dataset.k;
+  tkSort = tkSort.k === k ? {k, d: -tkSort.d} : {k, d: ['cpu', 'prio', 'core'].includes(k) ? -1 : 1};
+  store.set('tkSort', tkSort); renderTasks();
+});
+$('#procs tbody').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) openTask(+tr.dataset.id); });
+
+/* ---------- ping ---------- */
+let pingRunning = false;
+async function ping() {
+  const p = await get('/api/ping');
+  pingRunning = p.running || p.resolving;
+  $('#pingbtn').textContent = pingRunning ? 'Stop' : 'Ping';
+  $('#pingbtn').classList.toggle('primary', !pingRunning);
+  $('#pingbtn').classList.toggle('danger', pingRunning);
+  $('#pingstate').innerHTML = p.error ? `<span class="bad">${esc(p.error)}</span>` : p.resolving ? `<span class="acc">resolving ${esc(p.target)}…</span>` :
+    p.running ? `<span class="good">pinging ${esc(p.ip)}</span>` : p.target ? `<span class="dim">${esc(p.ip || p.target)}</span>` : '';
+  const loss = p.sent ? Math.round((p.sent - p.received) * 100 / p.sent) : null;
+  $('#pg-sent').textContent = p.target ? p.sent : '-';
+  $('#pg-recv').textContent = p.target ? p.received : '-';
+  $('#pg-loss').innerHTML = loss == null ? '-' : `<span class="${loss === 0 ? 'good' : loss < 50 ? 'acc' : 'bad'}">${loss}%</span>`;
+  $('#pg-avg').textContent = p.received ? p.avg + ' ms' : '-';
+  spark($('#pingchart'), p.hist.map(v => v < 0 ? null : v), 20, cssVar('--good'), true);
+  const log = $('#pinglog'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  log.textContent = p.lines.join('\n') || 'Enter an address (the gateway is pre-filled) and press Ping.';
+  if (atEnd) log.scrollTop = log.scrollHeight;
+}
+$('#pingform').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    if (pingRunning) await post('/api/ping?stop=1');
+    else await post(`/api/ping?host=${encodeURIComponent($('#pinghost').value.trim())}&count=${$('#pingcount').value}`);
+  } catch (err) { $('#pingstate').innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
+  ping().catch(() => {});
+});
+
+/* ---------- networks / hosts / ports ---------- */
 async function aps() {
   const a = await get('/api/aps');
   a.aps.sort((x, y) => y.rssi - x.rssi);
@@ -249,11 +506,29 @@ async function ports() {
     '<tr><td colspan="5" class="empty">No open ports found yet (start a scan on the device)</td></tr>';
 }
 
+/* ---------- packet capture ---------- */
+function dirCell(p) {
+  if (p.dir === 'air') return `<span class="${rssiClass(p.rssi)}" title="#${p.seq} · signal">${p.rssi} dBm</span>`;
+  return p.dir === 'tx' ? `<span class="acc" title="#${p.seq} · sent by the board">↑ out</span>` : `<span class="good" title="#${p.seq} · received">↓ in</span>`;
+}
+function pkMatch(p, f) {
+  const c = p.c || 0;
+  if (pkView === 'http' && !(c & C.HTTP)) return false;
+  if (pkView === 'body' && !(c & C.BODY)) return false;
+  if (pkView === 'json' && !(c & C.JSON)) return false;
+  if (pkNoAck && (c & C.TCP) && !(c & C.TDATA)) return false;
+  return !f || (p.proto + ' ' + p.src + ' ' + p.dst + ' ' + p.info).toLowerCase().includes(f);
+}
 function renderPackets() {
   const f = $('#pkfilter').value.trim().toLowerCase();
-  const rows = f ? pkRows.filter(p => (p.proto + ' ' + p.src + ' ' + p.dst + ' ' + p.info).toLowerCase().includes(f)) : pkRows;
-  $('#pk tbody').innerHTML = rows.slice(-300).reverse().map(p => `<tr data-seq="${p.seq}" class="${p.seq === selSeq ? 'sel' : ''}"><td class="dim">${p.seq}</td><td class="dim">${(p.t / 1000).toFixed(3)}</td><td>${esc(p.src)}</td><td>${esc(p.dst)}</td><td class="${p.osi >= 5 ? 'acc' : p.osi === 4 ? 'good' : ''}">${esc(p.proto)}</td><td>${p.len}</td><td class="wrap" title="${esc(p.info)}">${esc(p.info)}</td></tr>`).join('') ||
-    '<tr><td colspan="7" class="empty">Start a capture on the device (Sniffer)</td></tr>';
+  const rows = pkRows.filter(p => pkMatch(p, f));
+  const filtered = rows.length !== pkRows.length;
+  $('#pk tbody').innerHTML = rows.slice(-300).reverse().map(p => {
+    const json = p.c & C.JSON, body = p.c & C.BODY;
+    const tag = json ? '<span class="badge">JSON</span>' : body ? '<span class="badge" style="background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent)">BODY</span>' : '';
+    return `<tr data-seq="${p.seq}" class="${p.seq === selSeq ? 'sel' : ''}"><td>${dirCell(p)}</td><td class="dim">${(p.t / 1000).toFixed(3)}</td><td>${esc(p.src)}</td><td>${esc(p.dst)}</td><td class="${json ? 'good' : p.osi >= 5 ? 'acc' : p.osi === 4 ? '' : 'dim'}">${esc(p.proto)}</td><td class="num">${p.len}</td><td class="wrap" title="${esc(p.info)}">${tag}${esc(p.info)}</td></tr>`;
+  }).join('') || `<tr><td colspan="7" class="empty">${pkRows.length ? 'No frames match the current view filter' : 'Start a capture on the device (Sniffer)'}</td></tr>`;
+  return filtered ? rows.length : -1;
 }
 
 async function packets() {
@@ -263,14 +538,23 @@ async function packets() {
   if (pkRows.length > 600) pkRows = pkRows.slice(-600);
   if (p.packets.length) pkLast = p.packets[p.packets.length - 1].seq;
   const s = p.stats;
-  $('#pkstate').textContent = p.running ? `capturing (${p.mode === 'lan' ? 'LAN' : '802.11 ch ' + p.channel}, filter ${p.filter})` : 'stopped';
-  $('#pkstats').textContent = `${s.total} frames · ${kb(s.bytes)} · ARP ${s.arp} · ICMP ${s.icmp} · TCP ${s.tcp} · UDP ${s.udp} · DNS ${s.dns} · DHCP ${s.dhcp} · HTTP/TLS ${s.web} · 802.11 mgmt ${s.mgmt} · data ${s.data} · EAPOL ${s.eapol}`;
-  renderPackets();
+  $('#pkstate').textContent = p.running ? `capturing (${p.mode === 'lan' ? 'LAN' : '802.11 ch ' + p.channel}, capture filter ${p.filter})` : 'stopped';
+  const shown = renderPackets();
+  $('#pkstats').textContent = `${s.total} frames · ${kb(s.bytes)} · ARP ${s.arp} · ICMP ${s.icmp} · TCP ${s.tcp} · UDP ${s.udp} · DNS ${s.dns} · DHCP ${s.dhcp} · HTTP/TLS ${s.web} · HTTP ${s.http} · JSON ${s.json} · 802.11 mgmt ${s.mgmt} · data ${s.data} · EAPOL ${s.eapol}` +
+    (shown >= 0 ? ` — showing ${shown} of ${pkRows.length} buffered` : '');
 }
 
-/* ---------- modal + payload / OSI renderers ---------- */
-function openModal(title, html) { $('#mtitle').innerHTML = title; $('#mbody').innerHTML = html; $('#modal').classList.add('show'); }
-function closeModal() { $('#modal').classList.remove('show'); }
+function syncPkControls() {
+  document.querySelectorAll('#pkview button').forEach(b => b.classList.toggle('on', b.dataset.v === pkView));
+  $('#pknoack').checked = pkNoAck;
+}
+$('#pkview').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; pkView = b.dataset.v; store.set('pkView', pkView); syncPkControls(); renderPackets(); });
+$('#pknoack').addEventListener('change', e => { pkNoAck = e.target.checked; store.set('pkNoAck', pkNoAck); renderPackets(); });
+syncPkControls();
+
+/* ---------- modal + payload renderers ---------- */
+function openModal(title, html, kind) { modalKind = kind || ''; $('#mtitle').innerHTML = title; $('#mbody').innerHTML = html; $('#modal').classList.add('show'); }
+function closeModal() { $('#modal').classList.remove('show'); modalKind = ''; tkOpen = 0; }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
 /* one collapsible JSON node */
@@ -310,7 +594,7 @@ function renderBody(body) {
     try {
       const html = /^<(!doctype|html)/i.test(t);
       const doc = new DOMParser().parseFromString(t, html ? 'text/html' : 'application/xml');
-      const root = html ? doc.documentElement : doc.documentElement;
+      const root = doc.documentElement;
       if (root && !doc.querySelector('parsererror')) return [html ? 'HTML' : 'XML', `<div class="tree">${xmlNode(root)}</div>`];
     } catch (e) {}
   }
@@ -319,86 +603,132 @@ function renderBody(body) {
 function openBody() {
   if (!cur.body) return;
   const [kind, html] = renderBody(cur.body);
-  openModal(`Response body <span class="muted" style="font-size:12px">· ${kind} · ${cur.body.length} B captured</span>`, html);
+  openModal(`Message body <span class="muted" style="font-size:12px">· ${kind} · ${cur.body.length} B captured</span>`, html);
 }
 
-/* parse the raw frame hex into per-layer byte sizes for the OSI diagram */
-function osiLayers(hexStr, totalLen) {
-  const b = (hexStr.match(/../g) || []).map(h => parseInt(h, 16));
-  const L = [];
-  if (b.length < 14) { L.push({ osi: 1, name: '802.11 / radio', term: 'frame', hdr: totalLen, proto: 'Wi-Fi, Ethernet' }); return L; }
-  let et = (b[12] << 8) | b[13], l2 = 14;
-  if (et === 0x8100) { et = (b[16] << 8) | b[17]; l2 = 18; }
-  L.push({ osi: 2, name: 'Ethernet (link)', term: 'frame', hdr: l2, proto: 'Ethernet, 802.11, ARP, PPP' });
-  let off = l2;
-  const addL4 = (start, p) => {
-    if (p === 6) { const d = (b[start + 12] >> 4) * 4; L.push({ osi: 4, name: 'TCP (transport)', term: 'segment', hdr: d, proto: 'TCP, UDP, QUIC' }); return start + d; }
-    if (p === 17) { L.push({ osi: 4, name: 'UDP (transport)', term: 'datagram', hdr: 8, proto: 'TCP, UDP, QUIC' }); return start + 8; }
-    if (p === 1 || p === 58) { L.push({ osi: 3, name: p === 1 ? 'ICMP' : 'ICMPv6', term: 'packet', hdr: totalLen - start, proto: 'ICMP' }); return totalLen; }
-    return start;
-  };
-  if (et === 0x0800) { const ihl = (b[off] & 0xf) * 4, p = b[off + 9]; L.push({ osi: 3, name: 'IPv4 (network)', term: 'packet', hdr: ihl, proto: 'IPv4, IPv6, ICMP' }); off = addL4(off + ihl, p); }
-  else if (et === 0x86dd) { const p = b[off + 6]; L.push({ osi: 3, name: 'IPv6 (network)', term: 'packet', hdr: 40, proto: 'IPv4, IPv6, ICMPv6' }); off = addL4(off + 40, p); }
-  else if (et === 0x0806) { L.push({ osi: 3, name: 'ARP', term: 'packet', hdr: Math.max(0, totalLen - off), proto: 'ARP' }); off = totalLen; }
-  const app = totalLen - off;
-  if (app > 0) L.push({ osi: 7, name: 'Application (data)', term: 'message', hdr: 0, proto: 'HTTP, DNS, TLS, DHCP, mDNS', body: app });
-  return L;
-}
-function openOsi() {
-  const L = osiLayers(cur.hex, cur.len);
-  const total = cur.len || 1;
-  const cols = ['var(--border)', 'color-mix(in srgb,var(--accent) 55%,transparent)', 'color-mix(in srgb,var(--bad) 45%,transparent)', 'color-mix(in srgb,var(--good) 40%,transparent)'];
-  /* encapsulation bar: each layer header, left-to-right, then the app payload */
-  let seg = '', hl = cur.httpHdr || 0, bl = cur.httpBody || 0;
-  L.forEach((l, i) => {
-    if (l.osi === 7) {
-      if (hl + bl > 0) {
-        seg += `<div style="flex:${hl};background:${cols[1]}" title="HTTP headers ${hl} B">app hdr ${hl}B</div>`;
-        seg += `<div style="flex:${bl};background:${cols[3]}" title="HTTP body ${bl} B">app body ${bl}B</div>`;
-      } else seg += `<div style="flex:${l.body};background:${cols[3]}" title="app data ${l.body} B">app data ${l.body}B</div>`;
-    } else {
-      seg += `<div style="flex:${l.hdr};background:${cols[Math.min(i + 1, 2)]}" title="${l.name} header ${l.hdr} B">${l.name.split(' ')[0]} ${l.hdr}B</div>`;
-    }
+/* ---------- OSI explainer + raw bytes ---------- */
+const OSI = {
+  7: {n: 'Application', tcp: 'Application', pdu: 'message / data', addr: 'URLs, host names, user names', dev: 'proxies, API gateways',
+      d: 'The service a program actually uses: requests and responses, names, addresses, configuration, files, messages.', eg: 'HTTP, DNS, DHCP, MQTT, SSH, mDNS, SSDP, NTP, SMTP'},
+  6: {n: 'Presentation', tcp: 'Application', pdu: 'data', addr: '—', dev: '—',
+      d: 'How the data is represented: character encoding, serialization, compression and encryption, so both ends interpret the bytes the same way.', eg: 'TLS encryption, gzip / deflate, UTF-8, JSON, XML, JPEG'},
+  5: {n: 'Session', tcp: 'Application', pdu: 'data', addr: 'session IDs, cookies', dev: '—',
+      d: 'Opens, keeps and closes the dialogue between two programs, and can resume it after an interruption. In TCP/IP this lives inside the application protocol.', eg: 'TLS sessions / resumption, HTTP keep-alive, RPC, SOCKS, NetBIOS'},
+  4: {n: 'Transport', tcp: 'Transport', pdu: 'segment (TCP) / datagram (UDP)', addr: 'port numbers', dev: 'firewalls, NAT, load balancers',
+      d: 'Delivers data between programs on two hosts. TCP: connection set-up (SYN → SYN-ACK → ACK), ordering by sequence numbers, acknowledgement and retransmission, flow control by window size. UDP: independent datagrams, no guarantees, low latency.', eg: 'TCP, UDP, QUIC, SCTP'},
+  3: {n: 'Network', tcp: 'Internet', pdu: 'packet', addr: 'IP addresses', dev: 'routers, L3 switches',
+      d: 'Carries packets end to end across networks. Each router forwards by destination IP; TTL / hop limit stops loops; packets may be fragmented. ICMP reports errors and powers ping.', eg: 'IPv4, IPv6, ICMP, ICMPv6, IGMP, IPsec'},
+  2: {n: 'Data link', tcp: 'Link', pdu: 'frame', addr: 'MAC addresses', dev: 'switches, Wi-Fi access points, bridges',
+      d: 'Moves frames between neighbours on the same link. Detects corrupted frames with a CRC-32 checksum (FCS) and controls access to the shared medium (Wi-Fi: CSMA/CA, ACKs and retries).', eg: 'Ethernet II, IEEE 802.11, 802.1Q VLAN, ARP, EAPOL, PPP'},
+  1: {n: 'Physical', tcp: 'Link', pdu: 'bits / symbols', addr: 'channel, frequency', dev: 'cables, antennas, hubs, repeaters',
+      d: 'Turns bits into signals: voltage on copper, light in fibre, radio waves on Wi-Fi (2.4 / 5 GHz channels, DSSS / OFDM modulation, MCS data rates, signal strength).', eg: 'Wi-Fi PHY (802.11b/g/n/ac), Ethernet PHY (1000BASE-T), fibre'},
+};
+const lvar = osi => `var(--l${osi >= 1 && osi <= 7 ? osi : 1})`;
+
+/* the frame as consecutive byte ranges, one per protocol header + payload (+ padding) */
+function sections(layers, cap) {
+  const by = new Map(); let end = 0;
+  for (const l of layers) { if (l.osi < 2 || l.off >= cap) continue; end = Math.max(end, l.off + l.len); by.set(l.off, l); }
+  const b = [...by.keys()].sort((x, y) => x - y), out = [];
+  if (!b.length) return [{off: 0, len: cap, osi: 2, name: 'frame'}];
+  if (b[0] > 0) out.push({off: 0, len: b[0], osi: 2, name: 'frame'});
+  b.forEach((o, k) => {
+    const stop = k + 1 < b.length ? b[k + 1] : (end > o ? Math.min(cap, end) : cap);
+    if (stop > o) out.push({off: o, len: stop - o, osi: by.get(o).osi, name: by.get(o).name});
   });
-  const rows = [...L].reverse().map(l => `<tr><td class="ln">L${l.osi}</td><td><b>${esc(l.name)}</b><div class="muted" style="font-size:11px">unit: ${l.term}</div></td><td>${l.osi === 7 ? (hl + bl ? `${hl} B header + ${bl} B body` : l.body + ' B') : l.hdr + ' B header'}</td><td class="hide">${esc(l.proto)}</td></tr>`).join('');
-  const html = `
-    <p class="muted" style="margin:0 0 6px;font-size:12px">Each layer wraps the one above it: the application message is placed inside a transport segment, inside a network packet, inside a link-layer frame. The bar shows this frame's ${total} bytes split into each layer's header and the app payload.</p>
-    <div class="encbar">${seg}</div>
-    <table class="osit"><thead><tr><th>Layer</th><th>Protocol here</th><th>Size in this frame</th><th class="hide">Common protocols</th></tr></thead><tbody>${rows}</tbody></table>
-    <p class="muted" style="margin:10px 0 0;font-size:11px">Terminology: L7 <b>message/data</b> · L4 TCP <b>segment</b> / UDP <b>datagram</b> · L3 <b>packet</b> · L2 <b>frame</b> · L1 <b>bits</b> on the wire. Headers go in front (and sometimes a trailer behind) the payload at each step.</p>`;
-  openModal('OSI / TCP-IP layers of this frame', html);
+  const last = out[out.length - 1], le = last.off + last.len;
+  if (le < cap) out.push({off: le, len: cap - le, osi: 1, name: 'padding / trailer', pad: true});
+  return out;
+}
+function legend(sec) {
+  return `<div class="legend">${sec.map(s => `<span style="color:${lvar(s.osi)}"><b>L${s.osi}</b> ${esc(s.name)} <span class="dim">${s.off}–${s.off + s.len - 1} · ${s.len} B</span></span>`).join('')}</div>`;
+}
+
+function openOsi() {
+  const sec = sections(cur.layers, cur.caplen);
+  const bar = sec.map(s => `<div style="flex:${s.len};background:${lvar(s.osi)}" title="L${s.osi} ${esc(s.name)}: ${s.len} B">${s.len * 700 / cur.caplen > 60 ? esc(s.name.split(' ')[0]) + ' ' + s.len : s.len * 700 / cur.caplen > 22 ? s.len : ''}</div>`).join('');
+  /* nested boxes: every header wraps everything that follows it */
+  const nestSec = sec.filter(s => !s.pad);
+  let nest = '';
+  for (let i = nestSec.length - 1; i >= 0; i--) {
+    const s = nestSec[i], inner = i === nestSec.length - 1;
+    nest = `<div class="nest" style="--lc:${lvar(s.osi)}"><div class="t">L${s.osi} ${esc(s.name)} <span>· ${inner ? 'payload' : 'header'} ${s.len} B</span></div>${nest}</div>`;
+  }
+  const byOsi = {};
+  for (const l of cur.layers) (byOsi[l.osi] = byOsi[l.osi] || []).push(l);
+  const cards = [7, 6, 5, 4, 3, 2, 1].map(o => {
+    const L = OSI[o], here = byOsi[o];
+    const hereHtml = here ? `<div class="here"><div class="hh">▶ in this frame: ${here.map(l => esc(l.name)).join(' + ')}</div>${here.map(l =>
+      `<dl>${l.fields.slice(0, 6).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`).join('<hr style="border:0;border-top:1px solid var(--border);margin:4px 0">')}</div>`
+      : `<div class="here dim">${o === 5 || o === 6 ? 'No separate header here — in TCP/IP this job is done inside the application protocol (or by TLS when encrypted).' : 'Not present in this frame.'}</div>`;
+    return `<div class="ocard ${here ? '' : 'off'}" style="--lc:${lvar(o)}">
+      <div class="ti"><span class="lb" style="--lc:${lvar(o)}">L${o}</span><b>${L.n}</b><span class="tag">TCP/IP: ${L.tcp}</span><span class="u">unit: ${L.pdu}</span></div>
+      <div><p>${L.d}</p><div class="meta"><div><span class="dim">Addressing:</span> ${L.addr}</div><div><span class="dim">Devices:</span> ${L.dev}</div><div><span class="dim">Protocols:</span> ${L.eg}</div></div></div>
+      ${hereHtml}</div>`;
+  }).join('');
+  const trunc = cur.len > cur.caplen ? ` <span class="acc">(${cur.len - cur.caplen} B on the wire were not captured)</span>` : '';
+  openModal('OSI / TCP-IP layers of this frame', `
+    <div class="dim" style="font-size:12px">This frame's ${cur.caplen} captured bytes${trunc}, split by protocol header:</div>
+    <div class="encbar">${bar}</div>${legend(sec)}
+    <div class="dim" style="font-size:12px;margin-top:4px">Encapsulation — when sending, each layer puts its header in front of what the layer above handed it; the receiver peels the headers off in reverse order:</div>
+    ${nest}
+    <div class="dim" style="font-size:12px;margin-top:14px">The 7-layer reference model, top to bottom (layers present in this frame are highlighted):</div>
+    <div class="osigrid">${cards}</div>`);
+}
+
+function openRaw() {
+  const b = (cur.hex.match(/../g) || []), sec = sections(cur.layers, cur.caplen);
+  const color = new Array(b.length);
+  for (const s of sec) for (let i = s.off; i < s.off + s.len && i < b.length; i++) color[i] = s.osi;
+  const span = (txt, o) => `<span style="color:${lvar(o)}">${txt}</span>`;
+  const lines = [];
+  for (let off = 0; off < b.length; off += 16) {
+    let hx = '', as = '', runO = null, runH = '', runA = '';
+    const flush = () => { if (runO !== null) { hx += span(runH, runO); as += span(esc(runA), runO); } runH = ''; runA = ''; };
+    for (let i = off; i < off + 16; i++) {
+      if (i >= b.length) { flush(); runO = null; hx += i % 16 === 7 ? '    ' : '   '; continue; }
+      if (color[i] !== runO) { flush(); runO = color[i]; }
+      const c = parseInt(b[i], 16);
+      runH += b[i] + (i % 16 === 7 ? '  ' : ' ');
+      runA += c >= 32 && c < 127 ? String.fromCharCode(c) : '.';
+    }
+    flush();
+    lines.push(`<span class="o">${off.toString(16).padStart(4, '0')}</span>  ${hx} ${as}`);
+  }
+  const trunc = cur.len > cur.caplen ? `<div class="acc" style="font-size:12px;margin-bottom:6px">Captured the first ${cur.caplen} of ${cur.len} bytes (the capture keeps up to ${cur.cap_limit} B per frame).</div>` : '';
+  openModal(`Raw bytes <span class="muted" style="font-size:12px">· ${cur.caplen} B · frame #${cur.seq}</span>`,
+    `${trunc}${legend(sec)}<pre class="hex">${lines.join('\n')}</pre>`);
 }
 
 async function showPacket(seq) {
   selSeq = seq; renderPackets();
   try {
     const p = await get('/api/packet?seq=' + seq);
-    const hex = p.hex.match(/.{1,32}/g) || [];
-    const dump = hex.map((l, i) => {
-      const bytes = l.match(/../g), asc = bytes.map(b => { const c = parseInt(b, 16); return c >= 32 && c < 127 ? String.fromCharCode(c) : '.'; }).join('');
-      return (i * 16).toString(16).padStart(4, '0') + '  ' + bytes.join(' ').padEnd(47) + '  ' + esc(asc);
-    }).join('\n');
-    cur = { hex: p.hex, len: p.len, body: '', httpHdr: 0, httpBody: 0 };
+    cur = {seq, hex: p.hex, len: p.len, caplen: p.caplen, cap_limit: p.cap_limit, layers: p.layers, body: ''};
     let payload = '';
     if (p.payload) {
       /* DevTools-style: start line, request/response headers, then the formatted body */
       const i = p.payload.indexOf('\n\n');
       const head = i < 0 ? p.payload : p.payload.slice(0, i);
       const body = i < 0 ? '' : p.payload.slice(i + 2);
-      cur.body = body; cur.httpHdr = head.length; cur.httpBody = body.length;
+      cur.body = body;
       const lines = head.split('\n');
       const start = lines.shift() || '';
       const hdrs = lines.filter(l => l.includes(':')).map(l => { const j = l.indexOf(':'); return [l.slice(0, j), l.slice(j + 1).trim()]; });
       const hdrHtml = hdrs.map(([k, v]) => `<dt>${esc(k)}</dt><dd style="text-align:left">${esc(v)}</dd>`).join('');
       const expand = body ? `<span class="iconbtn" onclick="openBody()">⤢ expand ${/json/i.test(p.payload_kind) || body.trim()[0] === '{' || body.trim()[0] === '[' ? 'JSON' : body.trim()[0] === '<' ? 'tree' : 'body'}</span>` : '';
-      payload = `<div class="layer"><h3><span class="osi">HTTP</span><span style="display:flex;gap:8px;align-items:center">${esc(p.payload_kind)} ${expand}</span></h3>` +
+      payload = `<div class="layer" style="border-left:3px solid var(--l7)"><h3><span class="lb" style="--lc:var(--l7)">L7</span><span class="osi">HTTP</span><span style="display:flex;gap:8px;align-items:center;margin-left:auto">${esc(p.payload_kind)} ${expand}</span></h3>` +
         `<div class="acc" style="font-family:ui-monospace,monospace;word-break:break-all;margin-bottom:6px">${esc(start)}</div>` +
         (hdrHtml ? `<dl class="kv">${hdrHtml}</dl>` : '') +
         (body ? `<div class="dim" style="font-size:11px;margin:8px 0 2px">BODY (${body.length} B)</div><pre style="color:var(--good);margin:0;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto">${esc(body)}</pre>` : '') +
         `</div>`;
     }
-    const toolbar = `<div style="display:flex;gap:8px;margin:10px 0 0"><span class="iconbtn" onclick="openOsi()">ⓘ OSI layers</span>${cur.body ? '<span class="iconbtn" onclick="openBody()">⤢ view response</span>' : ''}</div>`;
-    $('#detail').innerHTML = toolbar + `<div class="layers">${p.layers.map(l => `<div class="layer"><h3><span class="osi">L${l.osi} ${l.osi_name}</span><span>${esc(l.name)}</span></h3><dl class="kv">${l.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl></div>`).join('')}${payload}</div><pre>${dump}</pre>`;
+    const dir = p.dir === 'tx' ? '<span class="acc">↑ sent</span>' : p.dir === 'rx' ? '<span class="good">↓ received</span>' : '<span class="dim">802.11 air</span>';
+    const sum = `<div class="pksum"><div class="h">${esc(p.proto)} <span class="dim" style="font-size:13px;font-weight:400">· frame #${seq} · ${p.len} B · ${dir} · +${(p.t / 1000).toFixed(3)} s</span></div>` +
+      `<div>${esc(p.src)} → ${esc(p.dst)}</div><div class="dim">${esc(p.info)}</div></div>`;
+    const toolbar = `<div style="display:flex;gap:8px;margin:10px 0 0;flex-wrap:wrap"><span class="iconbtn" onclick="openOsi()">ⓘ OSI layers</span>` +
+      `<span class="iconbtn" onclick="openRaw()">⌗ Raw bytes (${p.caplen} B)</span>${cur.body ? '<span class="iconbtn" onclick="openBody()">⤢ view body</span>' : ''}</div>`;
+    $('#detail').innerHTML = sum + toolbar + `<div class="layers">${p.layers.map(l => `<div class="layer" style="border-left:3px solid ${lvar(l.osi)}"><h3><span class="lb" style="--lc:${lvar(l.osi)}">L${l.osi}</span><span class="osi">${l.osi_name}</span><span>${esc(l.name)}</span></h3><dl class="kv">${l.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl></div>`).join('')}${payload}</div>`;
   } catch (e) { $('#detail').innerHTML = '<div class="empty">That frame has already left the capture buffer.</div>'; }
 }
 
@@ -406,11 +736,13 @@ $('#pk').addEventListener('click', e => { const tr = e.target.closest('tr[data-s
 $('#pkfilter').addEventListener('input', renderPackets);
 $('#rescan').addEventListener('click', () => fetch('/api/scan', {method: 'POST'}).then(aps));
 
-function every(fn, ms) { const run = () => fn().catch(() => {}).finally(() => setTimeout(run, ms)); run(); }
+function every(fn, ms) { const run = () => fn().catch(() => {}).finally(() => setTimeout(run, typeof ms === 'function' ? ms() : ms)); run(); }
 every(status, 2000);
+every(tasks, () => modalKind === 'task' ? 1000 : 2000);
 every(aps, 5000);
 every(hosts, 4000);
 every(ports, 2000);
+every(ping, () => pingRunning ? 1000 : 3000);
 every(packets, 1500);
 </script>
 </body>

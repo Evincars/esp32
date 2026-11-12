@@ -453,7 +453,38 @@ void http(Dis &x, int off, int end)
     for (const char *k : keys) {
         if (x.detail() && header_value(x.d + off, len, k, v, sizeof(v))) x.field(k, "%s", v);
     }
-    x.info("%s", line);
+    x.cls |= PKT_C_HTTP;
+
+    /* body in this frame? (headers end at the first blank line) */
+    const uint8_t *d = x.d;
+    int lim = off + len, sep = -1;
+    for (int i = off; i + 3 < lim; i++) {
+        if (d[i] == '\r' && d[i + 1] == '\n' && d[i + 2] == '\r' && d[i + 3] == '\n') {
+            sep = i;
+            break;
+        }
+    }
+    int body = 0;
+    bool json = false;
+    if (sep >= 0) {
+        int b = sep + 4, hl = sep - off;
+        char hv[40];
+        if (header_value(d + off, hl, "Transfer-Encoding", hv, sizeof(hv)) && strcasestr(hv, "chunked")) {
+            while (b < lim && isxdigit(d[b])) b++; /* first chunk-size line */
+            while (b < lim && d[b] != '\n') b++;
+            if (b < lim) b++;
+        }
+        while (b < lim && isspace(d[b])) b++;
+        if (b < lim) {
+            body = lim - b;
+            x.cls |= PKT_C_HTTPBODY;
+            json = d[b] == '{' || d[b] == '[' ||
+                   (header_value(d + off, hl, "Content-Type", hv, sizeof(hv)) && strcasestr(hv, "json"));
+            if (json) x.cls |= PKT_C_JSON;
+        }
+    }
+    if (body) x.info("%s  [%s %d B]", line, json ? "JSON" : "body", body);
+    else x.info("%s", line);
 }
 
 void ssh(Dis &x, int off, int end)
@@ -607,6 +638,7 @@ void tcp(Dis &x, int off, int seglen)
     x.field("Checksum", "0x%04x", x.u16(off + 16));
     x.field("Payload", "%d bytes", plen);
     x.info("%u -> %u [%s] Seq=%lu%s Win=%u Len=%d", sp, dp, flags, (unsigned long)seq, (fl & 0x10) ? " ACK" : "", win, plen);
+    if (plen > 0) x.cls |= PKT_C_TCPDATA;
     app_tcp(x, sp, dp, off + doff, off + doff + plen);
 }
 
@@ -1375,12 +1407,12 @@ int pkt_payload(const sniff_pkt_t *p, char *out, size_t out_len, const char **ki
     return (int)k;
 }
 
-void pkt_hexdump(const uint8_t *d, int len, int per_line, char *out, size_t out_len)
+void pkt_hexdump(const uint8_t *d, int len, int per_line, char *out, size_t out_len, int base)
 {
     size_t k = 0;
     out[0] = 0;
     for (int off = 0; off < len && k + 8 < out_len; off += per_line) {
-        int w = snprintf(out + k, out_len - k, per_line > 8 ? "%04x " : "%03x ", off);
+        int w = snprintf(out + k, out_len - k, per_line > 8 ? "%04x " : "%03x ", base + off);
         if (w < 0 || (size_t)w >= out_len - k) break;
         k += w;
         for (int i = 0; i < per_line && k + 4 < out_len; i++) {

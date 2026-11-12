@@ -10,8 +10,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/inet.h"
+#include <algorithm>
+
+#include "esp_heap_caps.h"
+#include "netping.h"
 #include "oui.h"
 #include "portscan.h"
+#include "procs.h"
 #include "sysmon.h"
 #include "tvcast.h"
 #include "wifi_mgr.h"
@@ -51,6 +56,9 @@ static void cmd_help(cli_out_fn out, void *ctx)
     out("  scan                 scan for Wi-Fi access points\r\n", ctx);
     out("  hosts                discover LAN hosts (ARP sweep of the /24)\r\n", ctx);
     out("  ports <ip> [full]    TCP port scan of one host (top ports, or 1-1024)\r\n", ctx);
+    out("  ps                   task list: PID, CPU%, core, priority, stack, state\r\n", ctx);
+    out("  kill [-STOP|-CONT|-9] <pid>  stop / continue / delete a task\r\n", ctx);
+    out("  ping <host> [count]  ICMP echo (default 4)\r\n", ctx);
     out("  tv                   discover DIAL cast devices (Samsung TV etc.)\r\n", ctx);
     out("  tv <n> youtube [id]  open YouTube on device n, optionally play a video id\r\n", ctx);
     out("  tv <n> app <Name>    launch an app by DIAL name (e.g. Netflix)\r\n", ctx);
@@ -212,6 +220,81 @@ static void cmd_tv(cli_out_fn out, void *ctx, int argc, char **argv)
     }
 }
 
+/* ---------------- processes ---------------- */
+
+static void cmd_ps(cli_out_fn out, void *ctx)
+{
+    proc_t *ps = (proc_t *)heap_caps_malloc(sizeof(proc_t) * PROC_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!ps) ps = (proc_t *)malloc(sizeof(proc_t) * PROC_MAX);
+    if (!ps) return;
+    int n = procs_list(ps, PROC_MAX, nullptr);
+    std::sort(ps, ps + n, [](const proc_t &a, const proc_t &b) {
+        if (a.idle != b.idle) return !a.idle;
+        return a.cpu > b.cpu;
+    });
+    sysmon_t s;
+    sysmon_get(&s);
+    pf(out, ctx, "%d tasks   core0 %.0f%%   core1 %.0f%%   (CPU%% = share of one core)\r\n", n, s.cpu[0], s.cpu[1]);
+    out("  PID NAME             %CPU C PRI  STACK STAT      TIME\r\n", ctx);
+    for (int i = 0; i < n; i++) {
+        const proc_t &p = ps[i];
+        uint64_t sec = p.runtime_us / 1000000;
+        pf(out, ctx, "%5lu %-16s %3u.%u %c %3u %6lu %c%c %3lu:%02lu:%02lu\r\n", (unsigned long)p.id, p.name, p.cpu / 10,
+           p.cpu % 10, p.core < 0 ? '*' : '0' + p.core, p.prio, (unsigned long)p.stack_free, procs_state_letter(&p),
+           p.system ? 's' : ' ', (unsigned long)(sec / 3600), (unsigned long)(sec / 60 % 60), (unsigned long)(sec % 60));
+    }
+    out("STAT: R runnable  S sleeping  T stopped  Z exiting   s = protected system task\r\n", ctx);
+    free(ps);
+}
+
+static void cmd_kill(cli_out_fn out, void *ctx, int argc, char **argv)
+{
+    proc_op_t op = PROC_OP_KILL;
+    int a = 1;
+    if (argc >= 2 && argv[1][0] == '-') {
+        const char *sig = argv[1] + 1;
+        if (strcasecmp(sig, "STOP") == 0 || strcmp(sig, "19") == 0) op = PROC_OP_STOP;
+        else if (strcasecmp(sig, "CONT") == 0 || strcmp(sig, "18") == 0) op = PROC_OP_CONT;
+        else if (strcasecmp(sig, "KILL") == 0 || strcmp(sig, "9") == 0 || strcasecmp(sig, "TERM") == 0 ||
+                 strcmp(sig, "15") == 0) op = PROC_OP_KILL;
+        else {
+            pf(out, ctx, "kill: unknown signal %s (use -STOP, -CONT or -9)\r\n", argv[1]);
+            return;
+        }
+        a = 2;
+    }
+    if (a >= argc) {
+        out("usage: kill [-STOP|-CONT|-9] <pid>   (PIDs from 'ps')\r\n", ctx);
+        return;
+    }
+    uint32_t id = strtoul(argv[a], nullptr, 10);
+    const char *err = procs_signal(id, op);
+    if (err) pf(out, ctx, "kill: %lu: %s\r\n", (unsigned long)id, err);
+    else pf(out, ctx, "%lu %s\r\n", (unsigned long)id, op == PROC_OP_STOP ? "stopped" : op == PROC_OP_CONT ? "continued" : "killed");
+}
+
+static void cmd_ping(cli_out_fn out, void *ctx, const char *host, int count)
+{
+    const char *err = netping_start(host, std::clamp(count, 1, 100));
+    if (err) {
+        pf(out, ctx, "ping: %s\r\n", err);
+        return;
+    }
+    netping_status_t *st = (netping_status_t *)malloc(sizeof(netping_status_t));
+    if (!st) return;
+    uint32_t shown = 0;
+    for (int guard = 0; guard < 1200; guard++) { /* <= 2 min */
+        vTaskDelay(pdMS_TO_TICKS(100));
+        netping_status(st);
+        /* print lines written since last time (the log keeps the newest NETPING_LOG) */
+        uint32_t fresh = std::min<uint32_t>(st->total_lines - shown, st->nlines);
+        for (int i = st->nlines - (int)fresh; i < st->nlines; i++) pf(out, ctx, "%s\r\n", st->lines[i]);
+        shown = st->total_lines;
+        if (!st->running && !st->resolving) break;
+    }
+    free(st);
+}
+
 /* ---------------- dispatch ---------------- */
 
 void cli_execute(const char *line, cli_out_fn out, void *ctx)
@@ -240,6 +323,11 @@ void cli_execute(const char *line, cli_out_fn out, void *ctx)
     else if (strcmp(cmd, "ports") == 0) {
         if (argc < 2) out("usage: ports <ip> [full]\r\n", ctx);
         else cmd_ports(out, ctx, argv[1], argc >= 3 && strcmp(argv[2], "full") == 0);
+    } else if (strcmp(cmd, "ps") == 0 || strcmp(cmd, "top") == 0) cmd_ps(out, ctx);
+    else if (strcmp(cmd, "kill") == 0) cmd_kill(out, ctx, argc, argv);
+    else if (strcmp(cmd, "ping") == 0) {
+        if (argc < 2) out("usage: ping <host> [count]\r\n", ctx);
+        else cmd_ping(out, ctx, argv[1], argc >= 3 ? atoi(argv[2]) : 4);
     } else if (strcmp(cmd, "tv") == 0) cmd_tv(out, ctx, argc, argv);
     else if (strcmp(cmd, "reboot") == 0) {
         out("Rebooting...\r\n", ctx);
