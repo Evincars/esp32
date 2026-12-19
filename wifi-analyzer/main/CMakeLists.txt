@@ -13,6 +13,7 @@ idf_component_register(
         "portscan.cpp"
         "procs.cpp"
         "repeater.cpp"
+        "sdcard.cpp"
         "sniffer.cpp"
         "spectrum.cpp"
         "sysmon.cpp"
@@ -54,6 +55,7 @@ idf_component_register(
         "ui/ui_ssh.cpp"
         "ui/ui_tasks.cpp"
         "ui/ui_spectrum.cpp"
+        "ui/ui_sdcard.cpp"
     INCLUDE_DIRS "." "ui"
     EMBED_TXTFILES "web/index.html"
     PRIV_REQUIRES
@@ -64,6 +66,7 @@ idf_component_register(
         esp_app_format
         esp_driver_gpio
         esp_driver_ledc
+        esp_driver_sdmmc
         esp_driver_spi
         esp_driver_tsens
         esp_event
@@ -78,10 +81,12 @@ idf_component_register(
         esp_timer
         esp_wifi
         espressif__esp-dsp
+        fatfs
         wolfssl__wolfssl
         wolfssl__wolfssh
         lwip
         nvs_flash
+        sdmmc
         spi_flash
 )
 

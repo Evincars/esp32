@@ -8,6 +8,7 @@
 #include "portscan.h"
 #include "repeater.h"
 #include "rogue_ap.h"
+#include "sdcard.h"
 #include "sniffer.h"
 #include "spectrum.h"
 #include "ssh_server.h"
@@ -44,6 +45,7 @@ static const tile_def_t TILES[] = {
     {"SSH", UI_SCR_SSH, nullptr},                   {"Web server", UI_SCR_WEB, nullptr},
 
     {"Bluetooth", UI_SCR_BLUETOOTH, "DEVICES"}, {"TV cast", UI_SCR_TVCAST, nullptr},
+    {"SD card", UI_SCR_SDCARD, nullptr},
 
     {"System", UI_SCR_SYSTEM, "SYSTEM"}, {"Clock", UI_SCR_CLOCK, nullptr},
     {"Settings", UI_SCR_SETTINGS, nullptr}, {"About", UI_SCR_ABOUT, nullptr},
@@ -175,6 +177,18 @@ static void update(lv_timer_t *)
         case UI_SCR_TVCAST:
             set_value(i, dim, "DIAL");
             break;
+        case UI_SCR_SDCARD: {
+            sd_status_t st;
+            sdcard_status(&st);
+            if (st.state == SD_ST_FORMATTING) set_value(i, UI_COL_ACCENT, "format %d%%", st.progress);
+            else if (st.state == SD_ST_PROBING) set_value(i, UI_COL_ACCENT, "checking");
+            else if (st.state == SD_ST_NO_CARD) set_value(i, dim, "no card");
+            else if (st.state == SD_ST_ERROR) set_value(i, UI_COL_BAD, "error");
+            else if (st.mounted) set_value(i, UI_COL_GOOD, "%s %.0f GB free", st.fs, st.free / 1e9);
+            else if (st.state == SD_ST_READY) set_value(i, UI_COL_BAD, "%s", st.fs);
+            else set_value(i, dim, "tap to check");
+            break;
+        }
         case UI_SCR_SSH:
             if (ssh_server_running()) set_value(i, ssh_server_clients() ? UI_COL_GOOD : UI_COL_ACCENT, ":%u%s",
                                                 ssh_server_port(), ssh_server_clients() ? " conn" : "");

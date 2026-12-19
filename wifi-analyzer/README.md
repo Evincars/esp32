@@ -51,6 +51,10 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
 - **TV cast** - finds DIAL devices on the LAN over SSDP (a Samsung TV exposes DIAL on port 8008) and launches apps
   on them: open **YouTube** (optionally playing a video by id), launch **Netflix**, or stop an app. Free-text
   search is not part of the DIAL protocol, so videos are started by id. On the **TV cast** tile.
+- **SD card** - microSD in the board's slot (SDMMC 1-bit: CLK 12, CMD 11, D0 13). Shows card vendor/model, capacity,
+  bus speed, filesystem and free space, and mounts FAT cards at `/sdcard`. **Format FAT32** (confirm-gated) writes a
+  fresh MBR with one 4 MiB-aligned FAT32 partition (2 FATs, Windows-style cluster size, 32 KB above 32 GB) - large
+  SDXC cards ship as exFAT, which ESP-IDF's FatFs can't mount. Quick format with a progress bar; under a minute for 256 GB.
 - **Web server** - HTTP dashboard on port 80 (QR code on the device) for any phone/PC on the same network: system
   metrics with a history chart, Wi-Fi details, AP table, LAN hosts, port scan results and a live packet list with
   per-layer detail. Read-only, plus a "Rescan" button. Optionally started at boot.

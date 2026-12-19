@@ -64,6 +64,7 @@ typedef enum {
     UI_SCR_ABOUT,
     UI_SCR_CALIBRATE,
     UI_SCR_SPECTRUM,
+    UI_SCR_SDCARD,
 } ui_screen_id_t;
 
 /* Entry point: shows the splash (normal boots), then calibration if needed, then `start`. */
@@ -142,6 +143,7 @@ lv_obj_t *ui_web_create(void);
 lv_obj_t *ui_system_create(void);
 lv_obj_t *ui_tasks_create(void);
 lv_obj_t *ui_spectrum_create(void);
+lv_obj_t *ui_sdcard_create(void);
 lv_obj_t *ui_clock_create(void);
 lv_obj_t *ui_settings_create(void);
 lv_obj_t *ui_about_create(void);
