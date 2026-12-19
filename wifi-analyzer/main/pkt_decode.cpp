@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "esp_heap_caps.h"
@@ -465,26 +466,51 @@ void http(Dis &x, int off, int end)
         }
     }
     int body = 0;
-    bool json = false;
+    bool json = false, later = false;
     if (sep >= 0) {
         int b = sep + 4, hl = sep - off;
         char hv[40];
-        if (header_value(d + off, hl, "Transfer-Encoding", hv, sizeof(hv)) && strcasestr(hv, "chunked")) {
+        bool chunked = header_value(d + off, hl, "Transfer-Encoding", hv, sizeof(hv)) && strcasestr(hv, "chunked");
+        if (chunked) {
             while (b < lim && isxdigit(d[b])) b++; /* first chunk-size line */
             while (b < lim && d[b] != '\n') b++;
             if (b < lim) b++;
         }
+        bool ct_json = header_value(d + off, hl, "Content-Type", hv, sizeof(hv)) && strcasestr(hv, "json");
+        long clen = header_value(d + off, hl, "Content-Length", hv, sizeof(hv)) ? atol(hv) : 0;
         while (b < lim && isspace(d[b])) b++;
         if (b < lim) {
             body = lim - b;
-            x.cls |= PKT_C_HTTPBODY;
-            json = d[b] == '{' || d[b] == '[' ||
-                   (header_value(d + off, hl, "Content-Type", hv, sizeof(hv)) && strcasestr(hv, "json"));
-            if (json) x.cls |= PKT_C_JSON;
+            json = d[b] == '{' || d[b] == '[' || ct_json;
+        } else if (chunked || clen > 0) {
+            later = true; /* the body follows in the next segments */
+            json = ct_json;
         }
+        if (body || later) x.cls |= PKT_C_HTTPBODY;
+        if (json) x.cls |= PKT_C_JSON;
     }
     if (body) x.info("%s  [%s %d B]", line, json ? "JSON" : "body", body);
+    else if (later) x.info("%s  [%s follows]", line, json ? "JSON" : "body");
     else x.info("%s", line);
+}
+
+/* A TCP segment that continues an HTTP message whose start line came earlier; the
+   sniffer's stream tracker marked it, and its note names the message. */
+void http_cont(Dis &x, int off, int end)
+{
+    x.cls |= PKT_C_WEB | PKT_C_HTTP | PKT_C_HTTPBODY;
+    x.proto("HTTP");
+    int len = std::max(0, end - off);
+    x.layer(7, "HTTP (continued)", off, len);
+    if (x.pkt) {
+        x.field("Message", "#%lu, segment %u", (unsigned long)x.pkt->msg, x.pkt->part);
+        if (x.pkt->note[0]) x.field("Belongs to", "%s", x.pkt->note);
+    }
+    x.field("Body bytes", "%d", len);
+    char peek[40];
+    text_line(x.d + off, std::min(len, x.n - off), peek, sizeof(peek));
+    if (peek[0]) x.field("Starts with", "%s", peek);
+    if (x.pkt) x.info("continuation #%u of msg %lu, %d B", x.pkt->part, (unsigned long)x.pkt->msg, len);
 }
 
 void ssh(Dis &x, int off, int end)
@@ -586,7 +612,8 @@ void app_tcp(Dis &x, uint16_t sp, uint16_t dp, int off, int end)
 {
     if (end - off <= 0) return;
     bool tls_record = x.has(off, 3) && x.u8(off) >= 20 && x.u8(off) <= 23 && x.u8(off + 1) == 3;
-    if (tls_record) tls(x, off, end, std::min(sp, dp));
+    if (x.pkt && (x.pkt->xflags & SNIFF_X_CONT)) http_cont(x, off, end);
+    else if (tls_record) tls(x, off, end, std::min(sp, dp));
     else if (looks_http(x, off)) http(x, off, end);
     else if (port_in(sp, dp, {22})) ssh(x, off, end);
     else if (port_in(sp, dp, {1883})) mqtt(x, off, end);
@@ -1124,7 +1151,7 @@ void pkt_summarize(const sniff_pkt_t *p, pkt_summary_t *out)
     Dis x = {};
     x.sum = out;
     run(x, p);
-    out->cls = x.cls;
+    out->cls = x.cls | p->cls;
 }
 
 int pkt_dissect(const sniff_pkt_t *p, pkt_layer_t *layers, int max)
@@ -1286,103 +1313,87 @@ static int http_inflate(const uint8_t *src, int srclen, uint8_t *out, int outcap
     return (int)out_bytes; /* whatever was produced before DONE / truncation */
 }
 
-#define PL_WORK 4096 /* split in half: de-chunk scratch + inflate scratch */
-
 } // namespace
 
-int pkt_payload(const sniff_pkt_t *p, char *out, size_t out_len, const char **kind)
+int pkt_http_header_len(const uint8_t *b, int n)
+{
+    for (int i = 0; i + 3 < n; i++) {
+        if (b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n') return i + 4;
+    }
+    return -1;
+}
+
+uint8_t *pkt_http_body(const uint8_t *raw, int n, int max_out, int *hlen_out, int *blen_out, const char **note)
+{
+    if (note) *note = nullptr;
+    *blen_out = 0;
+    int hl = pkt_http_header_len(raw, n);
+    *hlen_out = hl < 0 ? n : hl;
+    if (hl < 0 || hl >= n) return nullptr;
+
+    const uint8_t *body = raw + hl;
+    int blen = n - hl;
+    bool chunked = http_hdr(raw, hl, "transfer-encoding", "chunked");
+    bool gz = http_hdr(raw, hl, "content-encoding", "gzip");
+    bool defl = http_hdr(raw, hl, "content-encoding", "deflate");
+    bool br = http_hdr(raw, hl, "content-encoding", "br");
+
+    uint8_t *plain = (uint8_t *)heap_caps_malloc(blen + 1, MALLOC_CAP_SPIRAM);
+    if (!plain) return nullptr;
+    if (chunked) blen = http_dechunk(body, blen, plain, blen);
+    else memcpy(plain, body, blen);
+    plain[blen] = 0;
+
+    if ((gz || defl) && blen > 0) {
+        uint8_t *infl = (uint8_t *)heap_caps_malloc(max_out + 1, MALLOC_CAP_SPIRAM);
+        int il = infl ? http_inflate(plain, blen, infl, max_out, gz) : 0;
+        if (il > 0) {
+            heap_caps_free(plain);
+            plain = infl;
+            blen = il;
+            plain[blen] = 0;
+            if (il >= max_out && note) *note = "decompressed body cut at the size limit";
+        } else {
+            if (infl) heap_caps_free(infl);
+            if (note) *note = "compressed body - could not decode it (incomplete capture?)";
+        }
+    } else if (br && note) {
+        *note = "brotli-compressed body - cannot be decoded on the device";
+    }
+    *blen_out = blen;
+    return plain;
+}
+
+int pkt_http_render(const uint8_t *b, int n, char *out, size_t out_len, const char **kind)
 {
     if (kind) *kind = "";
     if (!out || out_len < 8) return 0;
     out[0] = 0;
-    const uint8_t *d = p->data;
-    int n = p->caplen;
-    if (p->src == SNIFF_SRC_AIR || n < 14) return 0; /* need an Ethernet frame */
+    if (!is_http_start(b, n)) return 0;
+    bool is_resp = n >= 5 && memcmp(b, "HTTP/", 5) == 0;
 
-    uint16_t et = d[12] << 8 | d[13];
-    int off = 14;
-    if (et == 0x8100 && n >= 18) { et = d[16] << 8 | d[17]; off = 18; }
-
-    int proto, l4;
-    if (et == 0x0800 && n >= off + 20) {
-        int ihl = (d[off] & 0x0F) * 4;
-        proto = d[off + 9];
-        l4 = off + ihl;
-    } else if (et == 0x86DD && n >= off + 40) {
-        proto = d[off + 6];
-        l4 = off + 40;
-    } else {
-        return 0;
-    }
-    if (proto != 6 || n < l4 + 20) return 0; /* TCP only */
-
-    int doff = (d[l4 + 12] >> 4) * 4;
-    int ps = l4 + doff;
-    int plen = n - ps;
-    if (plen <= 0) return 0;
-    const uint8_t *b = d + ps;
-    if (!is_http_start(b, plen)) return 0;
-    bool is_resp = plen >= 5 && memcmp(b, "HTTP/", 5) == 0;
-
-    /* split headers / body at the blank line */
-    int sep = -1;
-    for (int i = 0; i + 3 < plen; i++) {
-        if (b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n') { sep = i; break; }
-    }
-    int hlen = sep < 0 ? plen : sep;
+    int hl = pkt_http_header_len(b, n);
+    int hshow = hl < 0 ? n : hl - 4;
     size_t k = 0;
-    for (int i = 0; i < hlen && k + 1 < out_len; i++) {
+    for (int i = 0; i < hshow && k + 1 < out_len; i++) {
         if (b[i] == '\r') continue;
         put(out, out_len, k, (char)b[i]);
     }
 
-    int body_type = 0; /* 0 none, 1 json, 2 xml, 3 text */
-    if (sep >= 0) {
-        bool chunked = http_hdr(b, hlen, "transfer-encoding", "chunked");
-        bool enc_gzip = http_hdr(b, hlen, "content-encoding", "gzip");
-        bool enc_defl = http_hdr(b, hlen, "content-encoding", "deflate");
-        bool enc_br = http_hdr(b, hlen, "content-encoding", "br");
-        bool ct_json = http_hdr(b, hlen, "content-type", "json");
-        bool ct_xml = http_hdr(b, hlen, "content-type", "xml");
-
-        const uint8_t *body = b + sep + 4;
-        int blen = plen - (sep + 4);
-
-        /* de-chunk and/or inflate into a per-call PSRAM scratch (no shared state,
-           so this stays safe when the device UI and the web server decode at once) */
-        uint8_t *work = nullptr;
-        if (chunked || enc_gzip || enc_defl) {
-            work = (uint8_t *)heap_caps_malloc(PL_WORK, MALLOC_CAP_SPIRAM);
-            if (!work) work = (uint8_t *)heap_caps_malloc(PL_WORK, MALLOC_CAP_DEFAULT);
-        }
-        if (chunked && work) {
-            int dl = http_dechunk(body, blen, work, PL_WORK / 2);
-            body = work;
-            blen = dl;
-        }
-        bool compressed = enc_gzip || enc_defl;
-        if (compressed && work && blen > 0) {
-            uint8_t *infl = work + PL_WORK / 2;
-            int il = http_inflate(body, blen, infl, PL_WORK / 2, enc_gzip);
-            if (il > 0) {
-                body = infl;
-                blen = il;
-                compressed = false;
-            }
-        }
-
-        if (enc_br || compressed) {
-            const char *msg = enc_br ? "\n\n[brotli-compressed body - cannot decode on device]"
-                                     : "\n\n[compressed body - could not decode here]";
-            for (const char *s = msg; *s && k + 1 < out_len;) put(out, out_len, k, *s++);
-            body_type = 3;
-        } else {
+    int body_type = 0; /* 0 none, 1 json, 2 xml/html, 3 text */
+    if (hl > 0 && hl < n) {
+        bool ct_json = http_hdr(b, hl, "content-type", "json");
+        bool ct_xml = http_hdr(b, hl, "content-type", "xml") || http_hdr(b, hl, "content-type", "html");
+        int hlen, blen;
+        const char *note = nullptr;
+        uint8_t *body = pkt_http_body(b, n, std::max<int>(out_len, 4096), &hlen, &blen, &note);
+        if (body) {
             int o = 0;
-            while (o < blen && (body[o] == ' ' || body[o] == '\r' || body[o] == '\n' || body[o] == '\t')) o++;
+            while (o < blen && isspace(body[o])) o++;
             if (o < blen) {
                 if (k + 2 < out_len) { out[k++] = '\n'; out[k++] = '\n'; }
                 char first = (char)body[o];
-                if (first == '{' || first == '[' || ct_json) {
+                if ((first == '{' || first == '[' || ct_json) && !note) {
                     body_type = 1;
                     pretty_json(body + o, blen - o, out, out_len, k);
                 } else {
@@ -1393,18 +1404,77 @@ int pkt_payload(const sniff_pkt_t *p, char *out, size_t out_len, const char **ki
                     }
                 }
             }
+            heap_caps_free(body);
         }
-        if (work) heap_caps_free(work);
+        if (note) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "\n\n[%s]", note);
+            for (const char *s = msg; *s && k + 1 < out_len;) put(out, out_len, k, *s++);
+            if (!body_type) body_type = 3;
+        }
     }
     out[k] = 0;
     if (kind) {
         if (is_resp)
-            *kind = body_type == 1 ? "response - JSON" : body_type == 2 ? "response - XML"
+            *kind = body_type == 1 ? "response - JSON" : body_type == 2 ? "response - XML/HTML"
                     : body_type == 3 ? "response - text" : "response";
         else
             *kind = body_type ? "request - body" : "request";
     }
     return (int)k;
+}
+
+bool pkt_tcp_parse(const uint8_t *d, int n, pkt_tcp_t *t)
+{
+    memset(t, 0, sizeof(*t));
+    if (n < 14) return false;
+    uint16_t et = d[12] << 8 | d[13];
+    int off = 14;
+    if (et == 0x8100 && n >= 18) {
+        et = d[16] << 8 | d[17];
+        off = 18;
+    }
+    int l4, l4_end;
+    if (et == 0x0800 && n >= off + 20) {
+        int ihl = (d[off] & 0x0F) * 4;
+        if (d[off + 9] != 6 || ihl < 20) return false;
+        if ((d[off + 6] & 0x3F) || d[off + 7]) return false; /* IP fragment */
+        t->v6 = false;
+        memcpy(t->sip, d + off + 12, 4);
+        memcpy(t->dip, d + off + 16, 4);
+        l4 = off + ihl;
+        l4_end = off + (d[off + 2] << 8 | d[off + 3]);
+    } else if (et == 0x86DD && n >= off + 40) {
+        if (d[off + 6] != 6) return false; /* no extension headers */
+        t->v6 = true;
+        memcpy(t->sip, d + off + 8, 16);
+        memcpy(t->dip, d + off + 24, 16);
+        l4 = off + 40;
+        l4_end = l4 + (d[off + 4] << 8 | d[off + 5]);
+    } else {
+        return false;
+    }
+    if (n < l4 + 20) return false;
+    t->sp = d[l4] << 8 | d[l4 + 1];
+    t->dp = d[l4 + 2] << 8 | d[l4 + 3];
+    t->seq = (uint32_t)d[l4 + 4] << 24 | (uint32_t)d[l4 + 5] << 16 | d[l4 + 6] << 8 | d[l4 + 7];
+    t->flags = d[l4 + 13];
+    int doff = (d[l4 + 12] >> 4) * 4;
+    t->poff = l4 + doff;
+    t->plen = std::max(0, l4_end - t->poff); /* from the IP length: Ethernet padding is not payload */
+    t->pcap = std::max(0, std::min(t->plen, n - t->poff));
+    return true;
+}
+
+int pkt_payload(const sniff_pkt_t *p, char *out, size_t out_len, const char **kind)
+{
+    if (kind) *kind = "";
+    if (!out || out_len < 8) return 0;
+    out[0] = 0;
+    if (p->src == SNIFF_SRC_AIR) return 0;
+    pkt_tcp_t t;
+    if (!pkt_tcp_parse(p->data, p->caplen, &t) || t.pcap <= 0) return 0;
+    return pkt_http_render(p->data + t.poff, t.pcap, out, out_len, kind);
 }
 
 void pkt_hexdump(const uint8_t *d, int len, int per_line, char *out, size_t out_len, int base)

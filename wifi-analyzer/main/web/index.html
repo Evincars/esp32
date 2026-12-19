@@ -136,6 +136,25 @@ pre{margin:10px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,mon
 /* raw bytes */
 .hex{font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;overflow:auto;max-height:65vh;margin:0}
 .hex .o{color:var(--dim)}
+/* API path under a packet's info */
+.pth{font-size:11px;color:var(--accent);overflow:hidden;text-overflow:ellipsis;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.pth.j{color:var(--good)}
+.msgcard{border:1px solid var(--border);border-left:3px solid var(--l7);border-radius:4px;padding:8px 10px;margin-top:10px;font-size:13px}
+.msgcard .t{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.msgcard .p{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);word-break:break-all}
+a.iconbtn{text-decoration:none}
+/* spectrum + CSI */
+.ctl{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.ctl label{font-size:12px;color:var(--dim);display:inline-flex;gap:6px;align-items:center}
+.ctl input[type=range]{width:120px;padding:0}
+.wf{width:100%;display:block;image-rendering:pixelated;border:1px solid var(--border);border-radius:3px;background:var(--bg)}
+.chx{display:grid;grid-template-columns:repeat(13,1fr);font-size:11px;color:var(--dim);text-align:center;margin:2px 0 6px;font-variant-numeric:tabular-nums}
+.chx .home{color:var(--good);font-weight:600}
+.scale{height:8px;border-radius:2px;margin-top:6px}
+.note{font-size:11px;color:var(--dim);margin-top:6px}
+.state{font-size:12px;font-weight:700;border-radius:3px;padding:1px 6px;border:1px solid currentColor}
+.state.on{color:var(--bg);background:var(--bad);border-color:var(--bad)}
+.state.pr{color:var(--bg);background:var(--accent);border-color:var(--accent)}
 @media (max-width:560px){.tiles{grid-template-columns:repeat(2,1fr)}main{padding:10px}header{padding:12px 10px}}
 </style>
 </head>
@@ -214,12 +233,47 @@ pre{margin:10px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,mon
     <pre class="log" id="pinglog"></pre>
   </section>
 
+  <section class="wide" id="specsec">
+    <h2>Spectrum 2.4 GHz <span class="aside" id="specstate"></span></h2>
+    <div class="ctl">
+      <button class="primary" id="specbtn">Start sweep</button>
+      <span class="seg" id="specview"><button data-v="busy">Airtime</button><button data-v="rssi">Signal</button><button data-v="interf">Interference</button></span>
+      <span class="dim" style="font-size:12px" id="specverdict"></span>
+    </div>
+    <canvas id="specbars" class="wf" width="780" height="120" style="height:120px"></canvas>
+    <div class="chx" id="specch"></div>
+    <canvas id="specwf" class="wf" width="13" height="64" style="height:200px"></canvas>
+    <div class="scale" id="specscale"></div>
+    <div class="note">Bars: the latest sweep (white tick = recent peak). Waterfall: newest sweep on top. The ESP32 decodes only Wi-Fi; microwave ovens, wireless mice/keyboards, video senders or a drone's RC link show up as <b>interference</b> — a raised noise floor plus frames arriving corrupted. While connected the sweep uses short listen-only scans, so Wi-Fi and this page stay online.</div>
+  </section>
+
+  <section class="wide" id="csisec">
+    <h2>CSI radar <span class="aside" id="csistate"></span></h2>
+    <div class="ctl">
+      <button class="primary" id="csibtn">Start</button>
+      <button id="csical">Calibrate (empty room)</button>
+      <label>traffic <select id="csirate"><option value="0">no ping</option><option value="10">10 Hz</option><option value="25">25 Hz</option><option value="50">50 Hz</option><option value="100">100 Hz</option></select></label>
+      <label>sensitivity <input type="range" id="csisens" min="0" max="100"></label>
+    </div>
+    <div class="tiles">
+      <div class="tile"><div class="l">Motion</div><div class="v" id="csi-m">-</div></div>
+      <div class="tile"><div class="l">Presence</div><div class="v" id="csi-p">-</div></div>
+      <div class="tile"><div class="l">CSI frames/s</div><div class="v" id="csi-r">-</div></div>
+      <div class="tile"><div class="l">Ping replies</div><div class="v" id="csi-g">-</div></div>
+    </div>
+    <canvas id="csichart" width="780" height="120" style="height:120px"></canvas>
+    <div class="legend" style="margin-top:6px"><span style="color:var(--bad)">motion</span><span style="color:var(--accent)">presence</span><span style="color:var(--dim)">threshold</span></div>
+    <canvas id="csiheat" class="wf" width="64" height="52" style="height:150px"></canvas>
+    <div class="note">Heat map: amplitude of the 52 OFDM subcarriers (rows) over the last ~13 s (left → right), normalized per frame. The board pings the gateway so the AP keeps sending frames; only the AP's frames are used. Calibrate with the room empty: motion = frame-to-frame disagreement, presence = drift from the calibrated empty-room profile.</div>
+  </section>
+
   <section class="wide">
     <h2>Packet capture <span class="aside">
       <span class="dim" id="pkstate"></span>
       <span class="seg" id="pkview" title="show only..."><button data-v="all">All</button><button data-v="http">HTTP</button><button data-v="body">HTTP + body</button><button data-v="json">JSON</button></span>
       <label class="chk" title="hide TCP segments without payload (bare ACK / SYN / FIN)"><input type="checkbox" id="pknoack"> hide empty TCP</label>
-      <input id="pkfilter" placeholder="filter: proto, ip, text">
+      <input id="pkfilter" placeholder="filter: proto, ip, path, text">
+      <button id="pkping" title="ping a host (opens the Ping panel)">⟲ Ping</button>
     </span></h2>
     <div class="dim" id="pkstats" style="font-size:12px;margin-bottom:6px"></div>
     <div class="table" style="max-height:360px;overflow-y:auto"><table id="pk"><thead><tr><th title="direction (↓ received, ↑ sent) or signal for 802.11">Dir</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th class="num">Len</th><th>Info</th></tr></thead><tbody></tbody></table></div>
@@ -495,13 +549,16 @@ async function hosts() {
   const h = await get('/api/hosts');
   $('#hoststate').textContent = h.scanning ? `sweeping ${h.progress}%` : h.hosts.length ? h.hosts.length + ' hosts' : '';
   $('#hosts tbody').innerHTML = h.hosts.map(x => `<tr><td>${x.ip}</td><td>${x.mac}</td><td class="dim">${esc(x.vendor)}</td><td>${x.self ? '<span class="tag">this device</span>' : x.gw ? '<span class="tag">gateway</span>' : ''}</td></tr>`).join('') ||
-    '<tr><td colspan="4" class="empty">Run "Discover" on the device (Network → LAN hosts)</td></tr>';
+    '<tr><td colspan="4" class="empty">Open Network → LAN hosts on the device (discovery starts by itself)</td></tr>';
 }
 
 async function ports() {
   const p = await get('/api/ports');
-  $('#psstate').textContent = p.running ? `scanning host ${p.hosts_done + 1}/${p.hosts_total} · ${p.ports_done}/${p.ports_total} ports` :
-    p.hosts_total ? `${p.open.length} open on ${p.hosts_total} host(s) in ${(p.elapsed_ms / 1000).toFixed(1)} s` : '';
+  let eta = '';
+  const total = p.hosts_total * p.ports_total, done = p.hosts_done * p.ports_total + p.ports_done;
+  if (p.running && done > 200 && total > done) { const left = p.elapsed_ms * (total - done) / done / 1000; eta = left >= 60 ? ` · ~${Math.ceil(left / 60)} min left` : ` · ~${Math.round(left)} s left`; }
+  $('#psstate').textContent = p.waiting_lan ? 'waiting for LAN discovery…' : p.running ? `${p.profile} · host ${p.hosts_done + 1}/${p.hosts_total} · ${p.ports_done}/${p.ports_total} ports${eta}` :
+    p.hosts_total ? `${p.open.length} open on ${p.hosts_total} host(s) (${p.profile}) in ${(p.elapsed_ms / 1000).toFixed(1)} s` : '';
   $('#ports tbody').innerHTML = p.open.map(o => `<tr><td>${o.ip}</td><td class="acc">${o.port}/tcp</td><td>${o.service}</td><td>${o.rtt} ms</td><td class="wrap dim" title="${esc(o.banner)}">${esc(o.banner)}</td></tr>`).join('') ||
     '<tr><td colspan="5" class="empty">No open ports found yet (start a scan on the device)</td></tr>';
 }
@@ -517,7 +574,17 @@ function pkMatch(p, f) {
   if (pkView === 'body' && !(c & C.BODY)) return false;
   if (pkView === 'json' && !(c & C.JSON)) return false;
   if (pkNoAck && (c & C.TCP) && !(c & C.TDATA)) return false;
-  return !f || (p.proto + ' ' + p.src + ' ' + p.dst + ' ' + p.info).toLowerCase().includes(f);
+  return !f || (p.proto + ' ' + p.src + ' ' + p.dst + ' ' + p.info + ' ' + (p.note || '')).toLowerCase().includes(f);
+}
+const X_HEAD = 1, X_CONT = 2;
+function fsize(n) { return n >= 10240 ? Math.round(n / 1024) + ' KB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B'; }
+/* second line of the Info cell: the API path a request asks for / a response answers */
+function pathLine(p) {
+  if (!p.note) return '';
+  const resp = (p.x & X_HEAD) && /^HTTP\//.test(p.info);
+  const pre = (p.x & X_CONT) ? `part ${p.part} of ` : resp ? '← ' : '→ ';
+  const size = (p.x & X_HEAD) && p.mbody ? ` · ${fsize(p.mbody)}${p.mdone ? '' : '…'}${p.mseg > 1 ? ` in ${p.mseg} segments` : ''}` : '';
+  return `<div class="pth${p.c & C.JSON ? ' j' : ''}" title="${esc(p.note)}">${pre}${esc(p.note)}${size}</div>`;
 }
 function renderPackets() {
   const f = $('#pkfilter').value.trim().toLowerCase();
@@ -526,7 +593,8 @@ function renderPackets() {
   $('#pk tbody').innerHTML = rows.slice(-300).reverse().map(p => {
     const json = p.c & C.JSON, body = p.c & C.BODY;
     const tag = json ? '<span class="badge">JSON</span>' : body ? '<span class="badge" style="background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent)">BODY</span>' : '';
-    return `<tr data-seq="${p.seq}" class="${p.seq === selSeq ? 'sel' : ''}"><td>${dirCell(p)}</td><td class="dim">${(p.t / 1000).toFixed(3)}</td><td>${esc(p.src)}</td><td>${esc(p.dst)}</td><td class="${json ? 'good' : p.osi >= 5 ? 'acc' : p.osi === 4 ? '' : 'dim'}">${esc(p.proto)}</td><td class="num">${p.len}</td><td class="wrap" title="${esc(p.info)}">${tag}${esc(p.info)}</td></tr>`;
+    const proto = (p.x & X_CONT) ? p.proto + ' +' : p.proto;
+    return `<tr data-seq="${p.seq}" class="${p.seq === selSeq ? 'sel' : ''}"><td>${dirCell(p)}</td><td class="dim">${(p.t / 1000).toFixed(3)}</td><td>${esc(p.src)}</td><td>${esc(p.dst)}</td><td class="${json ? 'good' : p.osi >= 5 ? 'acc' : p.osi === 4 ? '' : 'dim'}">${esc(proto)}</td><td class="num">${p.len}</td><td class="wrap" title="${esc(p.info)}">${tag}${esc(p.info)}${pathLine(p)}</td></tr>`;
   }).join('') || `<tr><td colspan="7" class="empty">${pkRows.length ? 'No frames match the current view filter' : 'Start a capture on the device (Sniffer)'}</td></tr>`;
   return filtered ? rows.length : -1;
 }
@@ -535,13 +603,16 @@ async function packets() {
   const p = await get('/api/packets?since=' + pkLast);
   if (p.last < pkLast) pkRows = [];
   for (const r of p.packets) pkRows.push(r);
-  if (pkRows.length > 600) pkRows = pkRows.slice(-600);
+  if (pkRows.length > 800) pkRows = pkRows.slice(-800);
   if (p.packets.length) pkLast = p.packets[p.packets.length - 1].seq;
   const s = p.stats;
   $('#pkstate').textContent = p.running ? `capturing (${p.mode === 'lan' ? 'LAN' : '802.11 ch ' + p.channel}, capture filter ${p.filter})` : 'stopped';
   const shown = renderPackets();
-  $('#pkstats').textContent = `${s.total} frames · ${kb(s.bytes)} · ARP ${s.arp} · ICMP ${s.icmp} · TCP ${s.tcp} · UDP ${s.udp} · DNS ${s.dns} · DHCP ${s.dhcp} · HTTP/TLS ${s.web} · HTTP ${s.http} · JSON ${s.json} · 802.11 mgmt ${s.mgmt} · data ${s.data} · EAPOL ${s.eapol}` +
-    (shown >= 0 ? ` — showing ${shown} of ${pkRows.length} buffered` : '');
+  const kept = p.last >= s.oldest ? p.last - s.oldest + 1 : 0;
+  $('#pkstats').innerHTML = esc(`${s.total} frames · ${kb(s.bytes)} · ARP ${s.arp} · ICMP ${s.icmp} · TCP ${s.tcp} · UDP ${s.udp} · DNS ${s.dns} · DHCP ${s.dhcp} · HTTP/TLS ${s.web} · HTTP ${s.http} · JSON ${s.json} · 802.11 mgmt ${s.mgmt} · data ${s.data} · EAPOL ${s.eapol}`) +
+    `<br>device store: <b>${kept}</b> frames kept (~${s.capacity} fit in ${(s.store_kb / 1024).toFixed(1)} MB PSRAM) · ${s.msgs} HTTP messages reassembled` +
+    (s.dropped ? ` · <span class="bad">${s.dropped} dropped</span>` : '') + (s.queue > 50 ? ` · <span class="acc">queue ${s.queue}%</span>` : '') +
+    (shown >= 0 ? ` — showing ${shown} of ${pkRows.length} in this page` : '');
 }
 
 function syncPkControls() {
@@ -726,15 +797,152 @@ async function showPacket(seq) {
     const dir = p.dir === 'tx' ? '<span class="acc">↑ sent</span>' : p.dir === 'rx' ? '<span class="good">↓ received</span>' : '<span class="dim">802.11 air</span>';
     const sum = `<div class="pksum"><div class="h">${esc(p.proto)} <span class="dim" style="font-size:13px;font-weight:400">· frame #${seq} · ${p.len} B · ${dir} · +${(p.t / 1000).toFixed(3)} s</span></div>` +
       `<div>${esc(p.src)} → ${esc(p.dst)}</div><div class="dim">${esc(p.info)}</div></div>`;
+    const m = p.msg;
+    let msg = '';
+    if (m) {
+      const blen = m.raw_len > m.hdr_len ? m.raw_len - m.hdr_len : 0;
+      const what = m.response ? `${m.status} response${m.method ? ` <span class="dim">to</span> <span class="p">${esc(m.method)} ${esc(m.path)}</span>` : ''}` :
+        `<span class="p">${esc(m.method)} ${esc(m.path)}</span>${m.host ? ` <span class="dim">@ ${esc(m.host)}</span>` : ''}`;
+      const st = m.complete ? '<span class="good">complete</span>' : m.gap ? '<span class="bad">a segment was missed</span>' : '<span class="acc">open / still arriving</span>';
+      msg = `<div class="msgcard"><div class="t"><span class="lb" style="--lc:var(--l7)">HTTP</span><b>message #${m.id}</b><span class="dim">· this frame is segment ${p.part} of ${m.segments}</span></div>` +
+        `<div style="margin:4px 0">${what}</div><div class="dim">${esc(m.ctype || 'no content type')}${m.encoding ? ' · ' + esc(m.encoding) : ''}${m.chunked ? ' · chunked' : ''} · body ${fsize(blen)} · ${st}${m.truncated ? ' · <span class="acc">cut at 512 KB</span>' : ''}</div>` +
+        `<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap"><span class="iconbtn" onclick="openMsg(${m.id})">⤢ whole message</span><a class="iconbtn" href="/api/httpmsg?id=${m.id}&raw=1" target="_blank" rel="noopener">↗ open body in a new tab</a>` +
+        (m.req_id && m.response ? `<span class="iconbtn" onclick="openMsg(${m.req_id})">← its request</span>` : '') + `</div></div>`;
+    }
     const toolbar = `<div style="display:flex;gap:8px;margin:10px 0 0;flex-wrap:wrap"><span class="iconbtn" onclick="openOsi()">ⓘ OSI layers</span>` +
       `<span class="iconbtn" onclick="openRaw()">⌗ Raw bytes (${p.caplen} B)</span>${cur.body ? '<span class="iconbtn" onclick="openBody()">⤢ view body</span>' : ''}</div>`;
-    $('#detail').innerHTML = sum + toolbar + `<div class="layers">${p.layers.map(l => `<div class="layer" style="border-left:3px solid ${lvar(l.osi)}"><h3><span class="lb" style="--lc:${lvar(l.osi)}">L${l.osi}</span><span class="osi">${l.osi_name}</span><span>${esc(l.name)}</span></h3><dl class="kv">${l.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl></div>`).join('')}${payload}</div>`;
+    $('#detail').innerHTML = sum + msg + toolbar + `<div class="layers">${p.layers.map(l => `<div class="layer" style="border-left:3px solid ${lvar(l.osi)}"><h3><span class="lb" style="--lc:${lvar(l.osi)}">L${l.osi}</span><span class="osi">${l.osi_name}</span><span>${esc(l.name)}</span></h3><dl class="kv">${l.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl></div>`).join('')}${payload}</div>`;
   } catch (e) { $('#detail').innerHTML = '<div class="empty">That frame has already left the capture buffer.</div>'; }
 }
 
+/* one HTTP message reassembled from all its TCP segments */
+async function openMsg(id) {
+  openModal(`HTTP message #${id}`, '<div class="empty">loading…</div>', 'msg');
+  try {
+    const r = await fetch('/api/httpmsg?id=' + id, {cache: 'no-store'});
+    const m = await r.json();
+    if (!r.ok) throw new Error(m.error || r.status);
+    const lines = m.headers.replace(/\r/g, '').split('\n');
+    const start = lines.shift() || '';
+    const hdrs = lines.filter(l => l.includes(':')).map(l => { const j = l.indexOf(':'); return `<dt>${esc(l.slice(0, j))}</dt><dd style="text-align:left">${esc(l.slice(j + 1).trim())}</dd>`; }).join('');
+    const [kind, html] = m.body ? renderBody(m.body) : ['', '<div class="empty">no body</div>'];
+    const st = m.complete ? 'complete' : m.gap ? 'a segment was missed - body incomplete' : 'not delimited / still arriving';
+    openModal(`HTTP ${m.response ? 'response' : 'request'} #${m.id} <span class="muted" style="font-size:12px">· ${kind || 'no body'} · ${fsize(m.body_len)} body · ${m.segments} TCP segments · ${st}</span>`,
+      `<div class="acc" style="font-family:ui-monospace,monospace;word-break:break-all;margin-bottom:6px">${esc(start)}</div>` +
+      (m.response && m.path ? `<div class="dim" style="margin-bottom:6px">answers <span class="acc">${esc(m.method)} ${esc(m.path)}</span></div>` : '') +
+      `<details${m.body ? '' : ' open'}><summary class="dim" style="cursor:pointer;font-size:12px">headers (${lines.filter(l => l.includes(':')).length})</summary><dl class="kv" style="margin:6px 0">${hdrs}</dl></details>` +
+      (m.note ? `<div class="acc" style="font-size:12px;margin:6px 0">${esc(m.note)}</div>` : '') +
+      (m.truncated ? '<div class="acc" style="font-size:12px;margin:6px 0">The message was larger than the 512 KB the device keeps per message; the end is missing.</div>' : '') +
+      `<div style="margin:8px 0 4px;display:flex;gap:8px"><a class="iconbtn" href="/api/httpmsg?id=${m.id}&raw=1" target="_blank" rel="noopener">↗ open body in a new tab</a></div>` + html, 'msg');
+  } catch (e) { openModal(`HTTP message #${id}`, `<div class="empty">${esc(e.message)}</div>`, 'msg'); }
+}
+
 $('#pk').addEventListener('click', e => { const tr = e.target.closest('tr[data-seq]'); if (tr) showPacket(+tr.dataset.seq); });
+$('#pkping').addEventListener('click', () => { $('#pingsec').scrollIntoView({behavior: 'smooth', block: 'center'}); $('#pinghost').focus(); });
 $('#pkfilter').addEventListener('input', renderPackets);
 $('#rescan').addEventListener('click', () => fetch('/api/scan', {method: 'POST'}).then(aps));
+
+/* ---------- heat ramp shared by the waterfalls (same stops as the device) ---------- */
+const HEAT = [[0x10,0x16,0x2a],[0x1f,0x4f,0xb0],[0x16,0xb3,0xc8],[0x3c,0xcb,0x6b],[0xe8,0xd4,0x3a],[0xf0,0x88,0x2e],[0xe5,0x38,0x4b]];
+function heat(v) { /* v 0..1 -> [r,g,b] */
+  v = Math.max(0, Math.min(1, v)) * (HEAT.length - 1);
+  const i = Math.min(HEAT.length - 2, Math.floor(v)), f = v - i, a = HEAT[i], b = HEAT[i + 1];
+  return [0, 1, 2].map(k => Math.round(a[k] + (b[k] - a[k]) * f));
+}
+$('#specscale').style.background = `linear-gradient(90deg,${HEAT.map(c => `rgb(${c})`).join(',')})`;
+
+/* ---------- spectrum ---------- */
+let spec = null, specView = store.get('specView', 'busy');
+function specVal(view, v) { return view === 'rssi' ? (v <= -100 ? 0 : Math.min(1, (v + 100) / 70)) : view === 'interf' ? v / 100 : Math.min(1, v / 50); }
+function drawSpectrum() {
+  const s = spec; if (!s) return;
+  document.querySelectorAll('#specview button').forEach(b => b.classList.toggle('on', b.dataset.v === specView));
+  const key = specView === 'rssi' ? 'rssi' : specView === 'interf' ? 'interf' : 'busy';
+  /* waterfall: one pixel per channel and sweep, scaled up by CSS */
+  const wf = $('#specwf'), ctx = wf.getContext('2d'), img = ctx.createImageData(13, 64);
+  const rows = s[key] || [];
+  for (let r = 0; r < 64; r++) for (let c = 0; c < 13; c++) {
+    const o = (r * 13 + c) * 4;
+    if (r < rows.length) { const [R, G, B] = heat(specVal(specView, rows[r][c])); img.data.set([R, G, B, 255], o); }
+    else img.data.set([0, 0, 0, 0], o);
+  }
+  ctx.putImageData(img, 0, 0);
+  /* bars */
+  const bc = $('#specbars'), W = bc.width = bc.clientWidth * devicePixelRatio, H = bc.height = 120 * devicePixelRatio, g = bc.getContext('2d');
+  g.clearRect(0, 0, W, H);
+  const cw = W / 13, fs = 11 * devicePixelRatio;
+  g.font = `${fs}px system-ui`; g.textAlign = 'center';
+  s.ch.forEach((c, i) => {
+    const raw = key === 'rssi' ? c.rssi : key === 'interf' ? c.interf : c.busy;
+    const v = s.sweeps ? specVal(specView, raw) : 0, h = (H - fs * 2.2) * v, x = i * cw + cw * 0.15, w = cw * 0.7, y = H - h;
+    const [R, G, B] = heat(Math.max(v, 0.2));
+    g.fillStyle = `rgba(${R},${G},${B},0.9)`; g.fillRect(x, y, w, Math.max(h, 1));
+    let top = y;
+    if (key === 'busy' && s.sweeps) { const py = H - (H - fs * 2.2) * Math.min(1, c.peak / 50); g.fillStyle = cssVar('--text'); g.fillRect(x, py, w, 2 * devicePixelRatio); top = Math.min(top, py); }
+    g.fillStyle = cssVar('--dim');
+    if (s.sweeps) g.fillText(key === 'rssi' ? (c.rssi <= -100 ? '–' : c.rssi) : key === 'interf' ? c.interf + '%' : c.busy + '%', i * cw + cw / 2, top - 4 * devicePixelRatio);
+  });
+  $('#specch').innerHTML = s.ch.map((c, i) => `<span class="${s.home === i + 1 ? 'home' : ''}" title="${c.frames} frames (${c.bad} corrupted), ${c.aps} APs, noise ${c.noise || '?'} dBm, listened ${c.dwell} ms">${i + 1}${c.aps ? `<br><span class="dim">${c.aps} AP</span>` : '<br>&nbsp;'}</span>`).join('');
+  if (s.sweeps) {
+    const best = [1, 6, 11].reduce((a, b) => (s.ch[b - 1].busy + s.ch[b - 1].aps * 3 < s.ch[a - 1].busy + s.ch[a - 1].aps * 3 ? b : a));
+    const bad = s.ch.map((c, i) => [c, i + 1]).filter(([c]) => c.interf >= 25).sort((a, b) => b[0].interf - a[0].interf);
+    $('#specverdict').innerHTML = `least used of 1/6/11: <b class="good">ch ${best}</b>` +
+      (bad.length ? ` · <span class="bad">interference on ch ${bad.slice(0, 3).map(([c, n]) => `${n} (${c.interf}%, ${c.bad} bad frames)`).join(', ')}</span>` : ' · no non-Wi-Fi interference seen');
+  } else $('#specverdict').textContent = s.running ? 'first sweep…' : '';
+}
+async function spectrum() {
+  spec = await get('/api/spectrum');
+  $('#specbtn').textContent = spec.running ? 'Stop' : 'Start sweep';
+  $('#specbtn').classList.toggle('primary', !spec.running);
+  $('#specbtn').classList.toggle('danger', spec.running);
+  $('#specstate').innerHTML = spec.running ? `<span class="good">${spec.scan_mode ? 'background scans' : 'hopping'} · ${(spec.sweep_ms / 1000).toFixed(1)} s/sweep · #${spec.sweeps}</span>` : spec.sweeps ? '<span class="dim">stopped</span>' : '';
+  drawSpectrum();
+}
+$('#specbtn').addEventListener('click', () => post('/api/spectrum?op=' + (spec && spec.running ? 'stop' : 'start')).catch(e => alert(e.message)).finally(() => spectrum().catch(() => {})));
+$('#specview').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; specView = b.dataset.v; store.set('specView', specView); drawSpectrum(); });
+
+/* ---------- CSI radar ---------- */
+let csi = null, csiSensDrag = false;
+function drawCsi() {
+  const c = csi; if (!c) return;
+  const ready = c.running && c.calibrated && !c.calibrating;
+  $('#csi-m').innerHTML = c.running ? `${c.motion} ${ready ? `<span class="state ${c.moving ? 'on' : ''}">${c.moving ? 'MOVING' : 'still'}</span>` : ''}` : '-';
+  $('#csi-p').innerHTML = c.running ? `${c.presence} ${ready ? `<span class="state ${c.present ? 'pr' : ''}">${c.present ? 'PERSON' : 'empty'}</span>` : ''}` : '-';
+  $('#csi-r').innerHTML = c.running ? `<span class="${c.rate < 15 ? 'acc' : ''}">${c.rate}</span>` : '-';
+  $('#csi-g').textContent = c.running && c.pings ? `${Math.round(c.pings_ok * 100 / c.pings)}% of ${c.traffic}/s` : c.running ? 'off' : '-';
+  /* chart: motion, presence, threshold */
+  const cv = $('#csichart'), W = cv.width = cv.clientWidth * devicePixelRatio, H = cv.height = 120 * devicePixelRatio, g = cv.getContext('2d');
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = cssVar('--border'); g.lineWidth = 1;
+  for (let k = 1; k < 4; k++) { g.beginPath(); g.moveTo(0, H * k / 4); g.lineTo(W, H * k / 4); g.stroke(); }
+  const line = (vals, col, dash) => { g.strokeStyle = col; g.lineWidth = 2 * devicePixelRatio; g.setLineDash(dash || []); g.beginPath();
+    vals.forEach((v, i) => { const x = i * W / (vals.length - 1), y = H - H * Math.min(100, v) / 100; i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); g.setLineDash([]); };
+  if (ready) line(c.wave.map(() => c.threshold), cssVar('--dim'), [4 * devicePixelRatio, 4 * devicePixelRatio]);
+  line(c.pwave, cssVar('--accent')); line(c.wave, cssVar('--bad'));
+  /* heat map: x = time, y = subcarrier */
+  const hc = $('#csiheat'), hx = hc.getContext('2d'), img = hx.createImageData(64, 52);
+  c.heat.forEach((row, t) => { for (let k = 0; k < 52; k++) { const v = parseInt(row.substr(k * 2, 2), 16); const [R, G, B] = heat((v - 64) / 128); img.data.set([R, G, B, 255], (k * 64 + t) * 4); } });
+  hx.putImageData(img, 0, 0);
+}
+async function csiPoll() {
+  csi = await get('/api/csi');
+  const c = csi;
+  $('#csibtn').textContent = c.running ? 'Stop' : 'Start';
+  $('#csibtn').classList.toggle('primary', !c.running);
+  $('#csibtn').classList.toggle('danger', c.running);
+  $('#csical').disabled = !c.running || !c.connected;
+  if (document.activeElement !== $('#csirate')) $('#csirate').value = String(c.traffic_set);
+  if (!csiSensDrag) $('#csisens').value = c.sens;
+  $('#csistate').innerHTML = !c.running ? '<span class="dim">stopped</span>' : !c.connected ? '<span class="bad">needs a Wi-Fi connection</span>' :
+    c.calibrating ? `<span class="acc">calibrating ${c.calib_pct}% — keep the room empty and still</span>` :
+    `<span class="${c.moving ? 'bad' : c.present ? 'acc' : 'good'}">${c.moving ? 'motion' : c.present ? 'someone present' : 'room empty'}</span> <span class="dim">· ${c.sc} subcarriers · ${c.rssi} dBm</span>`;
+  drawCsi();
+}
+$('#csibtn').addEventListener('click', () => post('/api/csi?op=' + (csi && csi.running ? 'stop' : 'start')).catch(e => alert(e.message)).finally(() => csiPoll().catch(() => {})));
+$('#csical').addEventListener('click', () => post('/api/csi?op=calibrate').catch(() => {}));
+$('#csirate').addEventListener('change', e => post('/api/csi?rate=' + e.target.value).catch(() => {}));
+$('#csisens').addEventListener('input', () => { csiSensDrag = true; });
+$('#csisens').addEventListener('change', e => { csiSensDrag = false; post('/api/csi?sens=' + e.target.value).catch(() => {}); });
 
 function every(fn, ms) { const run = () => fn().catch(() => {}).finally(() => setTimeout(run, typeof ms === 'function' ? ms() : ms)); run(); }
 every(status, 2000);
@@ -744,6 +952,8 @@ every(hosts, 4000);
 every(ports, 2000);
 every(ping, () => pingRunning ? 1000 : 3000);
 every(packets, 1500);
+every(spectrum, () => spec && spec.running ? 1000 : 4000);
+every(csiPoll, () => csi && csi.running ? 400 : 3000);
 </script>
 </body>
 </html>

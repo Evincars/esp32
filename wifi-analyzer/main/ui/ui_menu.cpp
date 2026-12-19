@@ -9,6 +9,7 @@
 #include "repeater.h"
 #include "rogue_ap.h"
 #include "sniffer.h"
+#include "spectrum.h"
 #include "ssh_server.h"
 #include "sysmon.h"
 #include "tvcast.h"
@@ -32,8 +33,8 @@ typedef struct {
 
 static const tile_def_t TILES[] = {
     {"Scanner", UI_SCR_SCANNER, "WI-FI"}, {"Channels", UI_SCR_CHANNELS, nullptr},
-    {"Network", UI_SCR_NETWORK, nullptr}, {"Port scan", UI_SCR_PORTS, nullptr},
-    {"Sniffer", UI_SCR_SNIFFER, nullptr},
+    {"Spectrum", UI_SCR_SPECTRUM, nullptr}, {"Network", UI_SCR_NETWORK, nullptr},
+    {"Port scan", UI_SCR_PORTS, nullptr},   {"Sniffer", UI_SCR_SNIFFER, nullptr},
 
     {"Deauth", UI_SCR_DEAUTH, "RF / ATTACKS"}, {"Beacon spam", UI_SCR_BEACON, nullptr},
     {"Rogue AP", UI_SCR_ROGUE, nullptr},       {"CSI Radar", UI_SCR_CSI, nullptr},
@@ -89,6 +90,10 @@ static void update(lv_timer_t *)
         case UI_SCR_CHANNELS:
             set_value(i, dim, "2.4 GHz");
             break;
+        case UI_SCR_SPECTRUM:
+            if (spectrum_running()) set_value(i, UI_COL_ACCENT, "sweeping");
+            else set_value(i, dim, "waterfall");
+            break;
         case UI_SCR_NETWORK: {
             wifi_conn_info_t info;
             if (wifi_mgr_conn_info(&info)) set_value(i, UI_COL_GOOD, IPSTR, IP2STR(&info.ip.ip));
@@ -135,9 +140,10 @@ static void update(lv_timer_t *)
         case UI_SCR_CSI: {
             csi_status_t st;
             wifi_csi_status(&st);
-            if (st.running)
-                set_value(i, st.presence ? UI_COL_BAD : UI_COL_GOOD, "%s %d",
-                          st.presence ? "motion" : "clear", st.motion);
+            if (st.running && st.calibrating) set_value(i, UI_COL_ACCENT, "calibrating %d%%", st.calib_pct);
+            else if (st.running)
+                set_value(i, st.moving ? UI_COL_BAD : st.present ? UI_COL_ACCENT : UI_COL_GOOD, "%s  %d Hz",
+                          st.moving ? "motion" : st.present ? "present" : "empty", st.rate_hz);
             else set_value(i, dim, "off");
             break;
         }

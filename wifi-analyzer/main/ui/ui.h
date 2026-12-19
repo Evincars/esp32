@@ -14,7 +14,7 @@ typedef struct {
     uint32_t accent, good, bad;
 } ui_palette_t;
 
-#define UI_PALETTE_COUNT 3
+#define UI_PALETTE_COUNT 11
 extern const ui_palette_t UI_PALETTES[UI_PALETTE_COUNT];
 extern const ui_palette_t *g_pal;
 
@@ -63,6 +63,7 @@ typedef enum {
     UI_SCR_SETTINGS,
     UI_SCR_ABOUT,
     UI_SCR_CALIBRATE,
+    UI_SCR_SPECTRUM,
 } ui_screen_id_t;
 
 /* Entry point: shows the splash (normal boots), then calibration if needed, then `start`. */
@@ -114,6 +115,8 @@ lv_obj_t *ui_sheet(lv_obj_t *on, const char *title, lv_obj_t **title_out = nullp
 void ui_sheet_close(lv_obj_t *child);
 /* Fixed per-OSI-layer colors (1..7), shared by the packet views. */
 lv_color_t ui_layer_color(int osi);
+/* Heat-map ramp for 0..255 (dark blue - cyan - green - yellow - red), for waterfalls. */
+lv_color_t ui_heat_color(int v);
 /* Simple yes/no dialog; `on_yes` runs when the confirm button is pressed. */
 void ui_confirm(const char *title, const char *text, const char *yes, lv_color_t yes_color, void (*on_yes)(void));
 
@@ -138,6 +141,7 @@ lv_obj_t *ui_ssh_create(void);
 lv_obj_t *ui_web_create(void);
 lv_obj_t *ui_system_create(void);
 lv_obj_t *ui_tasks_create(void);
+lv_obj_t *ui_spectrum_create(void);
 lv_obj_t *ui_clock_create(void);
 lv_obj_t *ui_settings_create(void);
 lv_obj_t *ui_about_create(void);

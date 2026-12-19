@@ -37,8 +37,10 @@ typedef struct {
     sniff_pkt_t detail;
     pkt_layer_t layers[PKT_MAX_LAYERS];
     int nlayers;
-    char dump[5200]; /* a full 1024-byte frame at 8 bytes per line */
+    char dump[8400]; /* a full 1600-byte frame at 8 bytes per line */
     char payload[3072];
+    char full[16384];  /* reassembled HTTP message, rendered */
+    sniff_msg_t msg;
     netping_status_t ping;
 } scratch_t;
 
@@ -83,6 +85,8 @@ static void refresh_toolbar(void)
     /* the ping button lights up while a ping runs */
     bool pinging = netping_active();
     lv_obj_set_style_border_color(S.ping_btn, pinging ? UI_COL_GOOD : UI_COL_BORDER, 0);
+    lv_obj_set_style_bg_color(S.ping_btn, UI_COL_GOOD, 0);
+    lv_obj_set_style_bg_opa(S.ping_btn, pinging ? LV_OPA_20 : LV_OPA_TRANSP, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(S.ping_btn, 0), pinging ? UI_COL_GOOD : UI_COL_TEXT, 0);
 }
 
@@ -208,6 +212,10 @@ static lv_obj_t *make_row(int i)
     lv_label_set_long_mode(t, LV_LABEL_LONG_CLIP);
     lv_obj_set_width(t, COL0_W);
     lv_obj_set_pos(t, 0, 14);
+    lv_obj_t *note = ui_label(row, &lv_font_montserrat_10, UI_COL_ACCENT, ""); /* child 5: API path */
+    lv_label_set_long_mode(note, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(note, 262);
+    lv_obj_set_pos(note, COL0_W + 2, 27);
     return row;
 }
 
@@ -242,10 +250,25 @@ static void fill_row(int i, const sniff_pkt_t *p)
 
     lv_obj_t *proto = lv_obj_get_child(row, 1);
     bool json = sum.cls & PKT_C_JSON;
-    lv_label_set_text(proto, json ? "HTTP {}" : sum.proto);
+    bool cont = p->xflags & SNIFF_X_CONT;
+    lv_label_set_text(proto, json ? (cont ? "HTTP {}+" : "HTTP {}") : cont ? "HTTP +" : sum.proto);
     lv_obj_set_style_text_color(proto, json ? UI_COL_GOOD : sum.top_osi >= 5 ? UI_COL_ACCENT : sum.top_osi == 4 ? UI_COL_TEXT : UI_COL_TEXT_DIM, 0);
     lv_label_set_text_fmt(lv_obj_get_child(row, 2), "%s > %s", sum.src, sum.dst);
     lv_label_set_text(lv_obj_get_child(row, 3), sum.info[0] ? sum.info : "-");
+
+    /* third line: the API path a request asks for / a response answers */
+    lv_obj_t *note = lv_obj_get_child(row, 5);
+    if (p->note[0]) {
+        bool resp = (p->xflags & SNIFF_X_HEAD) && strncmp(sum.info, "HTTP/", 5) == 0;
+        const char *pre = cont ? "part of " : resp ? LV_SYMBOL_LEFT " " : LV_SYMBOL_RIGHT " ";
+        lv_label_set_text_fmt(note, "%s%s", pre, p->note);
+        lv_obj_set_style_text_color(note, json ? UI_COL_GOOD : UI_COL_ACCENT, 0);
+        lv_obj_remove_flag(note, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_height(row, ROW_H + 12);
+    } else {
+        lv_obj_add_flag(note, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_height(row, ROW_H);
+    }
     lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -258,7 +281,8 @@ static void refresh_list(void)
     S.shown_last = last;
 
     int n = 0;
-    for (uint32_t seq = last; seq > 0 && n < ROWS && last - seq < SNIFF_RING; seq--) {
+    uint32_t first = sniffer_first_seq();
+    for (uint32_t seq = last; seq >= first && seq > 0 && n < ROWS; seq--) {
         if (!sniffer_get(seq, &W->row_pkt)) break;
         if (n >= S.nrows) S.rows[S.nrows++] = make_row(n);
         fill_row(n, &W->row_pkt);
@@ -277,15 +301,26 @@ static void poll(lv_timer_t *)
         S.prev_total = st.total;
         S.prev_t = now;
     }
-    if (s_mode == SNIFF_MODE_AIR) {
-        lv_label_set_text_fmt(S.stats, "%lu frames  %lu/s  %lu KB   mgmt %lu  data %lu  EAPOL %lu", (unsigned long)st.total,
+    char drops[24] = "";
+    if (st.dropped) snprintf(drops, sizeof(drops), "  drop %lu", (unsigned long)st.dropped);
+    if (netping_active()) {
+        /* a ping is running: say so where the user looks */
+        netping_status_t &pg = W->ping;
+        netping_status(&pg);
+        lv_label_set_text_fmt(S.stats, LV_SYMBOL_LOOP " PING %s  %lu/%lu  %s%lu ms   (tap Ping)", pg.ip[0] ? pg.ip : pg.target,
+                              (unsigned long)pg.received, (unsigned long)pg.sent, pg.received ? "" : "-",
+                              (unsigned long)(pg.received ? pg.last_ms : 0));
+        lv_obj_set_style_text_color(S.stats, UI_COL_GOOD, 0);
+    } else if (s_mode == SNIFF_MODE_AIR) {
+        lv_obj_set_style_text_color(S.stats, UI_COL_TEXT_DIM, 0);
+        lv_label_set_text_fmt(S.stats, "%lu frames  %lu/s  %lu KB   mgmt %lu  data %lu  EAPOL %lu%s", (unsigned long)st.total,
                               (unsigned long)S.rate, (unsigned long)(st.bytes / 1024), (unsigned long)st.mgmt,
-                              (unsigned long)st.data, (unsigned long)st.eapol);
+                              (unsigned long)st.data, (unsigned long)st.eapol, drops);
     } else {
-        lv_label_set_text_fmt(S.stats, "%lu fr  %lu/s  %lu KB  TCP %lu  UDP %lu  DNS %lu  HTTP %lu  JSON %lu",
-                              (unsigned long)st.total, (unsigned long)S.rate, (unsigned long)(st.bytes / 1024),
-                              (unsigned long)st.tcp, (unsigned long)st.udp, (unsigned long)st.dns,
-                              (unsigned long)st.http, (unsigned long)st.json);
+        lv_obj_set_style_text_color(S.stats, UI_COL_TEXT_DIM, 0);
+        lv_label_set_text_fmt(S.stats, "%lu fr  %lu/s  kept %lu  HTTP %lu  JSON %lu  msgs %lu%s", (unsigned long)st.total,
+                              (unsigned long)S.rate, (unsigned long)(sniffer_last_seq() - st.oldest + 1),
+                              (unsigned long)st.http, (unsigned long)st.json, (unsigned long)st.msgs, drops);
     }
 
     refresh_list();
@@ -296,7 +331,7 @@ static void poll(lv_timer_t *)
     } else {
         lv_obj_remove_flag(S.empty, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text(S.empty, sniffer_running() ? "Waiting for frames..."
-                          : s_mode == SNIFF_MODE_LAN ? "LAN: frames sent/received by this board plus\nthe network's broadcast and multicast traffic.\nPress Start."
+                          : s_mode == SNIFF_MODE_LAN ? "LAN: frames sent/received by this board plus\nthe network's broadcast and multicast traffic.\nPress Start.  (Ping: test a host's reachability)"
                                                      : "802.11: raw management and data frames on one\nchannel (monitor mode). Press Start.");
     }
 }
@@ -316,7 +351,7 @@ lv_obj_t *ui_sniffer_create(void)
     lv_obj_set_style_pad_column(bar, 3, 0);
 
     S.mode_btn = small_button(bar, "", false);
-    lv_obj_set_width(S.mode_btn, 46);
+    lv_obj_set_width(S.mode_btn, 44);
     lv_obj_add_event_cb(S.mode_btn, on_mode, LV_EVENT_CLICKED, nullptr);
 
     S.filter_dd = lv_dropdown_create(bar);
@@ -346,7 +381,7 @@ lv_obj_t *ui_sniffer_create(void)
     lv_obj_add_event_cb(clear, on_clear, LV_EVENT_CLICKED, nullptr);
 
     S.ping_btn = small_button(bar, "Ping", false);
-    lv_obj_set_width(S.ping_btn, 36);
+    lv_obj_set_width(S.ping_btn, 38);
     lv_obj_add_event_cb(S.ping_btn, on_ping, LV_EVENT_CLICKED, nullptr);
 
     S.run_btn = small_button(bar, "", true);
@@ -420,7 +455,7 @@ static void ping_update(lv_timer_t *)
     netping_status_t &st = W->ping;
     netping_status(&st);
 
-    lv_label_set_text_fmt(PG.title, "Ping %s", st.ip[0] ? st.ip : st.target);
+    lv_label_set_text_fmt(PG.title, LV_SYMBOL_LOOP "  Ping  %s", st.ip[0] ? st.ip : st.target);
     uint32_t lost = st.sent > st.received ? st.sent - st.received : 0;
     unsigned loss = st.sent ? (unsigned)(lost * 100 / st.sent) : 0;
     lv_label_set_text_fmt(PG.val[0], "%lu", (unsigned long)st.sent);
@@ -840,6 +875,88 @@ static void on_raw_bytes(lv_event_t *e)
     }
 }
 
+/* ---------------- reassembled HTTP message ---------------- */
+
+static void fmt_size(char *buf, size_t len, uint32_t n)
+{
+    if (n >= 10 * 1024) snprintf(buf, len, "%lu KB", (unsigned long)(n / 1024));
+    else if (n >= 1024) snprintf(buf, len, "%lu.%lu KB", (unsigned long)(n / 1024), (unsigned long)(n % 1024 * 10 / 1024));
+    else snprintf(buf, len, "%lu B", (unsigned long)n);
+}
+
+static void on_full_msg(lv_event_t *e)
+{
+    sniff_msg_t &m = W->msg;
+    sniffer_msg_info(m.id, &m); /* it may have grown since the screen was built */
+    lv_obj_t *body = ui_sheet((lv_obj_t *)lv_event_get_target(e), "HTTP message");
+    int n = (int)m.raw_len;
+    uint8_t *raw = n > 0 ? (uint8_t *)heap_caps_malloc(n, MALLOC_CAP_SPIRAM) : nullptr;
+    int got = raw ? sniffer_msg_data(m.id, raw, n) : -1;
+    const char *kind = "";
+    int len = got > 0 ? pkt_http_render(raw, got, W->full, sizeof(W->full), &kind) : 0;
+    if (raw) heap_caps_free(raw);
+
+    char sz[16], cap[64];
+    fmt_size(sz, sizeof(sz), m.raw_len > m.hdr_len ? m.raw_len - m.hdr_len : 0);
+    snprintf(cap, sizeof(cap), "%s - body %s, %u segments", kind[0] ? kind : "HTTP", sz, m.segments);
+    ui_caption(body, cap);
+    if (len <= 0) {
+        wrap_label(body, &lv_font_montserrat_12, UI_COL_TEXT_DIM,
+                   got < 0 ? "This message has left the buffer." : "The message data was dropped to make room for newer ones.");
+        return;
+    }
+    if (len >= (int)sizeof(W->full) - 2) {
+        wrap_label(body, &lv_font_montserrat_10, UI_COL_ACCENT,
+                   "Showing the first 16 KB - the web dashboard shows the whole message.");
+    }
+    lv_obj_t *c = ui_card(body);
+    lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_border_color(c, ui_layer_color(7), 0);
+    lv_obj_t *t = ui_label(c, &lv_font_unscii_8, UI_COL_GOOD, W->full);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(t, LV_PCT(100));
+    lv_obj_set_style_text_line_space(t, 2, 0);
+}
+
+static void msg_card(lv_obj_t *content)
+{
+    sniff_msg_t &m = W->msg;
+    if (!s_detail.msg || !sniffer_msg_info(s_detail.msg, &m)) return;
+    lv_obj_t *c = ui_card(content);
+    lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(c, 2, 0);
+    lv_obj_set_style_border_color(c, ui_layer_color(7), 0);
+    lv_obj_set_style_border_side(c, LV_BORDER_SIDE_LEFT, 0);
+    lv_obj_set_style_border_width(c, 3, 0);
+
+    char cap[48];
+    snprintf(cap, sizeof(cap), "HTTP %s #%lu  -  SEGMENT %u", m.response ? "RESPONSE" : "REQUEST", (unsigned long)m.id,
+             s_detail.part);
+    ui_caption(c, cap);
+    if (m.method[0]) {
+        lv_obj_t *l = wrap_label(c, &lv_font_montserrat_12, UI_COL_ACCENT, "");
+        lv_label_set_text_fmt(l, "%s%s %s%s%s", m.response ? LV_SYMBOL_LEFT " answers " : "", m.method, m.path,
+                              m.host[0] ? "  @ " : "", m.host);
+    }
+    char sz[16];
+    fmt_size(sz, sizeof(sz), m.raw_len > m.hdr_len ? m.raw_len - m.hdr_len : 0);
+    lv_obj_t *l = wrap_label(c, &lv_font_montserrat_12, UI_COL_TEXT, "");
+    if (m.response)
+        lv_label_set_text_fmt(l, "Status %u   %s   body %s%s", m.status, m.ctype[0] ? m.ctype : "(no type)", sz,
+                              m.chunked ? " (chunked)" : "");
+    else
+        lv_label_set_text_fmt(l, "%s   body %s", m.ctype[0] ? m.ctype : "no body type", sz);
+    l = wrap_label(c, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
+    lv_label_set_text_fmt(l, "%u TCP segments, frames #%lu..#%lu   %s%s%s", m.segments, (unsigned long)m.head_seq,
+                          (unsigned long)m.last_seq,
+                          m.complete ? "complete" : m.gap ? "a segment was missed" : "still arriving / ended open",
+                          m.truncated ? ", cut at the size limit" : "", m.encoding[0] ? ", compressed" : "");
+    lv_obj_t *b = ui_button(c, LV_SYMBOL_EYE_OPEN "  View the whole message", UI_COL_ACCENT);
+    lv_obj_set_size(b, LV_PCT(100), 28);
+    lv_obj_add_event_cb(b, on_full_msg, LV_EVENT_CLICKED, nullptr);
+}
+
 lv_obj_t *ui_packet_create(void)
 {
     scratch_init();
@@ -884,6 +1001,8 @@ lv_obj_t *ui_packet_create(void)
     lv_obj_set_height(raw, 28);
     lv_obj_set_flex_grow(raw, 1);
     lv_obj_add_event_cb(raw, on_raw_bytes, LV_EVENT_CLICKED, nullptr);
+
+    msg_card(content);
 
     /* one card per OSI layer, lowest first */
     for (int i = 0; i < W->nlayers; i++) {

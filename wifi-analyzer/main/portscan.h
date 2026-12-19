@@ -9,8 +9,10 @@
 #define PS_MAX_OPEN 160
 
 typedef enum {
-    PS_PROFILE_TOP,  /* ~75 well-known service ports */
+    PS_PROFILE_TOP,  /* ~90 well-known service ports (incl. smart TV / IoT ones) */
     PS_PROFILE_1024, /* every port 1..1024 */
+    PS_PROFILE_ALL,  /* every port 1..65535 */
+    PS_PROFILE_COUNT,
 } ps_profile_t;
 
 typedef struct {
@@ -28,6 +30,8 @@ typedef struct {
 
 typedef struct {
     bool running;
+    bool waiting_lan; /* holding off until LAN discovery finishes */
+    int profile;
     int hosts_total, hosts_done;
     int ports_total, ports_done; /* for the host being scanned */
     uint32_t current_ip;
@@ -42,5 +46,6 @@ void portscan_status(ps_status_t *out);
 uint32_t portscan_gen(void); /* bumps whenever results change */
 int portscan_results(ps_open_t *out, int max);
 int portscan_hosts(ps_host_t *out, int max);
+const char *portscan_profile_name(ps_profile_t p);
 /* Service name for a TCP port, or "" if not in the table. */
 const char *portscan_service(uint16_t port);

@@ -220,7 +220,7 @@ static void rebuild_results(void)
     }
     if (!nh) {
         ui_label(S.list, &lv_font_montserrat_12, UI_COL_TEXT_DIM,
-                 "TCP connect scan of common service ports.\nOpen ports are probed for a banner\n(SSH/FTP greeting, HTTP Server header).");
+                 "TCP connect scan: top service ports, 1-1024\nor all 65535 (a few minutes per host).\nOpen ports are probed for a banner\n(SSH/FTP greeting, HTTP Server header).");
     }
     lv_obj_scroll_to_y(S.list, scroll, LV_ANIM_OFF);
 }
@@ -243,13 +243,28 @@ static void poll(lv_timer_t *)
     }
 
     char ip[16];
-    if (st.running) {
+    if (st.running && st.waiting_lan) {
+        int pct = 0;
+        wifi_mgr_lan_scanning(&pct);
+        lv_label_set_text_fmt(S.status, "Waiting for LAN discovery (%d%%)...", pct);
+        lv_bar_set_value(S.bar, 0, LV_ANIM_OFF);
+    } else if (st.running) {
         ip_text(ip, sizeof(ip), st.current_ip);
-        lv_label_set_text_fmt(S.status, "%s  host %d/%d  port %d/%d  %d open", ip, st.hosts_done + 1, st.hosts_total,
-                              st.ports_done, st.ports_total, st.open_count);
         int total = st.hosts_total * st.ports_total;
         int done = st.hosts_done * st.ports_total + st.ports_done;
-        lv_bar_set_value(S.bar, total ? done * 100 / total : 0, LV_ANIM_ON);
+        /* remaining time from the pace so far (full-range scans take a while) */
+        char eta[24] = "";
+        if (done > 200 && total > done) {
+            uint32_t left_s = (uint32_t)((uint64_t)st.elapsed_ms * (total - done) / done / 1000);
+            if (left_s >= 60) snprintf(eta, sizeof(eta), "  ~%lum left", (unsigned long)(left_s / 60 + 1));
+            else snprintf(eta, sizeof(eta), "  ~%lus left", (unsigned long)left_s);
+        }
+        if (st.hosts_total > 1)
+            lv_label_set_text_fmt(S.status, "%s  %d/%d  port %d/%d  %d open%s", ip, st.hosts_done + 1, st.hosts_total,
+                                  st.ports_done, st.ports_total, st.open_count, eta);
+        else
+            lv_label_set_text_fmt(S.status, "%s  port %d/%d  %d open%s", ip, st.ports_done, st.ports_total, st.open_count, eta);
+        lv_bar_set_value(S.bar, total ? (int)((int64_t)done * 100 / total) : 0, LV_ANIM_ON);
     } else if (st.hosts_total) {
         lv_label_set_text_fmt(S.status, "%d open on %d host%s in %lu.%lu s", st.open_count, st.hosts_done,
                               st.hosts_done == 1 ? "" : "s", (unsigned long)(st.elapsed_ms / 1000),
@@ -322,7 +337,7 @@ lv_obj_t *ui_ports_create(void)
     lv_obj_add_event_cb(S.target_dd, on_target, LV_EVENT_VALUE_CHANGED, nullptr);
 
     S.profile_dd = lv_dropdown_create(content);
-    lv_dropdown_set_options(S.profile_dd, "Top ports\n1-1024");
+    lv_dropdown_set_options(S.profile_dd, "Top ports\n1-1024\nAll 65535");
     lv_dropdown_set_selected(S.profile_dd, s_profile);
     lv_obj_set_width(S.profile_dd, 88);
     style_dropdown(S.profile_dd);

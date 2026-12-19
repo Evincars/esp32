@@ -17,6 +17,14 @@ const ui_palette_t UI_PALETTES[UI_PALETTE_COUNT] = {
     {"Graphite", 0x0F1115, 0x0A0C0F, 0x171A20, 0x20242C, 0x2A2F38, 0xE6E8EC, 0x8A919C, 0x4C8DFF, 0x3CCB8B, 0xE5534B},
     {"Midnight", 0x0A1020, 0x070B16, 0x111A2E, 0x18233B, 0x24324F, 0xE2E8F4, 0x7E8BA5, 0x2BC4E0, 0x4ADE9A, 0xF06A6A},
     {"Ember", 0x14110F, 0x0E0C0A, 0x1D1916, 0x27221E, 0x3A322C, 0xEDE7E1, 0x9C9088, 0xF0A33A, 0x9CCB5A, 0xE5574A},
+    {"Nord", 0x242933, 0x1E222A, 0x2E3440, 0x3B4252, 0x4C566A, 0xECEFF4, 0x929CB0, 0x88C0D0, 0xA3BE8C, 0xBF616A},
+    {"Dracula", 0x1E1F29, 0x16171F, 0x282A36, 0x343746, 0x44475A, 0xF8F8F2, 0x9EA3C0, 0xBD93F9, 0x50FA7B, 0xFF5555},
+    {"Ocean", 0x07131A, 0x040D12, 0x0D1E28, 0x132A37, 0x1F3B4C, 0xE0F0F7, 0x7FA0B0, 0x2EA8FF, 0x2ED8A3, 0xFF6B6B},
+    {"Forest", 0x0E1410, 0x090D0A, 0x151E18, 0x1D2921, 0x2A3A2F, 0xE4EDE6, 0x8A9C8F, 0xD9B44A, 0x5FD08A, 0xE0614F},
+    {"Synthwave", 0x140B22, 0x0D0717, 0x1F1233, 0x2A1A44, 0x3D2860, 0xF2E9FF, 0x9C8AB8, 0xFF4FD8, 0x3EF0D0, 0xFF5A5A},
+    {"Terminal", 0x050A06, 0x020503, 0x0B140D, 0x112016, 0x1C3323, 0xC8F5D0, 0x5E8A68, 0x39FF6A, 0x9BE564, 0xFF5F56},
+    {"Rose", 0x1A1114, 0x120B0E, 0x24171C, 0x2F1E25, 0x452C36, 0xF5E6EB, 0xA88D97, 0xF27BA5, 0x7FD6A8, 0xFF6159},
+    {"Daylight", 0xF2F0EA, 0xE3DFD4, 0xFFFDF8, 0xECE7DC, 0xD3CBBB, 0x1F2328, 0x6B6558, 0x2F6FDB, 0x1F9D57, 0xD1383D},
 };
 const ui_palette_t *g_pal = &UI_PALETTES[0];
 
@@ -25,7 +33,10 @@ void ui_theme_apply(int index)
     if (index < 0 || index >= UI_PALETTE_COUNT) index = 0;
     g_pal = &UI_PALETTES[index];
     lv_display_t *disp = lv_display_get_default();
-    lv_theme_t *th = lv_theme_default_init(disp, UI_COL_ACCENT, UI_COL_GOOD, true, &lv_font_montserrat_14);
+    /* light palettes (bright background) get LVGL's light theme for the widget defaults */
+    uint32_t bg = g_pal->bg;
+    int luma = ((bg >> 16 & 0xFF) * 3 + (bg >> 8 & 0xFF) * 6 + (bg & 0xFF)) / 10;
+    lv_theme_t *th = lv_theme_default_init(disp, UI_COL_ACCENT, UI_COL_GOOD, luma < 128, &lv_font_montserrat_14);
     lv_display_set_theme(disp, th);
 }
 
@@ -79,6 +90,7 @@ static lv_obj_t *create_screen(ui_screen_id_t id)
     case UI_SCR_TVCAST: return ui_tvcast_create();
     case UI_SCR_SSH: return ui_ssh_create();
     case UI_SCR_TASKS: return ui_tasks_create();
+    case UI_SCR_SPECTRUM: return ui_spectrum_create();
     case UI_SCR_WEB: return ui_web_create();
     case UI_SCR_SYSTEM: return ui_system_create();
     case UI_SCR_CLOCK: return ui_clock_create();
@@ -356,6 +368,16 @@ void ui_sheet_close(lv_obj_t *child)
     lv_obj_t *o = child;
     while (o && !lv_obj_has_flag(o, LV_OBJ_FLAG_USER_1)) o = lv_obj_get_parent(o);
     if (o) lv_obj_delete_async(o); /* async: usually called from an event of a child */
+}
+
+lv_color_t ui_heat_color(int v)
+{
+    static const uint32_t STOPS[] = {0x10162A, 0x1F4FB0, 0x16B3C8, 0x3CCB6B, 0xE8D43A, 0xF0882E, 0xE5384B};
+    const int n = sizeof(STOPS) / sizeof(STOPS[0]);
+    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    int seg = v * (n - 1) / 256;
+    int f = (v * (n - 1) % 256); /* 0..255 within the segment */
+    return lv_color_mix(lv_color_hex(STOPS[seg + 1]), lv_color_hex(STOPS[seg]), (uint8_t)f);
 }
 
 lv_color_t ui_layer_color(int osi)

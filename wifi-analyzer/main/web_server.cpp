@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -23,10 +24,12 @@
 #include "repeater.h"
 #include "sdkconfig.h"
 #include "sniffer.h"
+#include "spectrum.h"
 #include "ssh_server.h"
 #include "sysmon.h"
 #include "time_sync.h"
 #include "ui/ui.h"
+#include "wifi_csi.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "web";
@@ -47,6 +50,9 @@ typedef struct {
     proc_t procs[PROC_MAX];
     uint8_t hist[PROC_HIST];
     netping_status_t ping;
+    sniff_msg_t msg;
+    spec_status_t spec;
+    csi_status_t csi;
 } scratch_t;
 
 static scratch_t *W;
@@ -94,6 +100,36 @@ public:
                 put((const char *)&c, 1);
             }
         }
+        put("\"", 1);
+    }
+
+    /* string of known length; NULs and control bytes are escaped, so binary-ish
+       bodies still produce valid JSON */
+    void str_n(const char *s, size_t n)
+    {
+        put("\"", 1);
+        size_t run = 0; /* plain bytes are copied in runs */
+        for (size_t i = 0; i < n; i++) {
+            unsigned char c = s[i];
+            if (c >= 0x20 && c != '"' && c != '\\') {
+                run++;
+                continue;
+            }
+            if (run) put(s + i - run, run);
+            run = 0;
+            char e[8];
+            if (c == '"' || c == '\\') {
+                e[0] = '\\';
+                e[1] = (char)c;
+                put(e, 2);
+            } else if (c == '\n') {
+                put("\\n", 2);
+            } else {
+                snprintf(e, sizeof(e), "\\u%04x", c);
+                put(e, 6);
+            }
+        }
+        if (run) put(s + n - run, run);
         put("\"", 1);
     }
 
@@ -361,6 +397,8 @@ static esp_err_t h_ports(httpd_req_t *req)
     j.fmt("{\"running\":%s,\"hosts_done\":%d,\"hosts_total\":%d,\"ports_done\":%d,\"ports_total\":%d,\"elapsed_ms\":%lu,",
           st.running ? "true" : "false", st.hosts_done, st.hosts_total, st.ports_done, st.ports_total,
           (unsigned long)st.elapsed_ms);
+    j.fmt("\"waiting_lan\":%s,\"profile\":\"%s\",", st.waiting_lan ? "true" : "false",
+          portscan_profile_name((ps_profile_t)st.profile));
     j.raw("\"hosts\":[");
     for (int i = 0; i < nh; i++) {
         ip_str(buf, sizeof(buf), hosts[i].ip);
@@ -433,12 +471,15 @@ static esp_err_t h_packets(httpd_req_t *req)
           (unsigned long)st.icmp, (unsigned long)st.tcp, (unsigned long)st.udp);
     j.fmt("\"dns\":%lu,\"dhcp\":%lu,\"web\":%lu,\"http\":%lu,\"json\":%lu,", (unsigned long)st.dns,
           (unsigned long)st.dhcp, (unsigned long)st.web, (unsigned long)st.http, (unsigned long)st.json);
-    j.fmt("\"mgmt\":%lu,\"data\":%lu,\"eapol\":%lu,\"other\":%lu},", (unsigned long)st.mgmt,
+    j.fmt("\"mgmt\":%lu,\"data\":%lu,\"eapol\":%lu,\"other\":%lu,", (unsigned long)st.mgmt,
           (unsigned long)st.data, (unsigned long)st.eapol, (unsigned long)st.other);
+    j.fmt("\"dropped\":%lu,\"msgs\":%lu,\"capacity\":%lu,\"oldest\":%lu,\"store_kb\":%lu,\"queue\":%lu},",
+          (unsigned long)st.dropped, (unsigned long)st.msgs, (unsigned long)st.capacity, (unsigned long)st.oldest,
+          (unsigned long)st.store_kb, (unsigned long)st.queue_pct);
 
-    /* oldest first, at most 60 frames newer than `since` */
+    /* oldest first, at most 100 frames newer than `since` */
     uint32_t last = sniffer_last_seq();
-    uint32_t first = std::max<uint32_t>(since + 1, last > 59 ? last - 59 : 1);
+    uint32_t first = std::max<uint32_t>({since + 1, last > 99 ? last - 99 : 1, sniffer_first_seq()});
     j.raw("\"packets\":[");
     bool comma = false;
     for (uint32_t seq = first; seq <= last && seq != 0; seq++) {
@@ -455,11 +496,94 @@ static esp_err_t h_packets(httpd_req_t *req)
         j.kv_str("dst", sum.dst);
         j.raw(",");
         j.kv_str("info", sum.info);
+        if (pkt.note[0]) {
+            j.raw(",");
+            j.kv_str("note", pkt.note);
+        }
+        if (pkt.msg) {
+            j.fmt(",\"msg\":%lu,\"x\":%u,\"part\":%u", (unsigned long)pkt.msg, pkt.xflags, pkt.part);
+            sniff_msg_t &m = W->msg;
+            if ((pkt.xflags & SNIFF_X_HEAD) && sniffer_msg_info(pkt.msg, &m)) {
+                j.fmt(",\"mbody\":%lu,\"mdone\":%s,\"mseg\":%u", (unsigned long)(m.raw_len > m.hdr_len ? m.raw_len - m.hdr_len : 0),
+                      m.complete ? "true" : "false", m.segments);
+                j.raw(",");
+                j.kv_str("mtype", m.ctype);
+            }
+        }
         j.raw("}");
         comma = true;
     }
     j.raw("]}");
     return j.finish();
+}
+
+static void json_msg_meta(Json &j, const sniff_msg_t &m)
+{
+    j.fmt("\"id\":%lu,\"response\":%s,\"status\":%u,\"complete\":%s,\"truncated\":%s,\"gap\":%s,\"chunked\":%s,",
+          (unsigned long)m.id, m.response ? "true" : "false", m.status, m.complete ? "true" : "false",
+          m.truncated ? "true" : "false", m.gap ? "true" : "false", m.chunked ? "true" : "false");
+    j.fmt("\"segments\":%u,\"head_seq\":%lu,\"last_seq\":%lu,\"req_id\":%lu,\"hdr_len\":%lu,\"raw_len\":%lu,\"content_length\":%ld,\"t\":%lu,",
+          m.segments, (unsigned long)m.head_seq, (unsigned long)m.last_seq, (unsigned long)m.req_id,
+          (unsigned long)m.hdr_len, (unsigned long)m.raw_len, (long)m.content_length, (unsigned long)m.t_ms);
+    j.kv_str("method", m.method);
+    j.raw(",");
+    j.kv_str("path", m.path);
+    j.raw(",");
+    j.kv_str("host", m.host);
+    j.raw(",");
+    j.kv_str("ctype", m.ctype);
+    j.raw(",");
+    j.kv_str("encoding", m.encoding);
+}
+
+#define HTTPMSG_INFLATE_MAX (1024 * 1024)
+
+/* GET /api/httpmsg?id=N: one reassembled HTTP message - headers plus the decoded
+   (de-chunked, decompressed) body. &raw=1 returns just the body with its own
+   Content-Type, so a browser tab can show it as-is. */
+static esp_err_t h_httpmsg(httpd_req_t *req)
+{
+    note_client(req);
+    uint32_t id = query_u32(req, "id", 0);
+    sniff_msg_t &m = W->msg;
+    if (!sniffer_msg_info(id, &m)) return send_json(req, "404 Not Found", "{\"error\":\"message no longer kept\"}");
+    if (m.raw_len == 0) return send_json(req, "410 Gone", "{\"error\":\"the message data was dropped to make room\"}");
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < m.raw_len + 768 * 1024)
+        return send_json(req, "503 Service Unavailable", "{\"error\":\"not enough free PSRAM right now\"}");
+    uint8_t *raw = (uint8_t *)heap_caps_malloc(m.raw_len, MALLOC_CAP_SPIRAM);
+    if (!raw) return send_json(req, "503 Service Unavailable", "{\"error\":\"out of memory\"}");
+    int n = sniffer_msg_data(id, raw, m.raw_len);
+    int hlen = 0, blen = 0;
+    const char *note = nullptr;
+    uint8_t *body = n > 0 ? pkt_http_body(raw, n, HTTPMSG_INFLATE_MAX, &hlen, &blen, &note) : nullptr;
+    if (n > 0 && hlen > n) hlen = n;
+
+    esp_err_t r;
+    if (query_u32(req, "raw", 0)) {
+        char ct[64];
+        strlcpy(ct, m.ctype[0] ? m.ctype : "text/plain", sizeof(ct));
+        char *paren = strstr(ct, " (JSON)");
+        if (paren) strlcpy(ct, "application/json", sizeof(ct));
+        httpd_resp_set_type(req, ct);
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        httpd_resp_set_hdr(req, "Content-Security-Policy", "sandbox"); /* captured HTML must not run scripts here */
+        r = httpd_resp_send(req, body ? (const char *)body : "", body ? blen : 0);
+    } else {
+        Json j(req);
+        j.raw("{");
+        json_msg_meta(j, m);
+        j.fmt(",\"body_len\":%d,", blen);
+        j.kv_str("note", note ? note : "");
+        j.raw(",\"headers\":");
+        j.str_n((const char *)raw, n > 0 ? hlen : 0);
+        j.raw(",\"body\":");
+        j.str_n(body ? (const char *)body : "", body ? blen : 0);
+        j.raw("}");
+        r = j.finish();
+    }
+    if (body) heap_caps_free(body);
+    heap_caps_free(raw);
+    return r;
 }
 
 static esp_err_t h_packet(httpd_req_t *req)
@@ -487,7 +611,18 @@ static esp_err_t h_packet(httpd_req_t *req)
     j.kv_str("dst", sum.dst);
     j.raw(",");
     j.kv_str("info", sum.info);
-    j.raw(",\"layers\":[");
+    j.raw(",");
+    j.kv_str("note", pkt.note);
+    j.fmt(",\"x\":%u,\"part\":%u,", pkt.xflags, pkt.part);
+    sniff_msg_t &m = W->msg;
+    if (pkt.msg && sniffer_msg_info(pkt.msg, &m)) {
+        j.raw("\"msg\":{");
+        json_msg_meta(j, m);
+        j.raw("},");
+    } else {
+        j.raw("\"msg\":null,");
+    }
+    j.raw("\"layers\":[");
     for (int i = 0; i < n; i++) {
         const pkt_layer_t &l = layers[i];
         j.fmt("%s{\"osi\":%d,\"osi_name\":\"%s\",\"off\":%u,\"len\":%u,", i ? "," : "", l.osi, pkt_osi_name(l.osi),
@@ -632,6 +767,115 @@ static esp_err_t h_ping_op(httpd_req_t *req)
     return send_json(req, "409 Conflict", body);
 }
 
+/* ---------------- spectrum + CSI ---------------- */
+
+static esp_err_t h_spectrum(httpd_req_t *req)
+{
+    note_client(req);
+    spec_status_t &s = W->spec;
+    spectrum_status(&s);
+    Json j(req);
+    j.fmt("{\"running\":%s,\"scan_mode\":%s,\"sweeps\":%lu,\"sweep_ms\":%lu,\"home\":%d,\"ch\":[",
+          s.running ? "true" : "false", s.scan_mode ? "true" : "false", (unsigned long)s.sweeps,
+          (unsigned long)s.sweep_ms, s.home_ch);
+    for (int i = 0; i < SPEC_CH; i++) {
+        const spec_ch_t &c = s.ch[i];
+        j.fmt("%s{\"frames\":%lu,\"bad\":%lu,\"bytes\":%lu,\"dwell\":%u,", i ? "," : "", (unsigned long)c.frames,
+              (unsigned long)c.bad, (unsigned long)c.bytes, c.dwell_ms);
+        j.fmt("\"rssi\":%d,\"avg\":%d,\"noise\":%d,\"busy\":%u,\"aps\":%u,\"interf\":%u,\"peak\":%u}", c.rssi_max,
+              c.rssi_avg, c.noise, c.busy, c.aps, c.interf, s.peak[i]);
+    }
+    /* waterfall rows, newest first, each 13 values */
+    j.raw("],\"busy\":[");
+    for (int r = 0; r < s.nhist; r++) {
+        int idx = (s.head - 1 - r + SPEC_HIST * 2) % SPEC_HIST;
+        j.raw(r ? ",[" : "[");
+        for (int c = 0; c < SPEC_CH; c++) j.fmt("%s%u", c ? "," : "", s.busy_hist[idx][c]);
+        j.raw("]");
+    }
+    j.raw("],\"rssi\":[");
+    for (int r = 0; r < s.nhist; r++) {
+        int idx = (s.head - 1 - r + SPEC_HIST * 2) % SPEC_HIST;
+        j.raw(r ? ",[" : "[");
+        for (int c = 0; c < SPEC_CH; c++) j.fmt("%s%d", c ? "," : "", s.rssi_hist[idx][c]);
+        j.raw("]");
+    }
+    j.raw("],\"interf\":[");
+    for (int r = 0; r < s.nhist; r++) {
+        int idx = (s.head - 1 - r + SPEC_HIST * 2) % SPEC_HIST;
+        j.raw(r ? ",[" : "[");
+        for (int c = 0; c < SPEC_CH; c++) j.fmt("%s%u", c ? "," : "", s.interf_hist[idx][c]);
+        j.raw("]");
+    }
+    j.raw("]}");
+    return j.finish();
+}
+
+/* POST /api/spectrum?op=start|stop */
+static esp_err_t h_spectrum_op(httpd_req_t *req)
+{
+    note_client(req);
+    char op[12] = "";
+    query_str(req, "op", op, sizeof(op));
+    if (!strcmp(op, "stop")) {
+        spectrum_stop();
+        return send_json(req, nullptr, "{\"ok\":true}");
+    }
+    if (!strcmp(op, "start")) {
+        bool ok = spectrum_start();
+        return send_json(req, ok ? nullptr : "409 Conflict", ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"could not start\"}");
+    }
+    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be start or stop\"}");
+}
+
+static esp_err_t h_csi(httpd_req_t *req)
+{
+    note_client(req);
+    csi_status_t &c = W->csi;
+    wifi_csi_status(&c);
+    Json j(req);
+    j.fmt("{\"running\":%s,\"connected\":%s,\"calibrating\":%s,\"calibrated\":%s,\"calib_pct\":%d,",
+          c.running ? "true" : "false", c.connected ? "true" : "false", c.calibrating ? "true" : "false",
+          c.calibrated ? "true" : "false", c.calib_pct);
+    j.fmt("\"packets\":%lu,\"ignored\":%lu,\"rate\":%d,\"sc\":%d,\"rssi\":%d,\"traffic\":%d,\"traffic_set\":%d,",
+          (unsigned long)c.packets, (unsigned long)c.ignored, c.rate_hz, c.subcarriers, c.rssi, c.traffic_hz,
+          wifi_csi_traffic());
+    j.fmt("\"pings\":%lu,\"pings_ok\":%lu,\"motion\":%d,\"presence\":%d,\"threshold\":%d,\"sens\":%d,",
+          (unsigned long)c.pings_sent, (unsigned long)c.pings_ok, c.motion, c.presence, c.threshold,
+          wifi_csi_sensitivity());
+    j.fmt("\"moving\":%s,\"present\":%s,\"wave\":[", c.moving ? "true" : "false", c.present ? "true" : "false");
+    for (int i = 0; i < CSI_WAVE_LEN; i++) j.fmt("%s%d", i ? "," : "", c.wave[(c.wave_head + i) % CSI_WAVE_LEN]);
+    j.raw("],\"pwave\":[");
+    for (int i = 0; i < CSI_WAVE_LEN; i++) j.fmt("%s%d", i ? "," : "", c.pwave[(c.wave_head + i) % CSI_WAVE_LEN]);
+    /* heat map, oldest row first, each row 52 bytes as hex */
+    j.raw("],\"heat\":[");
+    for (int t = 0; t < CSI_HEAT_LEN; t++) {
+        const uint8_t *row = c.heat[(c.heat_head + t) % CSI_HEAT_LEN];
+        char hex[CSI_SC * 2 + 1];
+        for (int i = 0; i < CSI_SC; i++) snprintf(hex + i * 2, 3, "%02x", row[i]);
+        j.raw(t ? ",\"" : "\"");
+        j.raw(hex);
+        j.raw("\"");
+    }
+    j.raw("]}");
+    return j.finish();
+}
+
+/* POST /api/csi?op=start|stop|calibrate[&rate=Hz][&sens=0..100] */
+static esp_err_t h_csi_op(httpd_req_t *req)
+{
+    note_client(req);
+    char op[12] = "", v[8];
+    query_str(req, "op", op, sizeof(op));
+    if (query_str(req, "rate", v, sizeof(v))) wifi_csi_set_traffic(atoi(v));
+    if (query_str(req, "sens", v, sizeof(v))) wifi_csi_set_sensitivity(atoi(v));
+    bool ok = true;
+    if (!strcmp(op, "start")) ok = wifi_csi_start();
+    else if (!strcmp(op, "stop")) wifi_csi_stop();
+    else if (!strcmp(op, "calibrate")) wifi_csi_calibrate();
+    return send_json(req, ok ? nullptr : "409 Conflict", ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"could not start CSI\"}");
+}
+
 static esp_err_t h_scan(httpd_req_t *req)
 {
     note_client(req);
@@ -650,7 +894,7 @@ bool web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.max_open_sockets = 4;
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 24;
     cfg.lru_purge_enable = true;
     cfg.core_id = 0;
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
@@ -671,6 +915,11 @@ bool web_server_start(void)
         {"/api/task", HTTP_POST, h_task_op, nullptr},
         {"/api/ping", HTTP_GET, h_ping, nullptr},
         {"/api/ping", HTTP_POST, h_ping_op, nullptr},
+        {"/api/httpmsg", HTTP_GET, h_httpmsg, nullptr},
+        {"/api/spectrum", HTTP_GET, h_spectrum, nullptr},
+        {"/api/spectrum", HTTP_POST, h_spectrum_op, nullptr},
+        {"/api/csi", HTTP_GET, h_csi, nullptr},
+        {"/api/csi", HTTP_POST, h_csi_op, nullptr},
     };
     for (const httpd_uri_t &u : uris) httpd_register_uri_handler(s_server, &u);
     ESP_LOGI(TAG, "dashboard listening on port %d", cfg.server_port);

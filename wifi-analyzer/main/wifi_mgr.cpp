@@ -308,6 +308,19 @@ bool wifi_mgr_scan_start(void)
     return true;
 }
 
+bool wifi_mgr_scan_passive(int dwell_ms)
+{
+    if (wifi_mgr_scanning() || s_state == WIFI_ST_CONNECTING) return false;
+    wifi_scan_config_t sc = {};
+    sc.show_hidden = true;
+    sc.scan_type = WIFI_SCAN_TYPE_PASSIVE;
+    sc.scan_time.passive = dwell_ms;
+    if (esp_wifi_scan_start(&sc, false) != ESP_OK) return false;
+    s_scan_started_us = esp_timer_get_time();
+    s_scanning = true;
+    return true;
+}
+
 bool wifi_mgr_scanning(void)
 {
     if (s_scanning && esp_timer_get_time() - s_scan_started_us > SCAN_TIMEOUT_US) s_scanning = false;

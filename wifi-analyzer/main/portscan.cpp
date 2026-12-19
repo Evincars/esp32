@@ -12,15 +12,20 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_netif.h"
+#include "esp_netif_net_stack.h"
+#include "lwip/etharp.h"
 #include "lwip/sockets.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "portscan";
 
-#define BATCH 8             /* concurrent connects; keep below CONFIG_LWIP_MAX_SOCKETS minus the web server */
-#define LAN_TIMEOUT_MS 400  /* LAN hosts answer a SYN within a few ms */
+#define BATCH 16            /* concurrent connects; keep below CONFIG_LWIP_MAX_SOCKETS minus the servers */
+#define LAN_TIMEOUT_MS 450  /* LAN hosts answer a SYN within a few ms */
+#define LAN_FAST_MS 160     /* once a host has answered, it gets this long (or 4x its RTT) */
 #define WAN_TIMEOUT_MS 1200
 #define BANNER_TIMEOUT_MS 700
+#define ARP_WAIT_MS 600     /* resolve the target's MAC before the first SYNs */
 
 enum {
     GRAB_NONE,
@@ -61,6 +66,14 @@ static const service_t SERVICES[] = {
     {9443, "https-alt", GRAB_NONE},    {10000, "webmin", GRAB_HTTP},        {11211, "memcached", GRAB_NONE},
     {27017, "mongodb", GRAB_NONE},     {32400, "plex", GRAB_HTTP},          {49152, "upnp", GRAB_HTTP},
     {62078, "iphone-sync", GRAB_NONE},
+    /* smart TVs, media boxes, IoT */
+    {1925, "philips-tv", GRAB_HTTP},   {1926, "philips-tv-ssl", GRAB_NONE}, {3001, "lg-webos-ssl", GRAB_NONE},
+    {5353, "mdns", GRAB_NONE},         {6466, "androidtv-remote", GRAB_NONE}, {6467, "androidtv-pair", GRAB_NONE},
+    {7676, "samsung-upnp", GRAB_HTTP}, {8001, "samsung-tv-ws", GRAB_HTTP},  {8002, "samsung-tv-wss", GRAB_NONE},
+    {8060, "roku-ecp", GRAB_HTTP},     {8187, "samsung-dial", GRAB_HTTP},   {9080, "samsung-upnp", GRAB_HTTP},
+    {9197, "samsung-dial", GRAB_HTTP}, {9119, "samsung-mirror", GRAB_NONE}, {9295, "ps-remote", GRAB_NONE},
+    {10001, "ubnt", GRAB_NONE},        {36866, "sony-ircc", GRAB_HTTP},     {52235, "dlna", GRAB_HTTP},
+    {55000, "samsung-legacy", GRAB_NONE},
 };
 #define SERVICE_COUNT (int)(sizeof(SERVICES) / sizeof(SERVICES[0]))
 
@@ -178,8 +191,11 @@ static void record_open(uint32_t ip, uint16_t port, uint16_t rtt, const char *ba
     strlcpy(o.banner, banner, sizeof(o.banner));
 }
 
-/* Scans up to BATCH ports of one host. Returns open/closed/filtered counts via the host. */
-static void scan_batch(int host_idx, const uint16_t *ports, int n, int timeout_ms)
+/* Scans up to BATCH ports of one host and adds to its open/closed/filtered counts.
+   Ports that never answered are returned in `retry` (if given) instead of being
+   counted as filtered, so the caller can try them once more. Returns the slowest
+   answer in ms, or -1 if nothing answered. */
+static int scan_batch(int host_idx, const uint16_t *ports, int n, int timeout_ms, uint16_t *retry, int *nretry)
 {
     uint32_t ip = s_hosts[host_idx].ip;
     int fds[BATCH];
@@ -239,47 +255,134 @@ static void scan_batch(int host_idx, const uint16_t *ports, int n, int timeout_m
     }
 
     ps_host_t &h = s_hosts[host_idx];
+    int slowest = -1;
+    int64_t done_us = esp_timer_get_time();
     for (int i = 0; i < n; i++) {
         if (state[i] == OPEN) {
             char banner[48];
             grab_banner(fds[i], ip, find_service(ports[i]), banner, sizeof(banner));
             record_open(ip, ports[i], rtt[i], banner);
             h.open++;
+            slowest = std::max<int>(slowest, rtt[i]);
         } else if (state[i] == CLOSED) {
             h.closed++;
+            slowest = std::max<int>(slowest, (int)((done_us - t0) / 1000));
+        } else if (retry && fds[i] >= 0) {
+            retry[(*nretry)++] = ports[i];
         } else {
             h.filtered++;
         }
-        if (fds[i] >= 0) close(fds[i]);
+        if (fds[i] >= 0) {
+            /* reset instead of FIN: no TIME_WAIT left behind for thousands of probes */
+            struct linger lg = {1, 0};
+            setsockopt(fds[i], SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+            close(fds[i]);
+        }
     }
     s_gen = s_gen + 1;
+    return slowest;
 }
+
+/* ARP for one LAN host and wait for the answer, so the first batch of SYNs is not
+   lost behind an unresolved neighbour entry. */
+typedef struct {
+    struct netif *nif;
+    ip4_addr_t ip;
+    bool found;
+} arp_ctx_t;
+
+static esp_err_t arp_req(void *c)
+{
+    auto *a = (arp_ctx_t *)c;
+    etharp_request(a->nif, &a->ip);
+    return ESP_OK;
+}
+
+static esp_err_t arp_look(void *c)
+{
+    auto *a = (arp_ctx_t *)c;
+    struct eth_addr *eth = nullptr;
+    const ip4_addr_t *ip = nullptr;
+    a->found = etharp_find_addr(a->nif, &a->ip, &eth, &ip) >= 0 && eth;
+    return ESP_OK;
+}
+
+static void resolve_neighbour(uint32_t ip)
+{
+    arp_ctx_t a = {};
+    a.nif = (struct netif *)esp_netif_get_netif_impl(wifi_mgr_netif());
+    if (!a.nif) return;
+    a.ip.addr = ip;
+    esp_netif_tcpip_exec(arp_look, &a);
+    if (a.found) return;
+    esp_netif_tcpip_exec(arp_req, &a);
+    for (int t = 0; t < ARP_WAIT_MS && !s_stop; t += 50) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        esp_netif_tcpip_exec(arp_look, &a);
+        if (a.found) return;
+    }
+}
+
+static uint16_t profile_port(int k)
+{
+    return s_profile == PS_PROFILE_TOP ? SERVICES[k].port : (uint16_t)(k + 1);
+}
+
+static int profile_total(void)
+{
+    return s_profile == PS_PROFILE_TOP ? SERVICE_COUNT : s_profile == PS_PROFILE_1024 ? 1024 : 65535;
+}
+
+static volatile bool s_waiting_lan;
 
 static void scan_task(void *)
 {
+    /* an ARP sweep running at the same time evicts neighbour entries and loses SYNs */
+    s_waiting_lan = true;
+    for (int i = 0; i < 300 && !s_stop && wifi_mgr_lan_scanning(nullptr); i++) vTaskDelay(pdMS_TO_TICKS(100));
+    s_waiting_lan = false;
+    s_started_us = esp_timer_get_time();
+
     esp_netif_ip_info_t info = {};
     esp_netif_get_ip_info(wifi_mgr_netif(), &info);
     uint32_t mask = info.netmask.addr;
 
-    uint16_t ports[BATCH];
+    uint16_t ports[BATCH], retry[BATCH * 2];
     for (int h = 0; h < s_host_count && !s_stop; h++) {
         uint32_t ip = s_hosts[h].ip;
         s_current_ip = ip;
         bool local = mask && (ip & mask) == (info.ip.addr & mask);
+        if (local) resolve_neighbour(ip);
         int timeout = local ? LAN_TIMEOUT_MS : WAN_TIMEOUT_MS;
-        int total = s_profile == PS_PROFILE_TOP ? SERVICE_COUNT : 1024;
+        bool answered = false;
+        int total = profile_total();
         s_ports_total = total;
         s_ports_done = 0;
+        int nretry = 0;
+        /* silent ports get one more try (a lost SYN, a busy device) with the full
+           timeout - only on hosts that answer at all; a host that drops everything
+           would just double the scan time */
+        auto flush_retry = [&](int m) {
+            if (answered) scan_batch(h, retry, m, local ? LAN_TIMEOUT_MS : WAN_TIMEOUT_MS, nullptr, nullptr);
+            else s_hosts[h].filtered += m;
+            memmove(retry, retry + m, (nretry - m) * sizeof(uint16_t));
+            nretry -= m;
+        };
 
         for (int k = 0; k < total && !s_stop;) {
             int n = 0;
-            while (n < BATCH && k < total) {
-                ports[n++] = s_profile == PS_PROFILE_TOP ? SERVICES[k].port : (uint16_t)(k + 1);
-                k++;
+            while (n < BATCH && k < total) ports[n++] = profile_port(k++);
+            int slow = scan_batch(h, ports, n, timeout, retry, &nretry);
+            if (slow >= 0) {
+                answered = true;
+                /* the host answers: stop waiting long for ports that stay silent */
+                if (local) timeout = std::clamp(slow * 4 + 40, LAN_FAST_MS, LAN_TIMEOUT_MS);
             }
-            scan_batch(h, ports, n, timeout);
+            if (nretry >= BATCH) flush_retry(BATCH);
             s_ports_done = k;
         }
+        while (nretry > 0 && !s_stop) flush_retry(std::min(nretry, BATCH));
+        if (!s_stop) s_ports_done = total;
         s_hosts[h].done = !s_stop;
         s_hosts_done = h + 1;
         s_gen = s_gen + 1;
@@ -338,6 +441,8 @@ void portscan_stop(void)
 void portscan_status(ps_status_t *out)
 {
     out->running = s_running;
+    out->waiting_lan = s_running && s_waiting_lan;
+    out->profile = s_profile;
     out->hosts_total = s_host_count;
     out->hosts_done = s_hosts_done;
     out->ports_total = s_ports_total;
@@ -346,6 +451,12 @@ void portscan_status(ps_status_t *out)
     out->open_count = s_open_count;
     int64_t end = s_finished_us ? s_finished_us : esp_timer_get_time();
     out->elapsed_ms = s_started_us ? (uint32_t)((end - s_started_us) / 1000) : 0;
+}
+
+const char *portscan_profile_name(ps_profile_t p)
+{
+    static const char *N[PS_PROFILE_COUNT] = {"Top ports", "1-1024", "All 65535"};
+    return p < PS_PROFILE_COUNT ? N[p] : "?";
 }
 
 uint32_t portscan_gen(void)

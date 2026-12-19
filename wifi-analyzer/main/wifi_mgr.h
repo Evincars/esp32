@@ -55,6 +55,9 @@ bool wifi_mgr_apply_mac(const uint8_t sta[6], const uint8_t ap[6]);
 
 /* Access point scanning */
 bool wifi_mgr_scan_start(void);
+/* Listen-only scan, `dwell_ms` per channel (the spectrum analyzer's sweep while
+   connected: the radio returns to the AP's channel between channels). */
+bool wifi_mgr_scan_passive(int dwell_ms);
 bool wifi_mgr_scanning(void);
 uint32_t wifi_mgr_scan_gen(void); /* bumps on each completed scan */
 int wifi_mgr_get_aps(wifi_ap_record_t *out, int max);

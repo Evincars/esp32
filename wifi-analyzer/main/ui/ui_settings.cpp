@@ -173,7 +173,7 @@ lv_obj_t *ui_settings_create(void)
         strlcat(opts, UI_PALETTES[i].name, sizeof(opts));
         if (i < UI_PALETTE_COUNT - 1) strlcat(opts, "\n", sizeof(opts));
     }
-    lv_obj_t *row = setting_row(content, "Color palette", "dark theme variant");
+    lv_obj_t *row = setting_row(content, "Color theme", "11 palettes, incl. a light one");
     lv_obj_add_event_cb(row_dropdown(row, opts, g_settings.palette, 110), on_palette, LV_EVENT_VALUE_CHANGED, nullptr);
 
     row = setting_row(content, "Brightness", "backlight");

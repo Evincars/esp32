@@ -293,7 +293,7 @@ static void update_lan(void)
     lv_bar_set_value(S.lan_bar, pct, LV_ANIM_ON);
     if (busy) {
         lv_obj_add_state(S.lan_btn, LV_STATE_DISABLED);
-        lv_label_set_text_fmt(S.lan_status, "Probing hosts... %d%%", pct);
+        lv_label_set_text_fmt(S.lan_status, "Probing hosts... %d%%  (%d found)", pct, (int)lv_obj_get_child_count(S.lan_list));
     } else {
         lv_obj_remove_state(S.lan_btn, LV_STATE_DISABLED);
         int n = lv_obj_get_child_count(S.lan_list);
@@ -340,9 +340,18 @@ static void build_lan(lv_obj_t *tab)
 
 static uint32_t s_active_tab; /* remember Status vs LAN hosts across visits */
 
+/* The LAN tab discovers hosts by itself the first time it is shown. */
+static void lan_autostart(void)
+{
+    if (wifi_mgr_state() == WIFI_ST_CONNECTED && wifi_mgr_lan_host_count() == 0 && !wifi_mgr_lan_scanning(nullptr)) {
+        wifi_mgr_lan_scan_start();
+    }
+}
+
 static void on_tab_changed(lv_event_t *e)
 {
     s_active_tab = lv_tabview_get_tab_active((lv_obj_t *)lv_event_get_target(e));
+    if (s_active_tab == 1) lan_autostart();
 }
 
 static void poll(lv_timer_t *)
@@ -401,6 +410,7 @@ lv_obj_t *ui_network_create(void)
     rebuild_status(wifi_mgr_state());
     update_lan();
     lv_tabview_set_active(tv, s_active_tab, LV_ANIM_OFF);
+    if (s_active_tab == 1) lan_autostart();
     lv_obj_add_event_cb(tv, on_tab_changed, LV_EVENT_VALUE_CHANGED, nullptr);
     ui_screen_timer(content, poll, 500, nullptr);
     return lv_obj_get_screen(content);

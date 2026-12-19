@@ -14,6 +14,7 @@ idf_component_register(
         "procs.cpp"
         "repeater.cpp"
         "sniffer.cpp"
+        "spectrum.cpp"
         "sysmon.cpp"
         "time_sync.cpp"
         "touch.cpp"
@@ -52,6 +53,7 @@ idf_component_register(
         "ui/ui_tvcast.cpp"
         "ui/ui_ssh.cpp"
         "ui/ui_tasks.cpp"
+        "ui/ui_spectrum.cpp"
     INCLUDE_DIRS "." "ui"
     EMBED_TXTFILES "web/index.html"
     PRIV_REQUIRES
@@ -71,6 +73,7 @@ idf_component_register(
         esp_netif
         esp_partition
         esp_pm
+        esp_ringbuf
         esp_rom
         esp_timer
         esp_wifi

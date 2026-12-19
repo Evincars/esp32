@@ -66,3 +66,30 @@ void pkt_hexdump(const uint8_t *d, int len, int per_line, char *out, size_t out_
    frame has no readable payload, e.g. it is encrypted TLS or not HTTP). `kind`, if
    given, is set to "HTTP", "JSON", "XML" or "text". */
 int pkt_payload(const sniff_pkt_t *p, char *out, size_t out_len, const char **kind);
+
+/* Same for a whole HTTP message (as reassembled by the sniffer): headers, a blank line,
+   then the decoded body (de-chunked, gzip/deflate inflated, JSON pretty-printed). */
+int pkt_http_render(const uint8_t *msg, int n, char *out, size_t out_len, const char **kind);
+
+/* Offset just past the blank line ending the HTTP headers, or -1 if not seen. */
+int pkt_http_header_len(const uint8_t *b, int n);
+
+/* Decoded body of a raw HTTP message: de-chunked and, for gzip/deflate, inflated
+   (to at most `max_out` bytes). Returns a NUL-terminated PSRAM buffer the caller
+   frees with heap_caps_free, or nullptr when there is no body. `note` is set when
+   the body could not be fully decoded. */
+uint8_t *pkt_http_body(const uint8_t *raw, int n, int max_out, int *hlen, int *blen, const char **note);
+
+/* TCP segment inside an Ethernet frame. */
+typedef struct {
+    bool v6;
+    uint8_t sip[16], dip[16];
+    uint16_t sp, dp;
+    uint32_t seq;
+    uint8_t flags; /* FIN 0x01, SYN 0x02, RST 0x04, PSH 0x08, ACK 0x10 */
+    int poff;      /* payload offset in the frame */
+    int plen;      /* payload length on the wire */
+    int pcap;      /* payload bytes actually captured */
+} pkt_tcp_t;
+
+bool pkt_tcp_parse(const uint8_t *frame, int caplen, pkt_tcp_t *out);

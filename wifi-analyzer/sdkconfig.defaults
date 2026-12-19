@@ -35,8 +35,9 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
 CONFIG_LWIP_IPV6=y
 CONFIG_LWIP_LOCAL_HOSTNAME="evincars-wifi"
-# port scanner (8 concurrent connects) + web server
-CONFIG_LWIP_MAX_SOCKETS=16
+# port scanner (16 concurrent connects) + web server + SSH + pings
+CONFIG_LWIP_MAX_SOCKETS=24
+CONFIG_LWIP_MAX_ACTIVE_TCP=32
 
 # Channel State Information sensing + Fine Timing Measurement (RTT) locating
 CONFIG_ESP_WIFI_CSI_ENABLED=y
