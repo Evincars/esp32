@@ -156,6 +156,33 @@ a.iconbtn{text-decoration:none}
 .state.on{color:var(--bg);background:var(--bad);border-color:var(--bad)}
 .state.pr{color:var(--bg);background:var(--accent);border-color:var(--accent)}
 @media (max-width:560px){.tiles{grid-template-columns:repeat(2,1fr)}main{padding:10px}header{padding:12px 10px}}
+
+/* ---------- custom scrollbars ---------- */
+/* Replace the OS scrollbars with a thin accent-tinted track on both axes so
+   the dashboard reads as one piece in every browser. Applies to the page
+   itself and to our scrollable table panes (processes, packet capture, SD). */
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--accent) 60%,var(--border)) transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:color-mix(in srgb,var(--border) 60%,transparent)}
+::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--accent) 55%,var(--border));border-radius:5px;border:2px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-thumb:hover{background:var(--accent);background-clip:content-box;border:2px solid transparent}
+::-webkit-scrollbar-corner{background:transparent}
+/* Horizontal scroll bars on the process/packet tables show up only when
+   needed; give them a bit more breathing room to the right to make the
+   thumb easy to grab on touch. */
+.table{padding-bottom:2px}
+
+/* Thin log panel used by the FTP / SD cards */
+.log{font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:color-mix(in srgb,var(--border) 25%,transparent);border:1px solid var(--border);border-radius:3px;padding:6px 8px;max-height:140px;overflow:auto;color:var(--dim)}
+.log b{color:var(--text);font-weight:600}
+.log .acc{color:var(--accent)}
+.log .bad{color:var(--bad)}
+.log .good{color:var(--good)}
+
+/* File viewer in the modal: hex column, text column */
+.fview{display:grid;grid-template-columns:1fr;gap:10px}
+.fview pre{background:color-mix(in srgb,var(--border) 25%,transparent);border:1px solid var(--border);border-radius:3px;padding:8px 10px;max-height:60vh;overflow:auto;white-space:pre;margin:0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--text)}
+.fview .meta{font-size:12px;color:var(--dim);display:flex;gap:10px;flex-wrap:wrap}
 </style>
 </head>
 <body>
@@ -308,6 +335,19 @@ a.iconbtn{text-decoration:none}
       <button id="sdfsave">Save</button>
       <button id="sdftoggle"></button>
       <label class="chk"><input type="checkbox" id="sdfboot"> start at boot</label>
+    </div>
+
+    <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px">
+      <span class="dim">FTP log:</span>
+      <button id="sdlogclear" title="hide the oldest lines">Clear view</button>
+      <span class="dim" id="sdlogsum"></span>
+    </div>
+    <div id="sdlog" class="log" style="margin-top:4px">no events yet — start FTP to see connections, logins and transfers here.</div>
+
+    <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <span class="dim" style="font-size:12px">Packet capture → SD (Wireshark PCAP):</span>
+      <button id="pcaptoggle">Start PCAP</button>
+      <span id="pcapinfo" class="dim" style="font-size:12px"></span>
     </div>
   </section>
 </main>
@@ -1026,9 +1066,11 @@ function sdRender() {
     const nameCell = r.dir
       ? `<a href="#" class="acc" data-cd="${esc(r.name)}" style="text-decoration:none">${esc(r.name)}</a>`
       : `${esc(r.name)}`;
+    const dlPath = (sdPath === '/' ? '' : sdPath) + '/' + r.name;
     const actions = r.dir
       ? `<button data-act="del" data-n="${esc(r.name)}" class="danger">Delete</button>`
-      : `<a href="/api/sd/download?path=${encodeURIComponent(sdPath + '/' + r.name)}" download="${esc(r.name)}"><button>⬇ Download</button></a>
+      : `<button data-act="view" data-n="${esc(r.name)}" title="preview the file">👁 View</button>
+         <a href="/api/sd/download?path=${encodeURIComponent(dlPath)}" download="${esc(r.name)}"><button>⬇ Download</button></a>
          <button data-act="del" data-n="${esc(r.name)}" class="danger">Delete</button>`;
     return `<tr><td style="width:24px">${icon}</td><td>${nameCell}</td><td class="num">${r.dir ? '-' : humanSize(r.size)}</td><td class="dim">${fmtTime(r.mtime)}</td><td style="text-align:right">${actions}</td></tr>`;
   }).join('');
@@ -1045,6 +1087,41 @@ function sdRender() {
       await sdLoad();
     } catch (e) { alert('Delete failed: ' + e.message); }
   }));
+  tb.querySelectorAll('button[data-act=view]').forEach(b => b.addEventListener('click', () => sdView(b.dataset.n)));
+}
+
+/* --- File viewer: show the first 8 KB of a file as hex + text, or raw text
+   for a small text file. Streams through XHR so the page memory never holds
+   more than the preview window. --- */
+const PRINTABLE = c => c >= 32 && c < 127;
+async function sdView(name) {
+  const path = (sdPath === '/' ? '' : sdPath) + '/' + name;
+  openModal(`${esc(name)}`, '<div class="fview"><div class="meta">loading preview…</div></div>', 'file');
+  try {
+    const PREVIEW = 8192;
+    const res = await fetch('/api/sd/download?path=' + encodeURIComponent(path), {headers: {'Range': `bytes=0-${PREVIEW - 1}`}});
+    const ab = await res.arrayBuffer();
+    const u = new Uint8Array(ab);
+    const size = parseInt(res.headers.get('Content-Length') || String(u.length), 10) || u.length;
+    const total = res.headers.get('Content-Range') ? parseInt(res.headers.get('Content-Range').split('/')[1], 10) : size;
+    /* heuristic: mostly printable bytes = text */
+    let printable = 0;
+    for (const c of u) if (PRINTABLE(c) || c === 9 || c === 10 || c === 13) printable++;
+    const isText = u.length > 0 && printable / u.length > 0.85;
+    /* hex dump */
+    let hex = '';
+    for (let i = 0; i < u.length; i += 16) {
+      const slice = u.slice(i, i + 16);
+      const h = [...slice].map(b => b.toString(16).padStart(2, '0')).join(' ').padEnd(48, ' ');
+      const t = [...slice].map(b => PRINTABLE(b) ? String.fromCharCode(b) : '·').join('');
+      hex += i.toString(16).padStart(8, '0') + '  ' + h + '  ' + esc(t) + '\n';
+    }
+    const meta = `showing ${u.length} of ${total} bytes · ${isText ? 'detected: text' : 'detected: binary'} · <a href="/api/sd/download?path=${encodeURIComponent(path)}" download="${esc(name)}">download full file</a>`;
+    const text = isText ? new TextDecoder('utf-8', {fatal: false}).decode(u) : '';
+    $('#mbody').innerHTML = `<div class="fview"><div class="meta">${meta}</div>${isText ? `<pre>${esc(text)}</pre>` : ''}<pre>${esc(hex)}</pre></div>`;
+  } catch (e) {
+    $('#mbody').innerHTML = `<div class="fview"><div class="meta bad">Could not read file: ${esc(e.message)}</div></div>`;
+  }
 }
 
 async function sdPollStatus() {
@@ -1118,9 +1195,11 @@ $('#sdmkdir').addEventListener('click', async () => {
 $('#sdpickbtn').addEventListener('click', () => $('#sdpick').click());
 $('#sdpick').addEventListener('change', e => { if (e.target.files.length) sdUpload([...e.target.files]); e.target.value = ''; });
 const drop = $('#sddrop');
-['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.style.background = 'color-mix(in srgb,var(--accent) 10%,transparent)'; }));
-['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.style.background = ''; }));
-drop.addEventListener('drop', e => { if (e.dataTransfer.files.length) sdUpload([...e.dataTransfer.files]); });
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); drop.style.background = 'color-mix(in srgb,var(--accent) 10%,transparent)'; }));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); drop.style.background = ''; }));
+drop.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) sdUpload([...e.dataTransfer.files]); });
+/* Prevent the browser from navigating to the dropped file if the user misses the zone */
+['dragover', 'drop'].forEach(ev => window.addEventListener(ev, e => { if (e.target === drop || drop.contains(e.target)) return; e.preventDefault(); }));
 $('#sdftoggle').addEventListener('click', async () => {
   const r = $('#sdftoggle').textContent.includes('Stop') ? 'stop' : 'start';
   try { await post('/api/ftp?op=' + r); await sdPollStatus(); } catch (e) { alert(e.message); }
@@ -1131,7 +1210,72 @@ $('#sdfsave').addEventListener('click', async () => {
   catch (e) { alert(e.message); }
 });
 
+/* FTP log poller — cumulative in the DOM so the user sees everything since
+   they loaded the page, not just the last 32. Each line gets a color hint
+   from its text so scanning is fast. */
+let sdLogNext = 0;
+let sdLogSuppressedBefore = 0;
+const sdLogClass = s => /login FAIL|bind.*failed|refused|error|write failed/i.test(s) ? 'bad'
+                     : /login OK|listening|complete|RETR|STOR/i.test(s) ? 'good'
+                     : /connect|server stop|probing/i.test(s) ? 'acc' : '';
+async function sdPollLog() {
+  try {
+    const r = await get('/api/ftp/log?since=' + sdLogNext);
+    if (!r.lines.length && sdLogNext) return;
+    const box = $('#sdlog');
+    if (!sdLogNext) box.innerHTML = '';
+    r.lines.forEach(l => {
+      if (l === '') return;
+      const c = sdLogClass(l);
+      const div = document.createElement('div');
+      div.className = c;
+      div.textContent = l;
+      if (div.textContent && (!sdLogSuppressedBefore || sdLogNext >= sdLogSuppressedBefore)) box.appendChild(div);
+    });
+    sdLogNext = r.next;
+    $('#sdlogsum').textContent = `${box.children.length} line${box.children.length === 1 ? '' : 's'} shown`;
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {}
+}
+$('#sdlogclear').addEventListener('click', () => {
+  sdLogSuppressedBefore = sdLogNext;
+  $('#sdlog').innerHTML = '';
+  $('#sdlogsum').textContent = '0 lines shown';
+});
+
+/* PCAP recorder */
+$('#pcaptoggle').addEventListener('click', async () => {
+  const running = $('#pcaptoggle').textContent.includes('Stop');
+  try { await post('/api/sd/pcap/op?op=' + (running ? 'stop' : 'start')); await sdPollStatus(); }
+  catch (e) { alert(e.message); }
+});
+function pcapRender(p) {
+  const btn = $('#pcaptoggle'), info = $('#pcapinfo');
+  if (!p) { info.textContent = ''; return; }
+  btn.textContent = p.recording ? 'Stop PCAP' : 'Start PCAP';
+  btn.classList.toggle('danger', p.recording);
+  btn.classList.toggle('primary', !p.recording);
+  if (p.recording)
+    info.innerHTML = `recording ${esc(p.path)} · ${humanSize(p.bytes)} · ${p.frames} frames`;
+  else if (p.err)
+    info.innerHTML = `<span class="bad">${esc(p.err)}</span>`;
+  else if (p.frames)
+    info.innerHTML = `last file: ${esc(p.path)} (${humanSize(p.bytes)}, ${p.frames} frames) — open the folder above to download`;
+  else
+    info.innerHTML = 'not recording — starts writing to <code>/captures/</code> while the sniffer runs';
+}
+/* enrich sdPollStatus so it also updates the pcap row in one round-trip */
+const _origSdPoll = sdPollStatus;
+sdPollStatus = async function () {
+  await _origSdPoll();
+  try {
+    const s = await get('/api/sd');
+    pcapRender(s.pcap);
+  } catch (e) {}
+};
+
 every(sdLoad, () => sdUploading ? 5000 : 6000);
+every(sdPollLog, 2000);
 </script>
 </body>
 </html>

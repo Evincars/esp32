@@ -931,7 +931,15 @@ static bool sd_check_mounted(httpd_req_t *req)
     sd_status_t st;
     sdcard_status(&st);
     if (!st.mounted) {
-        send_json(req, "503 Service Unavailable", "{\"ok\":false,\"error\":\"SD card not mounted\"}");
+        /* Not probed yet? Kick off a probe so the next poll finds it. The user
+           most often lands on the Files tab before ever opening the SD screen
+           on the device, so without this the first upload always fails. */
+        if (st.state == SD_ST_UNKNOWN) sdcard_probe_async();
+        send_json(req, "503 Service Unavailable",
+                  st.state == SD_ST_NO_CARD ? "{\"ok\":false,\"error\":\"No SD card in the slot\"}"
+                  : st.state == SD_ST_PROBING ? "{\"ok\":false,\"error\":\"Still probing the card, try again in a second\"}"
+                  : st.state == SD_ST_FORMATTING ? "{\"ok\":false,\"error\":\"Card is being formatted\"}"
+                  : "{\"ok\":false,\"error\":\"SD card not mounted (open the SD card screen on the device once to probe it)\"}");
         return false;
     }
     return true;
@@ -963,8 +971,38 @@ static esp_err_t h_sd_status(httpd_req_t *req)
     /* password sent to the local dashboard so the user can copy it into
        Filezilla; the page lives on the private Wi-Fi only */
     j.kv_str("pass", g_settings.ftp_pass);
+    j.raw("},");
+    /* PCAP recorder status */
+    pcap_state_t pc;
+    sniffer_pcap_state(&pc);
+    j.fmt("\"pcap\":{\"recording\":%s,\"bytes\":%llu,\"frames\":%lu,",
+          pc.recording ? "true" : "false", (unsigned long long)pc.bytes, (unsigned long)pc.frames);
+    j.kv_str("path", pc.path);
+    j.raw(",");
+    j.kv_str("err", pc.last_err);
     j.raw("}}");
     return j.finish();
+}
+
+/* POST /api/sd/pcap/op?op=start|stop */
+static esp_err_t h_pcap_op(httpd_req_t *req)
+{
+    note_client(req);
+    if (!sd_check_mounted(req)) return ESP_OK;
+    char op[16] = "";
+    query_str(req, "op", op, sizeof(op));
+    if (!strcmp(op, "start")) {
+        if (!sniffer_running())
+            return send_json(req, "409 Conflict", "{\"ok\":false,\"error\":\"start the sniffer first\"}");
+        bool ok = sniffer_pcap_start();
+        return send_json(req, ok ? nullptr : "500 Internal Server Error",
+                         ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"could not open pcap file\"}");
+    }
+    if (!strcmp(op, "stop")) {
+        sniffer_pcap_stop();
+        return send_json(req, nullptr, "{\"ok\":true}");
+    }
+    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be start or stop\"}");
 }
 
 static esp_err_t h_sd_list(httpd_req_t *req)
@@ -1050,29 +1088,52 @@ static esp_err_t h_sd_upload(httpd_req_t *req)
     sd_resolve(path, disk, sizeof(disk), nullptr, 0);
     FILE *f = fopen(disk, "wb");
     if (!f) return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"cannot create file\"}");
-    char *buf = (char *)heap_caps_malloc(8192, MALLOC_CAP_DEFAULT);
+    /* Larger write buffer: SD cards like big contiguous writes, especially
+       across a FAT cluster boundary; 32 KiB matches the cluster size we
+       format with above 32 GB. */
+    const size_t BUF = 32 * 1024;
+    char *buf = (char *)heap_caps_malloc(BUF, MALLOC_CAP_DEFAULT);
+    if (!buf) buf = (char *)heap_caps_malloc(8192, MALLOC_CAP_DEFAULT);
     if (!buf) { fclose(f); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}"); }
-    int remaining = req->content_len;
+    size_t cap = buf ? BUF : 8192;
+    /* content_len is size_t in esp_http_server; keep it that wide so a 1.5 GB
+       upload isn't truncated on the loop counter. */
+    size_t remaining = req->content_len;
+    size_t total = remaining;
+    int timeouts = 0;
     while (remaining > 0) {
-        int r = httpd_req_recv(req, buf, remaining > 8192 ? 8192 : remaining);
+        int r = httpd_req_recv(req, buf, remaining > cap ? cap : remaining);
         if (r <= 0) {
-            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 60) {
+                /* Wi-Fi hiccup: spin a bit, then keep reading. Fail only if
+                   we've been quiet for a full minute. */
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
             free(buf);
             fclose(f);
             unlink(disk);
-            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"recv failed\"}");
+            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"recv failed or timed out\"}");
         }
+        timeouts = 0;
         if (fwrite(buf, 1, r, f) != (size_t)r) {
             free(buf);
             fclose(f);
             unlink(disk);
-            return send_json(req, "507 Insufficient Storage", "{\"ok\":false,\"error\":\"write failed\"}");
+            return send_json(req, "507 Insufficient Storage", "{\"ok\":false,\"error\":\"write failed (card full?)\"}");
         }
         remaining -= r;
     }
     free(buf);
+    /* Flush and fsync so the whole file is on the card before we tell the
+       browser "done" - a long upload shouldn't vanish on power loss during
+       the 200 OK. */
+    fflush(f);
+    fsync(fileno(f));
     fclose(f);
-    return send_json(req, nullptr, "{\"ok\":true}");
+    char body[128];
+    snprintf(body, sizeof(body), "{\"ok\":true,\"bytes\":%llu}", (unsigned long long)total);
+    return send_json(req, nullptr, body);
 }
 
 static esp_err_t h_sd_op(httpd_req_t *req)
@@ -1105,6 +1166,28 @@ static esp_err_t h_sd_op(httpd_req_t *req)
                          rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"rename failed\"}");
     }
     return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be delete, mkdir or rename\"}");
+}
+
+/* GET /api/ftp/log?since=N returns the recent server events, newest first.
+   Uses the ftp_server ring buffer so the browser sees the same lines the
+   on-device Web screen shows. */
+static esp_err_t h_ftp_log(httpd_req_t *req)
+{
+    note_client(req);
+    uint32_t since = query_u32(req, "since", 0);
+    char *buf = (char *)heap_caps_malloc(FTP_LOG_MAX * FTP_LOG_LINE, MALLOC_CAP_DEFAULT);
+    if (!buf) return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}");
+    uint32_t next = 0;
+    int n = ftp_server_logs(since, buf, FTP_LOG_MAX, &next);
+    Json j(req);
+    j.fmt("{\"next\":%lu,\"lines\":[", (unsigned long)next);
+    for (int i = 0; i < n; i++) {
+        if (i) j.raw(",");
+        j.str(buf + i * FTP_LOG_LINE);
+    }
+    j.raw("]}");
+    free(buf);
+    return j.finish();
 }
 
 /* POST /api/ftp?op=start|stop|creds[&user=X&pass=Y&port=N&autostart=0|1] */
@@ -1148,10 +1231,15 @@ bool web_server_start(void)
     if (!W) return false;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
-    cfg.max_open_sockets = 4;
+    cfg.max_open_sockets = 7;      /* dashboard + the upload XHR + a couple of API polls in parallel */
     cfg.max_uri_handlers = 32;
     cfg.lru_purge_enable = true;
     cfg.core_id = 0;
+    cfg.recv_wait_timeout = 30;    /* seconds: a slow Wi-Fi pause during a GB upload shouldn't abort it */
+    cfg.send_wait_timeout = 30;
+    /* keep the data socket so parallel dashboard polling doesn't evict
+       an in-flight upload */
+    cfg.keep_alive_enable = true;
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "httpd_start failed");
         s_server = nullptr;
@@ -1180,7 +1268,9 @@ bool web_server_start(void)
         {"/api/sd/download", HTTP_GET, h_sd_download, nullptr},
         {"/api/sd/upload", HTTP_POST, h_sd_upload, nullptr},
         {"/api/sd/op", HTTP_POST, h_sd_op, nullptr},
+        {"/api/sd/pcap/op", HTTP_POST, h_pcap_op, nullptr},
         {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},
+        {"/api/ftp/log", HTTP_GET, h_ftp_log, nullptr},
     };
     for (const httpd_uri_t &u : uris) httpd_register_uri_handler(s_server, &u);
     ESP_LOGI(TAG, "dashboard listening on port %d", cfg.server_port);

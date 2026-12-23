@@ -27,3 +27,11 @@ typedef struct {
 } ftp_stats_t;
 
 void ftp_server_stats(ftp_stats_t *out);
+
+/* Ring buffer of recent server events. `since` is the lowest event id to copy;
+   returns the number copied and sets `*next` to the id just past the newest.
+   Each line is zero-terminated, up to `line_cap` long. `out` must have room
+   for `max_lines * line_cap` bytes. */
+#define FTP_LOG_MAX 32
+#define FTP_LOG_LINE 96
+int ftp_server_logs(uint32_t since, char *out, int max_lines, uint32_t *next);

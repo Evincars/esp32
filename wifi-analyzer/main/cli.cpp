@@ -17,9 +17,13 @@
 #include "oui.h"
 #include "portscan.h"
 #include "procs.h"
+#include "sdcard.h"
 #include "sysmon.h"
 #include "tvcast.h"
 #include "wifi_mgr.h"
+
+#include <dirent.h>
+#include <sys/stat.h>
 
 /* ---------------- output helpers ---------------- */
 
@@ -58,6 +62,9 @@ static void cmd_help(cli_out_fn out, void *ctx)
     out("  ports <ip> [full]    TCP port scan of one host (top ports, or 1-1024)\r\n", ctx);
     out("  ps                   task list: PID, CPU%, core, priority, stack, state\r\n", ctx);
     out("  kill [-STOP|-CONT|-9] <pid>  stop / continue / delete a task\r\n", ctx);
+    out("  ls [path]            list the SD card at /sdcard[/path]\r\n", ctx);
+    out("  cat <file>           dump a text file from the SD card\r\n", ctx);
+    out("  get <file>           stream a file as base64 (use `ssh root@ip get <f> | base64 -d > out`)\r\n", ctx);
     out("  ping <host> [count]  ICMP echo (default 4)\r\n", ctx);
     out("  tv                   discover DIAL cast devices (Samsung TV etc.)\r\n", ctx);
     out("  tv <n> youtube [id]  open YouTube on device n, optionally play a video id\r\n", ctx);
@@ -295,6 +302,100 @@ static void cmd_ping(cli_out_fn out, void *ctx, const char *host, int count)
     free(st);
 }
 
+/* ---------------- SD card browsing ---------------- */
+
+/* Clamp a path argument under /sdcard: absolute arg is rooted at /sdcard
+   (so "ls /" lists the card root), relative arg is also rooted there. The
+   SSH user should see one filesystem rooted at /, not the on-device paths. */
+static void sd_abs(const char *arg, char *out_disk, size_t n)
+{
+    char tmp[256];
+    if (!arg || !*arg) strlcpy(tmp, "/", sizeof(tmp));
+    else if (arg[0] == '/') strlcpy(tmp, arg, sizeof(tmp));
+    else snprintf(tmp, sizeof(tmp), "/%s", arg);
+    snprintf(out_disk, n, "%s%s", SDCARD_MOUNT, tmp);
+    /* strip trailing slash (except for root) so stat()/opendir() are both happy */
+    size_t l = strlen(out_disk);
+    if (l > strlen(SDCARD_MOUNT) + 1 && out_disk[l - 1] == '/') out_disk[l - 1] = 0;
+}
+
+static void cmd_ls(cli_out_fn out, void *ctx, const char *arg)
+{
+    sd_status_t sd;
+    sdcard_status(&sd);
+    if (!sd.mounted) { out("SD card not mounted. Insert a FAT card and open the SD screen on the device.\r\n", ctx); return; }
+    char disk[300];
+    sd_abs(arg, disk, sizeof(disk));
+    DIR *d = opendir(disk);
+    if (!d) { pf(out, ctx, "ls: cannot open %s\r\n", disk + strlen(SDCARD_MOUNT)); return; }
+    pf(out, ctx, "%s:\r\n", disk + strlen(SDCARD_MOUNT));
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char full[640];
+        snprintf(full, sizeof(full), "%s/%s", disk, e->d_name);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        bool dir = S_ISDIR(st.st_mode);
+        pf(out, ctx, "%crw-r--r-- %10lld  %s%s\r\n",
+           dir ? 'd' : '-', (long long)st.st_size, e->d_name, dir ? "/" : "");
+    }
+    closedir(d);
+}
+
+static void cmd_cat(cli_out_fn out, void *ctx, const char *arg)
+{
+    if (!arg || !*arg) { out("usage: cat <path>\r\n", ctx); return; }
+    sd_status_t sd;
+    sdcard_status(&sd);
+    if (!sd.mounted) { out("SD card not mounted.\r\n", ctx); return; }
+    char disk[300];
+    sd_abs(arg, disk, sizeof(disk));
+    FILE *f = fopen(disk, "rb");
+    if (!f) { pf(out, ctx, "cat: %s: no such file\r\n", arg); return; }
+    char chunk[512];
+    size_t r;
+    while ((r = fread(chunk, 1, sizeof(chunk), f)) > 0) out(chunk, ctx) /* note: may not be text-safe */;
+    (void)r;
+    fclose(f);
+}
+
+/* Base64-stream a binary file so the operator can pipe it through `base64 -d`
+   on their laptop (mosh/ssh can't send raw binary cleanly). Streaming keeps
+   memory bounded even for a 1.5 GB .pcap. */
+static void cmd_get(cli_out_fn out, void *ctx, const char *arg)
+{
+    if (!arg || !*arg) { out("usage: get <path>  (then on client: ssh root@ip get <path> | base64 -d > file)\r\n", ctx); return; }
+    sd_status_t sd;
+    sdcard_status(&sd);
+    if (!sd.mounted) { out("SD card not mounted.\r\n", ctx); return; }
+    char disk[300];
+    sd_abs(arg, disk, sizeof(disk));
+    FILE *f = fopen(disk, "rb");
+    if (!f) { pf(out, ctx, "get: %s: no such file\r\n", arg); return; }
+    static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    uint8_t in[3 * 300];
+    char outbuf[4 * 300 + 4];
+    size_t r;
+    while ((r = fread(in, 1, sizeof(in), f)) > 0) {
+        size_t o = 0;
+        for (size_t i = 0; i < r; i += 3) {
+            uint32_t v = in[i] << 16;
+            if (i + 1 < r) v |= in[i + 1] << 8;
+            if (i + 2 < r) v |= in[i + 2];
+            outbuf[o++] = B64[(v >> 18) & 63];
+            outbuf[o++] = B64[(v >> 12) & 63];
+            outbuf[o++] = i + 1 < r ? B64[(v >> 6) & 63] : '=';
+            outbuf[o++] = i + 2 < r ? B64[v & 63] : '=';
+        }
+        outbuf[o++] = '\r';
+        outbuf[o++] = '\n';
+        outbuf[o] = 0;
+        out(outbuf, ctx);
+    }
+    fclose(f);
+}
+
 /* ---------------- dispatch ---------------- */
 
 void cli_execute(const char *line, cli_out_fn out, void *ctx)
@@ -329,6 +430,9 @@ void cli_execute(const char *line, cli_out_fn out, void *ctx)
         if (argc < 2) out("usage: ping <host> [count]\r\n", ctx);
         else cmd_ping(out, ctx, argv[1], argc >= 3 ? atoi(argv[2]) : 4);
     } else if (strcmp(cmd, "tv") == 0) cmd_tv(out, ctx, argc, argv);
+    else if (strcmp(cmd, "ls") == 0 || strcmp(cmd, "dir") == 0) cmd_ls(out, ctx, argc >= 2 ? argv[1] : "/");
+    else if (strcmp(cmd, "cat") == 0) cmd_cat(out, ctx, argc >= 2 ? argv[1] : nullptr);
+    else if (strcmp(cmd, "get") == 0) cmd_get(out, ctx, argc >= 2 ? argv[1] : nullptr);
     else if (strcmp(cmd, "reboot") == 0) {
         out("Rebooting...\r\n", ctx);
         vTaskDelay(pdMS_TO_TICKS(300));

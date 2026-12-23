@@ -73,6 +73,23 @@ typedef struct {
 
 #define SNIFF_PKT_HDR offsetof(sniff_pkt_t, data)
 
+/* PCAP recording state surfaced to the UI and web */
+typedef struct {
+    bool recording;      /* writing to disk right now */
+    uint64_t bytes;      /* bytes written since start */
+    uint32_t frames;     /* frames written since start */
+    char path[96];       /* full /sdcard/... path of the open file */
+    char last_err[64];   /* last write error, "" if none */
+} pcap_state_t;
+
+/* Start recording every captured frame to a .pcap file on the SD card (needs
+   the sniffer to be running, or it starts the next time it is). Link type
+   follows the current sniffer mode: Ethernet for LAN, 802.11 for Air.
+   The path is composed as /sdcard/captures/YYYYMMDD-HHMMSS-<mode>.pcap. */
+bool sniffer_pcap_start(void);
+void sniffer_pcap_stop(void);
+void sniffer_pcap_state(pcap_state_t *out);
+
 typedef struct {
     uint32_t total;   /* everything seen, before the filter */
     uint32_t stored;  /* frames that passed the filter */

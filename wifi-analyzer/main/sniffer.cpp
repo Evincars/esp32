@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <strings.h>
+#include <sys/stat.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -105,6 +108,118 @@ static sniff_mode_t s_mode;
 static volatile sniff_filter_t s_filter = SF_ALL;
 static int64_t s_t0;
 static int s_channel = 1;
+
+/* ---------------- PCAP recorder ---------------- */
+
+/* The sniffer stays authoritative about packet timestamps and link type;
+   this layer just serializes each frame to a file. Wireshark reads classic
+   PCAP with uint32 magic 0xa1b2c3d4, a global header per file, and a 16-byte
+   record header per packet. */
+#define PCAP_MAGIC 0xa1b2c3d4u
+#define PCAP_LT_EN10MB 1   /* Ethernet */
+#define PCAP_LT_IEEE80211 105
+static portMUX_TYPE s_pcap_mux = portMUX_INITIALIZER_UNLOCKED;
+static FILE *s_pcap_f;
+static pcap_state_t s_pcap;
+static uint64_t s_pcap_flushed_at;
+
+static void pcap_write_global(FILE *f, int lt)
+{
+    struct {
+        uint32_t magic;
+        uint16_t vmaj, vmin;
+        int32_t  thiszone;
+        uint32_t sigfigs;
+        uint32_t snaplen;
+        uint32_t network;
+    } g = { PCAP_MAGIC, 2, 4, 0, 0, SNIFF_CAP, (uint32_t)lt };
+    fwrite(&g, sizeof(g), 1, f);
+}
+
+static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
+{
+    portENTER_CRITICAL(&s_pcap_mux);
+    FILE *f = s_pcap_f;
+    portEXIT_CRITICAL(&s_pcap_mux);
+    if (!f) return;
+    /* wallclock-ish timestamp: boot base in seconds, offset by pk->t_ms */
+    int64_t now_us = s_t0 + (int64_t)pk->t_ms * 1000;
+    uint32_t sec = now_us / 1000000;
+    uint32_t usec = now_us % 1000000;
+    struct {
+        uint32_t ts_sec, ts_usec, incl_len, orig_len;
+    } rh = { sec, usec, pk->caplen, pk->len };
+    if (fwrite(&rh, sizeof(rh), 1, f) != 1 ||
+        fwrite(data, 1, pk->caplen, f) != pk->caplen) {
+        strlcpy(s_pcap.last_err, "write failed (card full?)", sizeof(s_pcap.last_err));
+        sniffer_pcap_stop();
+        return;
+    }
+    s_pcap.frames++;
+    s_pcap.bytes += sizeof(rh) + pk->caplen;
+    /* flush every ~128 KiB so Wireshark can tail the live file */
+    if (s_pcap.bytes - s_pcap_flushed_at > 128 * 1024) {
+        fflush(f);
+        s_pcap_flushed_at = s_pcap.bytes;
+    }
+}
+
+bool sniffer_pcap_start(void)
+{
+    if (s_pcap_f) return true;
+    /* Create a capture folder; we never fail the start on mkdir errors because
+       the folder may already exist (EEXIST). */
+    mkdir("/sdcard/captures", 0755);
+    time_t now = time(nullptr);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    char name[160];
+    snprintf(name, sizeof(name), "/sdcard/captures/%04d%02d%02d-%02d%02d%02d-%s.pcap",
+             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+             s_mode == SNIFF_MODE_LAN ? "lan" : "air");
+    FILE *f = fopen(name, "wb");
+    if (!f) {
+        strlcpy(s_pcap.last_err, "fopen failed (SD not mounted?)", sizeof(s_pcap.last_err));
+        return false;
+    }
+    int lt = s_mode == SNIFF_MODE_LAN ? PCAP_LT_EN10MB : PCAP_LT_IEEE80211;
+    pcap_write_global(f, lt);
+    portENTER_CRITICAL(&s_pcap_mux);
+    s_pcap_f = f;
+    s_pcap.recording = true;
+    s_pcap.bytes = 24; /* global header */
+    s_pcap.frames = 0;
+    strlcpy(s_pcap.path, name, sizeof(s_pcap.path));
+    s_pcap.last_err[0] = 0;
+    s_pcap_flushed_at = 0;
+    portEXIT_CRITICAL(&s_pcap_mux);
+    ESP_LOGI(TAG, "pcap: recording to %s", name);
+    return true;
+}
+
+void sniffer_pcap_stop(void)
+{
+    FILE *f;
+    portENTER_CRITICAL(&s_pcap_mux);
+    f = s_pcap_f;
+    s_pcap_f = nullptr;
+    s_pcap.recording = false;
+    portEXIT_CRITICAL(&s_pcap_mux);
+    if (f) {
+        fflush(f);
+        fsync(fileno(f));
+        fclose(f);
+        ESP_LOGI(TAG, "pcap: stopped (%lu frames, %llu bytes)",
+                 (unsigned long)s_pcap.frames, (unsigned long long)s_pcap.bytes);
+    }
+}
+
+void sniffer_pcap_state(pcap_state_t *out)
+{
+    portENTER_CRITICAL(&s_pcap_mux);
+    *out = s_pcap;
+    portEXIT_CRITICAL(&s_pcap_mux);
+}
 
 /* LAN hook: the original lwIP entry points of the station netif */
 static struct netif *s_nif;
@@ -692,6 +807,9 @@ static void process(const stage_hdr_t *h, const uint8_t *data, sniff_pkt_t *pk)
     uint32_t seq = store_put(pk, data);
     if (!seq) return;
     s_stats.stored++;
+    /* also append to the live .pcap, if recording; worker-task context so
+       no extra lock around the file write is needed beyond the handle swap */
+    pcap_record(pk, data);
     if (tr.head) tr.head->m.head_seq = seq;
     if (tr.head || tr.cont) (tr.head ? tr.head : tr.cont)->m.last_seq = seq;
 }
@@ -809,6 +927,8 @@ void sniffer_stop(void)
     } else {
         esp_wifi_set_promiscuous(false);
     }
+    /* close any PCAP we're writing so Wireshark gets a sealed trailer */
+    sniffer_pcap_stop();
     ESP_LOGI(TAG, "capture stopped");
 }
 

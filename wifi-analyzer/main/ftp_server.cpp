@@ -35,6 +35,7 @@ static const char *TAG = "ftp";
 
 static TaskHandle_t s_task;
 static volatile bool s_run;
+static volatile bool s_stopping;    /* true while accept_task is winding down */
 static int s_listen_sock = -1;
 static uint16_t s_port_in_use;
 static std::atomic<uint16_t> s_pasv_seq;
@@ -45,6 +46,48 @@ static std::atomic<uint8_t> s_active;
 static std::atomic<uint64_t> s_bytes_up;
 static std::atomic<uint64_t> s_bytes_down;
 static char s_last_client[16];
+
+/* ---------- log ring ---------- */
+
+static portMUX_TYPE s_log_mux = portMUX_INITIALIZER_UNLOCKED;
+static char s_log[FTP_LOG_MAX][FTP_LOG_LINE];
+static uint32_t s_log_ids[FTP_LOG_MAX];
+static uint32_t s_log_next = 1;
+
+static void ftp_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void ftp_log(const char *fmt, ...)
+{
+    char line[FTP_LOG_LINE];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    portENTER_CRITICAL(&s_log_mux);
+    uint32_t id = s_log_next++;
+    int slot = id % FTP_LOG_MAX;
+    memcpy(s_log[slot], line, sizeof(line));
+    s_log_ids[slot] = id;
+    portEXIT_CRITICAL(&s_log_mux);
+    ESP_LOGI(TAG, "%s", line);
+}
+
+int ftp_server_logs(uint32_t since, char *out, int max_lines, uint32_t *next)
+{
+    portENTER_CRITICAL(&s_log_mux);
+    uint32_t newest = s_log_next - 1;
+    uint32_t oldest = s_log_next > FTP_LOG_MAX ? s_log_next - FTP_LOG_MAX : 1;
+    if (since < oldest) since = oldest;
+    int n = 0;
+    for (uint32_t id = since; id <= newest && n < max_lines; id++) {
+        int slot = id % FTP_LOG_MAX;
+        if (s_log_ids[slot] != id) continue;
+        memcpy(out + n * FTP_LOG_LINE, s_log[slot], FTP_LOG_LINE);
+        n++;
+    }
+    if (next) *next = newest + 1;
+    portEXIT_CRITICAL(&s_log_mux);
+    return n;
+}
 
 typedef struct {
     int ctrl;                   /* control socket */
@@ -281,6 +324,7 @@ static void do_retr(session_t *S, const char *arg, long rest_offset)
     close(data);
     fclose(f);
     s_bytes_down.fetch_add(sent);
+    ftp_log("RETR %s (%llu B)", arg ? arg : "", (unsigned long long)sent);
     reply(S, 226, "Transfer complete (%llu bytes).", (unsigned long long)sent);
 }
 
@@ -306,6 +350,7 @@ static void do_stor(session_t *S, const char *arg, bool append)
     fclose(f);
     if (r < 0) { reply(S, 451, "Write error."); return; }
     s_bytes_up.fetch_add(rcv);
+    ftp_log("STOR %s (%llu B)", arg ? arg : "", (unsigned long long)rcv);
     reply(S, 226, "Transfer complete (%llu bytes).", (unsigned long long)rcv);
 }
 
@@ -339,6 +384,7 @@ static void session_task(void *param)
         inet_ntoa_r(peer.sin_addr, s_last_client, sizeof(s_last_client));
     }
 
+    ftp_log("connect from %s", s_last_client[0] ? s_last_client : "?");
     reply(&S, 220, "WiFi Toolkit FTP ready.");
     char line[CMD_BUF];
     size_t llen = 0;
@@ -363,8 +409,10 @@ static void session_task(void *param)
         } else if (!strcmp(cmd, "PASS")) {
             if (strcmp(user_tmp, g_settings.ftp_user) == 0 && strcmp(arg, g_settings.ftp_pass) == 0) {
                 S.logged_in = true;
+                ftp_log("login OK: %s", user_tmp);
                 reply(&S, 230, "Login successful.");
             } else {
+                ftp_log("login FAIL: %s", user_tmp);
                 reply(&S, 530, "Login incorrect.");
             }
         } else if (!S.logged_in) {
@@ -472,6 +520,7 @@ static void session_task(void *param)
     if (S.data_listen >= 0) close(S.data_listen);
     close(S.ctrl);
     s_active.fetch_sub(1);
+    ftp_log("disconnect %s", s_last_client[0] ? s_last_client : "?");
     vTaskDelete(nullptr);
 }
 
@@ -500,9 +549,11 @@ static void accept_task(void *)
             close(c);
         }
     }
-    close(s_listen_sock);
+    if (s_listen_sock >= 0) close(s_listen_sock);
     s_listen_sock = -1;
     s_task = nullptr;
+    s_stopping = false;
+    ftp_log("server stopped");
     vTaskDelete(nullptr);
 }
 
@@ -511,22 +562,36 @@ static void accept_task(void *)
 bool ftp_server_start(void)
 {
     if (s_run) return true;
+    /* If a previous stop is still unwinding, wait a short while - its
+       accept task has to close the listen socket before we can bind. */
+    for (int i = 0; i < 40 && s_stopping; i++) vTaskDelay(pdMS_TO_TICKS(50));
+    if (s_stopping) {
+        ftp_log("start refused: previous stop still in progress");
+        return false;
+    }
     sd_status_t st;
     sdcard_status(&st);
     if (!st.mounted) {
-        ESP_LOGW(TAG, "SD card not mounted, FTP will serve from /sdcard only after it is mounted");
+        /* kick off a probe so the card is ready by the time a client logs in */
+        sdcard_probe_async();
+        ftp_log("start: SD not mounted yet (probing)");
     }
     uint16_t port = g_settings.ftp_port ? g_settings.ftp_port : 21;
     int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) return false;
+    if (sock < 0) { ftp_log("start: socket() failed (%d)", errno); return false; }
     int one = 1;
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    /* Avoid lingering TIME_WAIT on the listen port: SO_LINGER = {1, 0}
+       issues RST on close, so the port is free for the next bind. */
+    struct linger lg = { 1, 0 };
+    setsockopt(sock, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
     struct sockaddr_in a = {};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = INADDR_ANY;
     a.sin_port = htons(port);
     if (bind(sock, (struct sockaddr *)&a, sizeof(a)) != 0 || listen(sock, 2) != 0) {
-        ESP_LOGE(TAG, "bind/listen on :%u failed", port);
+        int e = errno;
+        ftp_log("start: bind/listen on :%u failed (errno %d)", port, e);
         close(sock);
         return false;
     }
@@ -537,9 +602,10 @@ bool ftp_server_start(void)
         s_run = false;
         close(sock);
         s_listen_sock = -1;
+        ftp_log("start: task create failed");
         return false;
     }
-    ESP_LOGI(TAG, "listening on :%u", port);
+    ftp_log("server listening on :%u (user=%s)", port, g_settings.ftp_user);
     return true;
 }
 
@@ -547,9 +613,15 @@ void ftp_server_stop(void)
 {
     if (!s_run) return;
     s_run = false;
+    s_stopping = true;
     if (s_listen_sock >= 0) {
-        shutdown(s_listen_sock, SHUT_RDWR); /* wakes accept() */
+        /* wake the accept() by shutting the socket; the task closes it */
+        shutdown(s_listen_sock, SHUT_RDWR);
     }
+    ftp_log("server stopping");
+    /* best-effort synchronous wait: short and bounded so a stuck task never
+       hangs the UI. Enough for a quick restart from the browser/dashboard. */
+    for (int i = 0; i < 40 && s_stopping; i++) vTaskDelay(pdMS_TO_TICKS(50));
 }
 
 bool ftp_server_running(void)
