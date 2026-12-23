@@ -279,6 +279,37 @@ a.iconbtn{text-decoration:none}
     <div class="table" style="max-height:360px;overflow-y:auto"><table id="pk"><thead><tr><th title="direction (↓ received, ↑ sent) or signal for 802.11">Dir</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th class="num">Len</th><th>Info</th></tr></thead><tbody></tbody></table></div>
     <div id="detail"></div>
   </section>
+
+  <!-- ============ SD card files ============ -->
+  <section class="wide" id="sdsec">
+    <h2>SD card files <span class="aside" id="sdsum"></span></h2>
+    <div id="sdftp" class="dim" style="font-size:12px;margin-bottom:8px"></div>
+    <div id="sdcrumb" style="font-size:13px;margin-bottom:6px;display:flex;flex-wrap:wrap;gap:4px;align-items:center"></div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center">
+      <button id="sdmkdir">+ Folder</button>
+      <button id="sdpickbtn">⬆ Upload</button>
+      <input type="file" id="sdpick" multiple style="display:none">
+      <span class="dim" style="font-size:12px">or drag & drop files below</span>
+    </div>
+    <div id="sddrop" style="border:1px dashed var(--border);border-radius:4px;padding:10px;transition:background .15s">
+      <div class="table"><table id="sdtbl"><thead><tr>
+        <th></th><th>Name</th><th class="num">Size</th><th>Modified</th><th></th>
+      </tr></thead><tbody></tbody></table></div>
+    </div>
+    <div id="sdprog" style="display:none;margin-top:8px">
+      <div class="bar"><i id="sdbar" style="width:0%"></i></div>
+      <div class="dim" style="font-size:12px" id="sdprogl"></div>
+    </div>
+    <div id="sdftpcfg" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px">
+      <span class="dim">FTP credentials:</span>
+      <input id="sdfuser" placeholder="user" style="width:120px">
+      <input id="sdfpass" placeholder="password" style="width:150px">
+      <input id="sdfport" placeholder="21" style="width:60px">
+      <button id="sdfsave">Save</button>
+      <button id="sdftoggle"></button>
+      <label class="chk"><input type="checkbox" id="sdfboot"> start at boot</label>
+    </div>
+  </section>
 </main>
 <div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div class="sheet"><h3><span id="mtitle"></span><span class="x" onclick="closeModal()">✕ close</span></h3><div id="mbody"></div></div></div>
 <script>
@@ -954,6 +985,153 @@ every(ping, () => pingRunning ? 1000 : 3000);
 every(packets, 1500);
 every(spectrum, () => spec && spec.running ? 1000 : 4000);
 every(csiPoll, () => csi && csi.running ? 400 : 3000);
+
+/* ============ SD card file browser ============ */
+let sdPath = '/';
+let sdData = null;
+let sdUploading = false;
+const humanSize = n => { if (n < 1024) return n + ' B'; const u = ['KB','MB','GB','TB']; let x = n/1024, i = 0; while (x >= 1024 && i < u.length-1) { x /= 1024; i++; } return x.toFixed(x < 10 ? 2 : x < 100 ? 1 : 0) + ' ' + u[i]; };
+const fmtTime = s => { if (!s) return ''; const d = new Date(s * 1000); return d.toISOString().replace('T', ' ').substring(0, 16); };
+
+function sdRenderCrumb() {
+  const parts = sdPath.split('/').filter(x => x);
+  let acc = '';
+  const links = [`<a href="#" data-p="/" class="acc" style="text-decoration:none">/sdcard</a>`];
+  parts.forEach(p => {
+    acc += '/' + p;
+    links.push('<span class="dim">/</span>');
+    links.push(`<a href="#" data-p="${acc}" class="acc" style="text-decoration:none">${esc(p)}</a>`);
+  });
+  const el = $('#sdcrumb');
+  el.innerHTML = links.join('');
+  el.querySelectorAll('a').forEach(a => a.addEventListener('click', e => {
+    e.preventDefault();
+    sdPath = a.dataset.p;
+    sdLoad();
+  }));
+}
+
+function sdRender() {
+  const d = sdData;
+  if (!d) return;
+  sdRenderCrumb();
+  const rows = d.items.slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+  const tb = $('#sdtbl tbody');
+  if (!rows.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="empty">Empty folder — drop files here to upload.</td></tr>';
+    return;
+  }
+  tb.innerHTML = rows.map(r => {
+    const icon = r.dir ? '📁' : '📄';
+    const nameCell = r.dir
+      ? `<a href="#" class="acc" data-cd="${esc(r.name)}" style="text-decoration:none">${esc(r.name)}</a>`
+      : `${esc(r.name)}`;
+    const actions = r.dir
+      ? `<button data-act="del" data-n="${esc(r.name)}" class="danger">Delete</button>`
+      : `<a href="/api/sd/download?path=${encodeURIComponent(sdPath + '/' + r.name)}" download="${esc(r.name)}"><button>⬇ Download</button></a>
+         <button data-act="del" data-n="${esc(r.name)}" class="danger">Delete</button>`;
+    return `<tr><td style="width:24px">${icon}</td><td>${nameCell}</td><td class="num">${r.dir ? '-' : humanSize(r.size)}</td><td class="dim">${fmtTime(r.mtime)}</td><td style="text-align:right">${actions}</td></tr>`;
+  }).join('');
+  tb.querySelectorAll('a[data-cd]').forEach(a => a.addEventListener('click', e => {
+    e.preventDefault();
+    sdPath = (sdPath === '/' ? '' : sdPath) + '/' + a.dataset.cd;
+    sdLoad();
+  }));
+  tb.querySelectorAll('button[data-act=del]').forEach(b => b.addEventListener('click', async () => {
+    const n = b.dataset.n;
+    if (!confirm('Delete ' + n + '?')) return;
+    try {
+      await post('/api/sd/op?op=delete&path=' + encodeURIComponent(sdPath + '/' + n));
+      await sdLoad();
+    } catch (e) { alert('Delete failed: ' + e.message); }
+  }));
+}
+
+async function sdPollStatus() {
+  try {
+    const s = await get('/api/sd');
+    const sum = s.mounted
+      ? `<span class="good">${esc(s.fs)}</span> <span class="dim">· ${humanSize(s.total - s.free)} / ${humanSize(s.total)} used</span>`
+      : `<span class="bad">${s.state === 'no_card' ? 'no card' : s.state}</span>`;
+    $('#sdsum').innerHTML = sum;
+    const f = s.ftp || {};
+    $('#sdftp').innerHTML = f.running
+      ? `FTP <span class="good">running</span> on port ${f.port} · ${f.active} active · uploaded ${humanSize(f.up)}, downloaded ${humanSize(f.down)} · <span class="dim">use <code>${esc(f.user)}</code> / <code>${esc(f.pass)}</code> in FileZilla</span>`
+      : `FTP <span class="dim">stopped</span> · press "Start FTP" to accept FileZilla clients`;
+    $('#sdftoggle').textContent = f.running ? 'Stop FTP' : 'Start FTP';
+    $('#sdftoggle').classList.toggle('danger', f.running);
+    $('#sdftoggle').classList.toggle('primary', !f.running);
+    if (document.activeElement !== $('#sdfuser')) $('#sdfuser').value = f.user || '';
+    if (document.activeElement !== $('#sdfpass')) $('#sdfpass').value = f.pass || '';
+    if (document.activeElement !== $('#sdfport')) $('#sdfport').value = String(f.port || 21);
+  } catch (e) {}
+}
+
+async function sdLoad() {
+  try {
+    sdData = await get('/api/sd/list?path=' + encodeURIComponent(sdPath));
+    sdPath = sdData.path || '/';
+    sdRender();
+  } catch (e) {
+    $('#sdtbl tbody').innerHTML = `<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`;
+  }
+  sdPollStatus();
+}
+
+async function sdUpload(files) {
+  if (sdUploading) { alert('Another upload is in progress.'); return; }
+  sdUploading = true;
+  const prog = $('#sdprog');
+  prog.style.display = '';
+  let done = 0;
+  for (const f of files) {
+    $('#sdprogl').textContent = `Uploading ${f.name} (${done + 1}/${files.length}) · ${humanSize(f.size)}`;
+    $('#sdbar').style.width = '0%';
+    try {
+      await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/sd/upload?path=' + encodeURIComponent((sdPath === '/' ? '' : sdPath) + '/' + f.name));
+        xhr.upload.onprogress = e => { if (e.lengthComputable) $('#sdbar').style.width = (e.loaded * 100 / e.total) + '%'; };
+        xhr.onload = () => xhr.status === 200 ? resolve() : reject(new Error('HTTP ' + xhr.status + ' ' + xhr.responseText));
+        xhr.onerror = () => reject(new Error('network error'));
+        xhr.send(f);
+      });
+    } catch (e) {
+      alert('Upload failed for ' + f.name + ': ' + e.message);
+      break;
+    }
+    done++;
+  }
+  prog.style.display = 'none';
+  sdUploading = false;
+  await sdLoad();
+}
+
+$('#sdmkdir').addEventListener('click', async () => {
+  const n = prompt('New folder name:');
+  if (!n) return;
+  try {
+    await post('/api/sd/op?op=mkdir&path=' + encodeURIComponent((sdPath === '/' ? '' : sdPath) + '/' + n));
+    await sdLoad();
+  } catch (e) { alert('Mkdir failed: ' + e.message); }
+});
+$('#sdpickbtn').addEventListener('click', () => $('#sdpick').click());
+$('#sdpick').addEventListener('change', e => { if (e.target.files.length) sdUpload([...e.target.files]); e.target.value = ''; });
+const drop = $('#sddrop');
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.style.background = 'color-mix(in srgb,var(--accent) 10%,transparent)'; }));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.style.background = ''; }));
+drop.addEventListener('drop', e => { if (e.dataTransfer.files.length) sdUpload([...e.dataTransfer.files]); });
+$('#sdftoggle').addEventListener('click', async () => {
+  const r = $('#sdftoggle').textContent.includes('Stop') ? 'stop' : 'start';
+  try { await post('/api/ftp?op=' + r); await sdPollStatus(); } catch (e) { alert(e.message); }
+});
+$('#sdfsave').addEventListener('click', async () => {
+  const u = encodeURIComponent($('#sdfuser').value), p = encodeURIComponent($('#sdfpass').value), port = encodeURIComponent($('#sdfport').value);
+  try { await post(`/api/ftp?op=creds&user=${u}&pass=${p}&port=${port}&autostart=${$('#sdfboot').checked ? 1 : 0}`); await sdPollStatus(); }
+  catch (e) { alert(e.message); }
+});
+
+every(sdLoad, () => sdUploading ? 5000 : 6000);
 </script>
 </body>
 </html>

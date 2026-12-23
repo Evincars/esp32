@@ -5,6 +5,8 @@
 #include "boot_mode.h"
 #include "bt_mgr.h"
 #include "esp_log.h"
+#include "ftp_server.h"
+#include "sdcard.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -85,6 +87,11 @@ extern "C" void app_main(void)
         ESP_LOGI(TAG, "auto-connecting to the last saved network");
     }
     if (g_settings.web_autostart) web_server_start();
+    if (g_settings.ftp_autostart) {
+        /* probe the card first so FTP sees it mounted at /sdcard right away */
+        sdcard_probe_async();
+        ftp_server_start();
+    }
 
     ssh_server_init(); /* starts the SSH server if it was enabled in its settings */
 

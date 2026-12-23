@@ -25,6 +25,7 @@ idf_component_register(
         "ssh_server.cpp"
         "wifi_mgr.cpp"
         "wifi_attack.cpp"
+        "ftp_server.cpp"
         "rogue_ap.cpp"
         "wifi_csi.cpp"
         "wifi_ftm.cpp"

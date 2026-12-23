@@ -101,6 +101,12 @@ esp_lcd_panel_handle_t board_lcd_init(size_t max_transfer_bytes, board_lcd_trans
 #define BL_LEDC_CHANNEL LEDC_CHANNEL_0
 #define BL_LEDC_RES LEDC_TIMER_10_BIT
 
+/* Re-configures the LEDC timer and channel used for the backlight.
+   Called once at boot and again on wake from hibernate - APB/RC clocks may
+   have shifted while the display was asleep (esp_pm/auto-light-sleep),
+   leaving the previously-programmed duty mapping to the wrong real duty
+   cycle; a fresh timer config (with an explicit, never-gated XTAL clock
+   on targets that support it, auto-pick otherwise) restores it. */
 void board_backlight_init(void)
 {
     ledc_timer_config_t timer = {};
@@ -108,8 +114,15 @@ void board_backlight_init(void)
     timer.duty_resolution = BL_LEDC_RES;
     timer.timer_num = LEDC_TIMER_0;
     timer.freq_hz = 20000;
-    timer.clk_cfg = LEDC_AUTO_CLK;
-    ESP_ERROR_CHECK(ledc_timer_config(&timer));
+    /* XTAL stays on through light sleep; auto-clock might land on APB and
+       drift (or be gated) when the PM scheduler suspends it. If XTAL cannot
+       satisfy this frequency/resolution combination, fall back to AUTO. */
+    timer.clk_cfg = LEDC_USE_XTAL_CLK;
+    esp_err_t err = ledc_timer_config(&timer);
+    if (err != ESP_OK) {
+        timer.clk_cfg = LEDC_AUTO_CLK;
+        ESP_ERROR_CHECK(ledc_timer_config(&timer));
+    }
 
     ledc_channel_config_t ch = {};
     ch.gpio_num = PIN_LCD_BL;
@@ -218,8 +231,18 @@ void board_display_wake(int brightness_percent)
     if (!s_display_asleep) return;
     s_display_asleep = false;
     if (s_panel) esp_lcd_panel_disp_on_off(s_panel, true);
+    /* Reinitialize LEDC: during hibernate the LEDC timer or channel can have
+       stale state (particularly when esp_pm gates APB_CLK), which showed up
+       as the backlight staying dim no matter what the slider claimed. A fresh
+       timer+channel config always restores the mapping from duty -> brightness. */
+    board_backlight_init();
     board_backlight_set(brightness_percent);
-    ESP_LOGI(TAG, "display awake");
+    /* Belt-and-braces: re-apply once more after the panel has settled, since
+       the very first update after reconfig occasionally latched to an old
+       value on some units. */
+    vTaskDelay(pdMS_TO_TICKS(20));
+    board_backlight_set(brightness_percent);
+    ESP_LOGI(TAG, "display awake, backlight at %d%%", brightness_percent);
 }
 
 bool board_display_asleep(void)

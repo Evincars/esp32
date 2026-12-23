@@ -15,6 +15,11 @@ app_settings_t g_settings = {
     .rst_shortcuts = true,
     .rep_ssid = "repeater-esp32-s3",
     .rep_pass = "hesloheslo",
+    .menu_cat_collapsed = 0,
+    .ftp_user = "esp32",
+    .ftp_pass = "esp32",
+    .ftp_autostart = false,
+    .ftp_port = 21,
 };
 
 void app_settings_load(void)

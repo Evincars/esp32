@@ -2,6 +2,7 @@
 #include <cstring>
 
 #include "app_settings.h"
+#include "ftp_server.h"
 #include "ui.h"
 #include "web_server.h"
 #include "wifi_mgr.h"
@@ -9,6 +10,7 @@
 static struct {
     lv_obj_t *state, *url, *hint, *qr, *btn, *btn_lbl;
     lv_obj_t *v_requests, *v_client;
+    lv_obj_t *ftp_state, *ftp_info, *ftp_btn, *ftp_btn_lbl;
     char shown_url[40];
 } S;
 
@@ -49,6 +51,19 @@ static void update(lv_timer_t *)
     web_server_last_client(client, sizeof(client));
     lv_label_set_text_fmt(S.v_requests, "%lu", (unsigned long)web_server_requests());
     lv_label_set_text(S.v_client, client[0] ? client : "-");
+
+    ftp_stats_t f;
+    ftp_server_stats(&f);
+    if (S.ftp_state) {
+        lv_label_set_text(S.ftp_state, f.running ? "FTP: on" : "FTP: off");
+        lv_obj_set_style_text_color(S.ftp_state, f.running ? UI_COL_GOOD : UI_COL_TEXT_DIM, 0);
+    }
+    if (S.ftp_info) {
+        lv_label_set_text_fmt(S.ftp_info, "%s / %s  :%u  %uc",
+                              g_settings.ftp_user, g_settings.ftp_pass, f.port, f.active);
+    }
+    if (S.ftp_btn_lbl) lv_label_set_text(S.ftp_btn_lbl, f.running ? "Stop" : "Start");
+    if (S.ftp_btn) lv_obj_set_style_bg_color(S.ftp_btn, f.running ? UI_COL_BAD : UI_COL_ACCENT, 0);
 }
 
 static void on_toggle(lv_event_t *)
@@ -64,11 +79,47 @@ static void on_autostart(lv_event_t *e)
     app_settings_save();
 }
 
+static void on_ftp_toggle(lv_event_t *)
+{
+    if (ftp_server_running()) ftp_server_stop();
+    else if (!ftp_server_start()) ui_toast("Could not start FTP (port busy?)", UI_COL_BAD);
+    update(nullptr);
+}
+
+static void on_ftp_autostart(lv_event_t *e)
+{
+    g_settings.ftp_autostart = lv_obj_has_state(lv_event_get_current_target_obj(e), LV_STATE_CHECKED);
+    app_settings_save();
+}
+
+static void on_user_done(const char *text, void *)
+{
+    strlcpy(g_settings.ftp_user, text, sizeof(g_settings.ftp_user));
+    app_settings_save();
+}
+
+static void on_pass_done(const char *text, void *)
+{
+    strlcpy(g_settings.ftp_pass, text, sizeof(g_settings.ftp_pass));
+    app_settings_save();
+}
+
+static void on_user_tap(lv_event_t *)
+{
+    ui_text_input("FTP user", "username", g_settings.ftp_user, false, on_user_done, nullptr, UI_SCR_WEB);
+}
+
+static void on_pass_tap(lv_event_t *)
+{
+    ui_text_input("FTP password", "password", g_settings.ftp_pass, false, on_pass_done, nullptr, UI_SCR_WEB);
+}
+
 lv_obj_t *ui_web_create(void)
 {
     memset(&S, 0, sizeof(S));
     lv_obj_t *content = ui_screen_create("Web server", true);
-    lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    /* page is taller than the screen now that FTP has its own card: let it scroll */
+    lv_obj_set_scroll_dir(content, LV_DIR_VER);
 
     lv_obj_t *card = ui_card(content);
     lv_obj_set_size(card, LV_PCT(100), 110);
@@ -115,6 +166,52 @@ lv_obj_t *ui_web_create(void)
     lv_obj_add_event_cb(sw, on_autostart, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_t *swl = ui_label(content, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "start at boot");
     lv_obj_align_to(swl, sw, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
+
+    /* ---- FTP card (below the HTTP card; content scrolls) ---- */
+    lv_obj_t *fcard = ui_card(content);
+    lv_obj_set_size(fcard, LV_PCT(100), 115);
+    lv_obj_set_style_pad_all(fcard, 8, 0);
+    lv_obj_align(fcard, LV_ALIGN_TOP_LEFT, 0, 230);
+
+    lv_obj_t *fcap = ui_caption(fcard, "FTP SERVER (SD CARD)");
+    lv_obj_align(fcap, LV_ALIGN_TOP_LEFT, 0, 0);
+    S.ftp_state = ui_label(fcard, &lv_font_montserrat_14, UI_COL_TEXT_DIM, "FTP: off");
+    lv_obj_align(S.ftp_state, LV_ALIGN_TOP_LEFT, 0, 14);
+    S.ftp_info = ui_label(fcard, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
+    lv_label_set_long_mode(S.ftp_info, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(S.ftp_info, LV_PCT(90));
+    lv_obj_align(S.ftp_info, LV_ALIGN_TOP_LEFT, 0, 36);
+
+    lv_obj_t *fhint = ui_label(fcard, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
+                               "Connect from FileZilla or the dashboard's Files tab.");
+    lv_label_set_long_mode(fhint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(fhint, LV_PCT(90));
+    lv_obj_align(fhint, LV_ALIGN_TOP_LEFT, 0, 54);
+
+    lv_obj_t *fu = ui_button_outline(fcard, "User");
+    lv_obj_set_size(fu, 60, 24);
+    lv_obj_align(fu, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_add_event_cb(fu, on_user_tap, LV_EVENT_CLICKED, nullptr);
+
+    lv_obj_t *fp = ui_button_outline(fcard, "Pass");
+    lv_obj_set_size(fp, 60, 24);
+    lv_obj_align(fp, LV_ALIGN_BOTTOM_LEFT, 66, 0);
+    lv_obj_add_event_cb(fp, on_pass_tap, LV_EVENT_CLICKED, nullptr);
+
+    S.ftp_btn = ui_button(fcard, "", UI_COL_ACCENT);
+    S.ftp_btn_lbl = lv_obj_get_child(S.ftp_btn, 0);
+    lv_obj_set_size(S.ftp_btn, 80, 24);
+    lv_obj_align(S.ftp_btn, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_add_event_cb(S.ftp_btn, on_ftp_toggle, LV_EVENT_CLICKED, nullptr);
+
+    /* FTP autostart below the FTP card */
+    lv_obj_t *fas = lv_switch_create(content);
+    lv_obj_set_size(fas, 40, 22);
+    lv_obj_align(fas, LV_ALIGN_TOP_LEFT, 0, 350);
+    if (g_settings.ftp_autostart) lv_obj_add_state(fas, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(fas, on_ftp_autostart, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_t *fasl = ui_label(content, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "start FTP at boot");
+    lv_obj_align(fasl, LV_ALIGN_TOP_LEFT, 48, 356);
 
     lv_timer_t *t = ui_screen_timer(content, update, 1000, nullptr);
     update(t);

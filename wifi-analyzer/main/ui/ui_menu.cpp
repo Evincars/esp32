@@ -53,6 +53,15 @@ static const tile_def_t TILES[] = {
 #define TILE_COUNT (int)(sizeof(TILES) / sizeof(TILES[0]))
 
 static lv_obj_t *s_values[TILE_COUNT];
+/* Category body container per tile: tiles with the same category share one, so
+   collapsing the header hides exactly those tiles. nullptr before the layout
+   is built. */
+static lv_obj_t *s_tile_bodies[TILE_COUNT];
+/* Chevron label per category index; its text flips between ▸ (collapsed) and
+   ▾ (expanded) so the dashboard tells you at a glance what's folded away. */
+#define MAX_CATS 16
+static lv_obj_t *s_cat_arrow[MAX_CATS];
+static int s_cat_count;
 static int32_t s_scroll_y; /* remember the dashboard scroll position across visits */
 
 static void on_menu_delete(lv_event_t *e)
@@ -69,6 +78,7 @@ static void on_tile_clicked(lv_event_t *e)
 static void set_value(int i, lv_color_t col, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void set_value(int i, lv_color_t col, const char *fmt, ...)
 {
+    if (!s_values[i]) return;
     char buf[32];
     va_list ap;
     va_start(ap, fmt);
@@ -76,6 +86,33 @@ static void set_value(int i, lv_color_t col, const char *fmt, ...)
     va_end(ap);
     lv_label_set_text(s_values[i], buf);
     lv_obj_set_style_text_color(s_values[i], col, 0);
+}
+
+static void apply_collapse(int cat, bool collapsed)
+{
+    if (cat < 0 || cat >= s_cat_count) return;
+    /* flip the chevron */
+    if (s_cat_arrow[cat]) lv_label_set_text(s_cat_arrow[cat], collapsed ? LV_SYMBOL_RIGHT : LV_SYMBOL_DOWN);
+    /* walk the tiles in this category and show/hide their shared body */
+    int c = -1;
+    for (int i = 0; i < TILE_COUNT; i++) {
+        if (TILES[i].cat) c++;
+        if (c != cat) continue;
+        lv_obj_t *body = s_tile_bodies[i];
+        if (!body) continue;
+        if (collapsed) lv_obj_add_flag(body, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(body, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void on_cat_clicked(lv_event_t *e)
+{
+    int cat = (int)(intptr_t)lv_event_get_user_data(e);
+    bool now_collapsed = !(g_settings.menu_cat_collapsed & (1u << cat));
+    if (now_collapsed) g_settings.menu_cat_collapsed |= (1u << cat);
+    else g_settings.menu_cat_collapsed &= ~(1u << cat);
+    app_settings_save();
+    apply_collapse(cat, now_collapsed);
 }
 
 static void update(lv_timer_t *)
@@ -233,14 +270,33 @@ lv_obj_t *ui_menu_create(void)
     lv_obj_set_style_pad_row(content, GAP, 0);
     lv_obj_set_style_pad_column(content, GAP, 0);
 
+    for (int i = 0; i < MAX_CATS; i++) s_cat_arrow[i] = nullptr;
+    for (int i = 0; i < TILE_COUNT; i++) {
+        s_values[i] = nullptr;
+        s_tile_bodies[i] = nullptr;
+    }
+
     const int tile_w = (320 - 2 * 6 - (COLS - 1) * GAP) / COLS;
+    int cat_idx = -1;
 
     for (int i = 0; i < TILE_COUNT; i++) {
         if (TILES[i].cat) {
-            /* full-width category header forces a new flex-wrap row */
-            lv_obj_t *cap = ui_label(content, &lv_font_montserrat_12, UI_COL_ACCENT, TILES[i].cat);
-            lv_obj_set_width(cap, LV_PCT(100));
-            lv_obj_set_style_pad_top(cap, i ? 6 : 0, 0);
+            cat_idx++;
+            /* full-width category header: tap to collapse/expand */
+            lv_obj_t *hdr = lv_button_create(content);
+            lv_obj_remove_style_all(hdr);
+            lv_obj_set_width(hdr, LV_PCT(100));
+            lv_obj_set_height(hdr, 20);
+            lv_obj_set_style_pad_top(hdr, i ? 6 : 0, 0);
+            lv_obj_set_style_bg_opa(hdr, LV_OPA_TRANSP, 0);
+            lv_obj_add_event_cb(hdr, on_cat_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)cat_idx);
+
+            lv_obj_t *arrow = ui_label(hdr, &lv_font_montserrat_10, UI_COL_ACCENT, LV_SYMBOL_DOWN);
+            lv_obj_align(arrow, LV_ALIGN_LEFT_MID, 0, 2);
+            s_cat_arrow[cat_idx] = arrow;
+
+            lv_obj_t *cap = ui_label(hdr, &lv_font_montserrat_12, UI_COL_ACCENT, TILES[i].cat);
+            lv_obj_align(cap, LV_ALIGN_LEFT_MID, 14, 2);
         }
         lv_obj_t *tile = lv_button_create(content);
         lv_obj_remove_style_all(tile);
@@ -254,21 +310,26 @@ lv_obj_t *ui_menu_create(void)
         lv_obj_set_style_radius(tile, UI_RADIUS, 0);
         lv_obj_set_style_pad_hor(tile, 8, 0);
         lv_obj_add_event_cb(tile, on_tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)TILES[i].target);
+        s_tile_bodies[i] = tile;
 
         lv_obj_t *title = ui_label(tile, &lv_font_montserrat_12, UI_COL_TEXT, TILES[i].title);
         lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, 5);
-        /* value on its own line below the title so long text (e.g. an IP) never overlaps */
         s_values[i] = ui_label(tile, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
         lv_label_set_long_mode(s_values[i], LV_LABEL_LONG_DOT);
         lv_obj_set_width(s_values[i], tile_w - 16);
         lv_obj_align(s_values[i], LV_ALIGN_BOTTOM_LEFT, 0, -5);
     }
+    s_cat_count = cat_idx + 1;
+
+    /* apply the stored collapse state so the dashboard opens the way it was left */
+    for (int c = 0; c < s_cat_count; c++) {
+        bool collapsed = (g_settings.menu_cat_collapsed >> c) & 1u;
+        apply_collapse(c, collapsed);
+    }
 
     lv_timer_t *t = ui_screen_timer(content, update, 1000, nullptr);
     update(t);
 
-    /* restore the previous scroll position so returning to the dashboard lands
-       where the user left off instead of snapping back to the top */
     lv_obj_add_event_cb(content, on_menu_delete, LV_EVENT_DELETE, content);
     lv_obj_update_layout(content);
     lv_obj_scroll_to_y(content, s_scroll_y, LV_ANIM_OFF);

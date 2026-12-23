@@ -12,6 +12,17 @@ typedef struct {
     bool rst_shortcuts;      /* RST cycles the boot view, a double press puts the board to sleep */
     char rep_ssid[33];       /* repeater SoftAP name */
     char rep_pass[65];       /* repeater SoftAP password ("" = open) */
+    /* Dashboard categories collapsed state: bit N = category N is collapsed.
+       Loaded/saved as part of the same NVS blob; NVS reads are size-tolerant so
+       older firmware images keep working with this field zeroed. */
+    uint32_t menu_cat_collapsed;
+    /* FTP / file-browser credentials, used by the FTP server and by the HTTP
+       dashboard's SD-card file tab. Shared on purpose so Filezilla and the
+       browser accept the same user/pass. */
+    char ftp_user[33];
+    char ftp_pass[65];
+    bool ftp_autostart;      /* start the FTP server at boot */
+    uint16_t ftp_port;       /* default 21 */
 } app_settings_t;
 
 /* Global, loaded once at boot. Call app_settings_save() after changing it. */

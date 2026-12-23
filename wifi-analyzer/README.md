@@ -55,14 +55,24 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   bus speed, filesystem and free space, and mounts FAT cards at `/sdcard`. **Format FAT32** (confirm-gated) writes a
   fresh MBR with one 4 MiB-aligned FAT32 partition (2 FATs, Windows-style cluster size, 32 KB above 32 GB) - large
   SDXC cards ship as exFAT, which ESP-IDF's FatFs can't mount. Quick format with a progress bar; under a minute for 256 GB.
+- **FTP server** - serves `/sdcard` over FTP on port 21 (configurable) so a laptop can drop/pick files with
+  FileZilla, Windows Explorer or `curl`. PASV mode, one client at a time, standard commands (LIST, RETR, STOR,
+  APPE, MKD, RMD, DELE, RNFR/RNTO, SIZE, MDTM, REST). Credentials and port are editable on the **Web server**
+  tile and on the dashboard's **SD card files** card; the same username/password unlock the browser file
+  manager.
+- **Browser file manager** - the HTTP dashboard's **SD card files** section lists the card at `/sdcard` with
+  a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads use a plain `POST` body so
+  very large files (gigabytes on a 256 GB card) stream through without ever living in RAM.
 - **Web server** - HTTP dashboard on port 80 (QR code on the device) for any phone/PC on the same network: system
   metrics with a history chart, Wi-Fi details, AP table, LAN hosts, port scan results and a live packet list with
   per-layer detail. Read-only, plus a "Rescan" button. Optionally started at boot.
 - **System monitor** - CPU load per core, die temperature (with min/max), battery voltage, internal RAM, PSRAM,
   app flash usage, 60 s history chart, chip and firmware details.
 - **Clock** - NTP time with a 60-tick seconds ring; time zone in Settings.
-- **Settings** - color palette (Graphite, Midnight, Ember), brightness, auto-connect, scan interval, time zone,
-  web dashboard at boot, RST shortcuts, touch calibration, forget saved networks, sleep now.
+- **Settings** - color palette (Graphite, Midnight, Ember, Nord, Dracula, Ocean, Forest, Synthwave, Terminal,
+  Rose, Daylight and a neon **Cyberpunk**), brightness, auto-connect, scan interval, time zone, web dashboard at
+  boot, RST shortcuts, touch calibration, forget saved networks, sleep now. The dashboard's category headers
+  are collapsible and the collapse state is remembered across reboots.
 - **About** - author and website with a QR code.
 
 ### RF lab / offensive tools

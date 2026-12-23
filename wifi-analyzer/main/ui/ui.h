@@ -14,7 +14,7 @@ typedef struct {
     uint32_t accent, good, bad;
 } ui_palette_t;
 
-#define UI_PALETTE_COUNT 11
+#define UI_PALETTE_COUNT 12
 extern const ui_palette_t UI_PALETTES[UI_PALETTE_COUNT];
 extern const ui_palette_t *g_pal;
 

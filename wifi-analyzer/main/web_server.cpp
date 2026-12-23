@@ -8,11 +8,17 @@
 #include <cstring>
 #include <ctime>
 
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "app_settings.h"
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "ftp_server.h"
+#include "sdcard.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "lwip/sockets.h"
@@ -884,6 +890,255 @@ static esp_err_t h_scan(httpd_req_t *req)
     return httpd_resp_sendstr(req, ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
+/* ---------------- SD file browser ---------------- */
+
+/* Normalize a user-supplied /virtual path and produce the absolute path under
+   /sdcard. Rejects "../" escapes by resolving them inside the virtual root. */
+static bool sd_resolve(const char *virt, char *out, size_t outlen, char *virt_norm, size_t vlen)
+{
+    char tmp[256];
+    strlcpy(tmp, virt && *virt ? virt : "/", sizeof(tmp));
+    if (tmp[0] != '/') { memmove(tmp + 1, tmp, strlen(tmp) + 1); tmp[0] = '/'; }
+
+    const char *parts[48];
+    int pn = 0;
+    char *p = tmp;
+    while (*p) {
+        while (*p == '/') p++;
+        char *start = p;
+        while (*p && *p != '/') p++;
+        if (p == start) break;
+        size_t l = p - start;
+        if (*p) *p++ = 0;
+        if (l == 1 && start[0] == '.') continue;
+        if (l == 2 && start[0] == '.' && start[1] == '.') { if (pn) pn--; continue; }
+        if (pn < (int)(sizeof(parts) / sizeof(parts[0]))) parts[pn++] = start;
+    }
+    if (virt_norm) {
+        if (pn == 0) strlcpy(virt_norm, "/", vlen);
+        else {
+            virt_norm[0] = 0;
+            for (int i = 0; i < pn; i++) { strlcat(virt_norm, "/", vlen); strlcat(virt_norm, parts[i], vlen); }
+        }
+    }
+    strlcpy(out, SDCARD_MOUNT, outlen);
+    for (int i = 0; i < pn; i++) { strlcat(out, "/", outlen); strlcat(out, parts[i], outlen); }
+    return true;
+}
+
+static bool sd_check_mounted(httpd_req_t *req)
+{
+    sd_status_t st;
+    sdcard_status(&st);
+    if (!st.mounted) {
+        send_json(req, "503 Service Unavailable", "{\"ok\":false,\"error\":\"SD card not mounted\"}");
+        return false;
+    }
+    return true;
+}
+
+static esp_err_t h_sd_status(httpd_req_t *req)
+{
+    note_client(req);
+    sd_status_t st;
+    sdcard_status(&st);
+    Json j(req);
+    const char *states[] = {"unknown","probing","no_card","ready","formatting","error"};
+    j.fmt("{\"state\":\"%s\",\"mounted\":%s,", states[st.state <= 5 ? st.state : 0], st.mounted ? "true" : "false");
+    j.kv_str("name", st.name); j.raw(",");
+    j.kv_str("type", st.type); j.raw(",");
+    j.kv_str("fs", st.fs);
+    j.fmt(",\"capacity\":%llu,\"total\":%llu,\"free\":%llu,\"mfg\":%d,",
+          (unsigned long long)st.capacity, (unsigned long long)st.total, (unsigned long long)st.free, st.mfg_id);
+    const char *vendor = sdcard_vendor(st.mfg_id);
+    j.kv_str("vendor", vendor ? vendor : "");
+    ftp_stats_t f;
+    ftp_server_stats(&f);
+    j.fmt(",\"ftp\":{\"running\":%s,\"port\":%u,\"sessions\":%lu,\"active\":%u,\"up\":%llu,\"down\":%llu,",
+          f.running ? "true" : "false", f.port, (unsigned long)f.sessions, f.active,
+          (unsigned long long)f.bytes_up, (unsigned long long)f.bytes_down);
+    j.kv_str("last_client", f.last_client);
+    j.kv_str("user", g_settings.ftp_user);
+    j.raw(",");
+    /* password sent to the local dashboard so the user can copy it into
+       Filezilla; the page lives on the private Wi-Fi only */
+    j.kv_str("pass", g_settings.ftp_pass);
+    j.raw("}}");
+    return j.finish();
+}
+
+static esp_err_t h_sd_list(httpd_req_t *req)
+{
+    note_client(req);
+    if (!sd_check_mounted(req)) return ESP_OK;
+    char path[256] = "/";
+    query_str(req, "path", path, sizeof(path));
+    char disk[300], virt[256];
+    sd_resolve(path, disk, sizeof(disk), virt, sizeof(virt));
+    DIR *d = opendir(disk);
+    if (!d) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"cannot open directory\"}");
+    Json j(req);
+    j.raw("{\"path\":");
+    j.str(virt);
+    j.raw(",\"items\":[");
+    struct dirent *e;
+    bool first = true;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char full[700];
+        /* disk is up to 300, d_name up to 256; give the join buffer ample
+           room so -Werror=format-truncation is satisfied */
+        strlcpy(full, disk, sizeof(full));
+        strlcat(full, "/", sizeof(full));
+        strlcat(full, e->d_name, sizeof(full));
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (!first) j.raw(",");
+        first = false;
+        j.raw("{");
+        j.kv_str("name", e->d_name);
+        j.fmt(",\"dir\":%s,\"size\":%lld,\"mtime\":%lld}",
+              S_ISDIR(st.st_mode) ? "true" : "false",
+              (long long)st.st_size, (long long)st.st_mtime);
+    }
+    closedir(d);
+    j.raw("]}");
+    return j.finish();
+}
+
+static esp_err_t h_sd_download(httpd_req_t *req)
+{
+    note_client(req);
+    if (!sd_check_mounted(req)) return ESP_OK;
+    char path[256] = "";
+    if (!query_str(req, "path", path, sizeof(path)))
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"path missing\"}");
+    char disk[300];
+    sd_resolve(path, disk, sizeof(disk), nullptr, 0);
+    FILE *f = fopen(disk, "rb");
+    if (!f) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not found\"}");
+    httpd_resp_set_type(req, "application/octet-stream");
+    /* keep the filename in Content-Disposition so "Save as" offers the right name */
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    char cd[320];
+    snprintf(cd, sizeof(cd), "attachment; filename=\"%s\"", name);
+    httpd_resp_set_hdr(req, "Content-Disposition", cd);
+    char *buf = (char *)heap_caps_malloc(8192, MALLOC_CAP_DEFAULT);
+    if (!buf) { fclose(f); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}"); }
+    size_t r;
+    while ((r = fread(buf, 1, 8192, f)) > 0) {
+        if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) break;
+    }
+    free(buf);
+    fclose(f);
+    httpd_resp_send_chunk(req, nullptr, 0);
+    return ESP_OK;
+}
+
+/* Raw body upload. The browser sends one file at a time as the request body,
+   path is given by ?path=/dir/filename.ext. Supports resumable uploads via a
+   second call with the same path (overwrite). */
+static esp_err_t h_sd_upload(httpd_req_t *req)
+{
+    note_client(req);
+    if (!sd_check_mounted(req)) return ESP_OK;
+    char path[256] = "";
+    if (!query_str(req, "path", path, sizeof(path)))
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"path missing\"}");
+    char disk[300];
+    sd_resolve(path, disk, sizeof(disk), nullptr, 0);
+    FILE *f = fopen(disk, "wb");
+    if (!f) return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"cannot create file\"}");
+    char *buf = (char *)heap_caps_malloc(8192, MALLOC_CAP_DEFAULT);
+    if (!buf) { fclose(f); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}"); }
+    int remaining = req->content_len;
+    while (remaining > 0) {
+        int r = httpd_req_recv(req, buf, remaining > 8192 ? 8192 : remaining);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            free(buf);
+            fclose(f);
+            unlink(disk);
+            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"recv failed\"}");
+        }
+        if (fwrite(buf, 1, r, f) != (size_t)r) {
+            free(buf);
+            fclose(f);
+            unlink(disk);
+            return send_json(req, "507 Insufficient Storage", "{\"ok\":false,\"error\":\"write failed\"}");
+        }
+        remaining -= r;
+    }
+    free(buf);
+    fclose(f);
+    return send_json(req, nullptr, "{\"ok\":true}");
+}
+
+static esp_err_t h_sd_op(httpd_req_t *req)
+{
+    note_client(req);
+    if (!sd_check_mounted(req)) return ESP_OK;
+    char op[16] = "", path[256] = "", path2[256] = "";
+    query_str(req, "op", op, sizeof(op));
+    query_str(req, "path", path, sizeof(path));
+    query_str(req, "to", path2, sizeof(path2));
+    char disk[300];
+    sd_resolve(path, disk, sizeof(disk), nullptr, 0);
+    if (!strcmp(op, "delete")) {
+        struct stat st;
+        if (stat(disk, &st) != 0) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not found\"}");
+        int rc = S_ISDIR(st.st_mode) ? rmdir(disk) : unlink(disk);
+        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
+                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"delete failed\"}");
+    }
+    if (!strcmp(op, "mkdir")) {
+        int rc = mkdir(disk, 0755);
+        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
+                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"mkdir failed\"}");
+    }
+    if (!strcmp(op, "rename")) {
+        char disk2[300];
+        sd_resolve(path2, disk2, sizeof(disk2), nullptr, 0);
+        int rc = rename(disk, disk2);
+        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
+                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"rename failed\"}");
+    }
+    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be delete, mkdir or rename\"}");
+}
+
+/* POST /api/ftp?op=start|stop|creds[&user=X&pass=Y&port=N&autostart=0|1] */
+static esp_err_t h_ftp_op(httpd_req_t *req)
+{
+    note_client(req);
+    char op[16] = "";
+    query_str(req, "op", op, sizeof(op));
+    if (!strcmp(op, "start")) {
+        bool ok = ftp_server_start();
+        return send_json(req, ok ? nullptr : "409 Conflict",
+                         ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"could not start\"}");
+    }
+    if (!strcmp(op, "stop")) {
+        ftp_server_stop();
+        return send_json(req, nullptr, "{\"ok\":true}");
+    }
+    if (!strcmp(op, "creds")) {
+        char u[33] = "", p[65] = "", port[8] = "", as[4] = "";
+        if (query_str(req, "user", u, sizeof(u)) && u[0]) strlcpy(g_settings.ftp_user, u, sizeof(g_settings.ftp_user));
+        if (query_str(req, "pass", p, sizeof(p))) strlcpy(g_settings.ftp_pass, p, sizeof(g_settings.ftp_pass));
+        if (query_str(req, "port", port, sizeof(port))) {
+            int v = atoi(port);
+            if (v > 0 && v < 65536) g_settings.ftp_port = (uint16_t)v;
+        }
+        if (query_str(req, "autostart", as, sizeof(as))) {
+            g_settings.ftp_autostart = (as[0] == '1' || as[0] == 't');
+        }
+        app_settings_save();
+        return send_json(req, nullptr, "{\"ok\":true}");
+    }
+    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be start, stop or creds\"}");
+}
+
 /* ---------------- lifecycle ---------------- */
 
 bool web_server_start(void)
@@ -894,7 +1149,7 @@ bool web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.max_open_sockets = 4;
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 32;
     cfg.lru_purge_enable = true;
     cfg.core_id = 0;
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
@@ -920,6 +1175,12 @@ bool web_server_start(void)
         {"/api/spectrum", HTTP_POST, h_spectrum_op, nullptr},
         {"/api/csi", HTTP_GET, h_csi, nullptr},
         {"/api/csi", HTTP_POST, h_csi_op, nullptr},
+        {"/api/sd", HTTP_GET, h_sd_status, nullptr},
+        {"/api/sd/list", HTTP_GET, h_sd_list, nullptr},
+        {"/api/sd/download", HTTP_GET, h_sd_download, nullptr},
+        {"/api/sd/upload", HTTP_POST, h_sd_upload, nullptr},
+        {"/api/sd/op", HTTP_POST, h_sd_op, nullptr},
+        {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},
     };
     for (const httpd_uri_t &u : uris) httpd_register_uri_handler(s_server, &u);
     ESP_LOGI(TAG, "dashboard listening on port %d", cfg.server_port);

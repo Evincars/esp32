@@ -25,6 +25,10 @@ const ui_palette_t UI_PALETTES[UI_PALETTE_COUNT] = {
     {"Terminal", 0x050A06, 0x020503, 0x0B140D, 0x112016, 0x1C3323, 0xC8F5D0, 0x5E8A68, 0x39FF6A, 0x9BE564, 0xFF5F56},
     {"Rose", 0x1A1114, 0x120B0E, 0x24171C, 0x2F1E25, 0x452C36, 0xF5E6EB, 0xA88D97, 0xF27BA5, 0x7FD6A8, 0xFF6159},
     {"Daylight", 0xF2F0EA, 0xE3DFD4, 0xFFFDF8, 0xECE7DC, 0xD3CBBB, 0x1F2328, 0x6B6558, 0x2F6FDB, 0x1F9D57, 0xD1383D},
+    /* Cyberpunk: deep purple-black with neon magenta accent, neon cyan "good" and
+       cyberpunk-yellow "bad". Borders lean into a saturated violet so the panels
+       feel etched out of the dark, not merely dimmed. */
+    {"Cyberpunk", 0x07031A, 0x04010E, 0x100728, 0x1C0E42, 0x4A1F8C, 0xEDDBFF, 0x9583BC, 0xFF2BD6, 0x00F5C8, 0xFFC400},
 };
 const ui_palette_t *g_pal = &UI_PALETTES[0];
 
