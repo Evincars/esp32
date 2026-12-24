@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
+#include "sdcard.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -142,6 +143,15 @@ static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
     FILE *f = s_pcap_f;
     portEXIT_CRITICAL(&s_pcap_mux);
     if (!f) return;
+    /* Serialize the card write against web upload/download with a NON-blocking
+       try-lock: if an upload is holding the card we skip this frame in the
+       pcap immediately (live capture keeps running) and count the drop, rather
+       than stalling the sniffer worker - a per-frame wait would back up the
+       staging ring and drop far more than it saves. */
+    if (!sdcard_io_lock(0)) {
+        s_pcap.dropped++;
+        return;
+    }
     /* wallclock-ish timestamp: boot base in seconds, offset by pk->t_ms */
     int64_t now_us = s_t0 + (int64_t)pk->t_ms * 1000;
     uint32_t sec = now_us / 1000000;
@@ -149,18 +159,21 @@ static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
     struct {
         uint32_t ts_sec, ts_usec, incl_len, orig_len;
     } rh = { sec, usec, pk->caplen, pk->len };
-    if (fwrite(&rh, sizeof(rh), 1, f) != 1 ||
-        fwrite(data, 1, pk->caplen, f) != pk->caplen) {
+    bool ok = fwrite(&rh, sizeof(rh), 1, f) == 1 &&
+              fwrite(data, 1, pk->caplen, f) == pk->caplen;
+    if (ok) {
+        s_pcap.frames++;
+        s_pcap.bytes += sizeof(rh) + pk->caplen;
+        /* flush every ~128 KiB so Wireshark can tail the live file */
+        if (s_pcap.bytes - s_pcap_flushed_at > 128 * 1024) {
+            fflush(f);
+            s_pcap_flushed_at = s_pcap.bytes;
+        }
+    }
+    sdcard_io_unlock();
+    if (!ok) {
         strlcpy(s_pcap.last_err, "write failed (card full?)", sizeof(s_pcap.last_err));
         sniffer_pcap_stop();
-        return;
-    }
-    s_pcap.frames++;
-    s_pcap.bytes += sizeof(rh) + pk->caplen;
-    /* flush every ~128 KiB so Wireshark can tail the live file */
-    if (s_pcap.bytes - s_pcap_flushed_at > 128 * 1024) {
-        fflush(f);
-        s_pcap_flushed_at = s_pcap.bytes;
     }
 }
 

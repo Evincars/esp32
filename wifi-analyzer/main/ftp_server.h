@@ -28,10 +28,16 @@ typedef struct {
 
 void ftp_server_stats(ftp_stats_t *out);
 
-/* Ring buffer of recent server events. `since` is the lowest event id to copy;
-   returns the number copied and sets `*next` to the id just past the newest.
-   Each line is zero-terminated, up to `line_cap` long. `out` must have room
-   for `max_lines * line_cap` bytes. */
-#define FTP_LOG_MAX 32
+/* Shared server event log. Both the FTP server and the HTTP dashboard's SD
+   file operations (upload / download / delete / pcap / errors) write here, so
+   the one log on the Web screen and in the browser shows everything that
+   touched the card or the servers - not only FTP. */
+#define FTP_LOG_MAX 48
 #define FTP_LOG_LINE 96
+/* Append one pre-formatted line (truncated to FTP_LOG_LINE). Safe from any task. */
+void ftp_server_log_add(const char *msg);
+
+/* Ring buffer reader. `since` is the lowest event id to copy; returns the
+   number copied and sets `*next` to the id just past the newest. `out` must
+   have room for `max_lines * FTP_LOG_LINE` bytes. */
 int ftp_server_logs(uint32_t since, char *out, int max_lines, uint32_t *next);

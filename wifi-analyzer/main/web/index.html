@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WiFi Toolkit</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0f1a'/%3E%3Cg fill='none' stroke='%234c8dff' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M8 17a11 11 0 0 1 16 0'/%3E%3Cpath d='M11.5 20.5a6 6 0 0 1 9 0'/%3E%3C/g%3E%3Ccircle cx='16' cy='24.5' r='2.2' fill='%2300f5c8'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#0b0f1a">
 <style>
 :root{--bg:#0f1115;--surface:#171a20;--border:#2a2f38;--text:#e6e8ec;--dim:#8a919c;--accent:#4c8dff;--good:#3ccb8b;--bad:#e5534b;
   --l1:#8a919c;--l2:#a371f7;--l3:#58a6ff;--l4:#3fb950;--l5:#d29922;--l6:#db6d28;--l7:#f778ba}
@@ -13,9 +15,32 @@ header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;padding:14p
 header h1{font-size:17px;margin:0;font-weight:600}
 header .meta{color:var(--dim);font-size:13px}
 header .right{margin-left:auto;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
-main{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;padding:12px 16px 32px;max-width:1400px;margin:0 auto}
+main{padding:12px 16px 32px;max-width:1400px;margin:0 auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+.grid + .grid, .tabpanel{margin-top:12px}
 section{background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px 14px;min-width:0}
 section.wide{grid-column:1/-1}
+
+/* ---- tabs ---- */
+.tabbar{position:sticky;top:0;z-index:20;display:flex;gap:4px;flex-wrap:wrap;background:var(--bg);
+  border-bottom:1px solid var(--border);padding:8px 0 0;margin:14px 0 0}
+.tab{background:transparent;border:1px solid var(--border);border-bottom:none;border-radius:6px 6px 0 0;
+  color:var(--dim);padding:7px 16px;font-size:13px;font-weight:600;cursor:pointer;margin-bottom:-1px}
+.tab:hover{color:var(--text);border-color:var(--accent)}
+.tab.on{color:var(--accent);background:var(--surface);border-color:var(--border);border-bottom:1px solid var(--surface)}
+.tabpanel{display:none}
+.tabpanel.on{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+@media (max-width:560px){.tab{padding:6px 10px;font-size:12px}}
+
+/* ---- header mini-vitals: always on screen, even scrolled into a tab ---- */
+header{position:sticky;top:0;z-index:30;background:var(--bg)}
+.vitals{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-left:auto}
+.vchip{display:inline-flex;align-items:baseline;gap:5px;font-size:12px;border:1px solid var(--border);
+  border-radius:10px;padding:1px 9px;font-variant-numeric:tabular-nums;color:var(--dim)}
+.vchip b{font-weight:600;color:var(--text)}
+.vchip.c0{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}.vchip.c0 .k{color:var(--accent)}
+.vchip.c1{border-color:color-mix(in srgb,var(--good) 45%,var(--border))}.vchip.c1 .k{color:var(--good)}
+@media (max-width:720px){header .right{display:none}.vchip{padding:1px 7px;font-size:11px}}
 h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 0 10px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 h2 .aside{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:13px}
@@ -45,6 +70,11 @@ tr.sel td{background:color-mix(in srgb,var(--accent) 14%,transparent)}
 tbody tr{cursor:default}
 #pk tbody tr,#procs tbody tr{cursor:pointer}
 #pk tbody tr:hover td,#procs tbody tr:hover td{background:color-mix(in srgb,var(--text) 4%,transparent)}
+/* SD file rows: clear hover highlight so you can see which row you're on */
+#sdtbl tbody tr{transition:background .1s}
+#sdtbl tbody tr:hover td{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+#sdtbl td{vertical-align:middle}
+#sdtbl td:last-child{text-align:right;white-space:nowrap}
 .good{color:var(--good)}.bad{color:var(--bad)}.acc{color:var(--accent)}.dim{color:var(--dim)}
 .tag{font-size:11px;border:1px solid var(--border);border-radius:3px;padding:0 4px;color:var(--dim)}
 .badge{font-size:10px;font-weight:600;border-radius:3px;padding:0 4px;margin-right:6px;background:color-mix(in srgb,var(--good) 22%,transparent);color:var(--good)}
@@ -189,9 +219,20 @@ a.iconbtn{text-decoration:none}
 <header>
   <h1>WiFi Toolkit</h1>
   <span class="meta" id="dev">connecting...</span>
+  <span class="vitals" id="vitals">
+    <span class="vchip c0"><span class="k">C0</span><b id="v-cpu0">-</b></span>
+    <span class="vchip c1"><span class="k">C1</span><b id="v-cpu1">-</b></span>
+    <span class="vchip"><span class="k">temp</span><b id="v-temp">-</b></span>
+    <span class="vchip"><span class="k">RAM</span><b id="v-ram">-</b></span>
+    <span class="vchip"><span class="k">PSRAM</span><b id="v-psram">-</b></span>
+    <span class="vchip"><span class="k">bat</span><b id="v-batt">-</b></span>
+  </span>
   <span class="right" id="clock"></span>
 </header>
 <main>
+  <!-- persistent band: always visible, so CPU/RAM load and the process list
+       are on screen no matter which tab is active -->
+  <div class="grid">
   <section>
     <h2>System <span class="aside" id="uptime"></span></h2>
     <div class="tiles">
@@ -211,7 +252,16 @@ a.iconbtn{text-decoration:none}
     </tr></thead><tbody></tbody></table></div>
     <div class="dim" style="font-size:11px;margin-top:6px">CPU% = share of one core over the last second. IDLE0/IDLE1 run when a core has nothing else to do, so they show each core's idle time. Click a column to sort, a row for details.</div>
   </section>
+  </div><!-- /persistent grid -->
 
+  <nav class="tabbar" id="tabbar">
+    <button class="tab" data-tab="network">Network</button>
+    <button class="tab" data-tab="capture">Capture</button>
+    <button class="tab" data-tab="files">Files &amp; SD</button>
+  </nav>
+
+  <!-- ============ NETWORK tab ============ -->
+  <div class="tabpanel" data-tab="network">
   <section>
     <h2>Wi-Fi <span class="aside" id="wstate"></span></h2>
     <dl class="kv" id="wifi"></dl>
@@ -259,7 +309,10 @@ a.iconbtn{text-decoration:none}
     <canvas id="pingchart" width="600" height="110"></canvas>
     <pre class="log" id="pinglog"></pre>
   </section>
+  </div><!-- /network tab -->
 
+  <!-- ============ CAPTURE tab ============ -->
+  <div class="tabpanel" data-tab="capture">
   <section class="wide" id="specsec">
     <h2>Spectrum 2.4 GHz <span class="aside" id="specstate"></span></h2>
     <div class="ctl">
@@ -306,8 +359,10 @@ a.iconbtn{text-decoration:none}
     <div class="table" style="max-height:360px;overflow-y:auto"><table id="pk"><thead><tr><th title="direction (↓ received, ↑ sent) or signal for 802.11">Dir</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th class="num">Len</th><th>Info</th></tr></thead><tbody></tbody></table></div>
     <div id="detail"></div>
   </section>
+  </div><!-- /capture tab -->
 
-  <!-- ============ SD card files ============ -->
+  <!-- ============ FILES & SD tab ============ -->
+  <div class="tabpanel" data-tab="files">
   <section class="wide" id="sdsec">
     <h2>SD card files <span class="aside" id="sdsum"></span></h2>
     <div id="sdftp" class="dim" style="font-size:12px;margin-bottom:8px"></div>
@@ -316,7 +371,16 @@ a.iconbtn{text-decoration:none}
       <button id="sdmkdir">+ Folder</button>
       <button id="sdpickbtn">⬆ Upload</button>
       <input type="file" id="sdpick" multiple style="display:none">
-      <span class="dim" style="font-size:12px">or drag & drop files below</span>
+      <input id="sdsearch" placeholder="🔎 filter files…" style="width:160px" autocomplete="off" spellcheck="false">
+      <label class="chk">sort
+        <select id="sdsort">
+          <option value="name">name</option>
+          <option value="size">size</option>
+          <option value="mtime">date added</option>
+        </select>
+      </label>
+      <button id="sddir" title="toggle ascending / descending">▲</button>
+      <button id="sdrefresh" title="reload this folder">↻</button>
     </div>
     <div id="sddrop" style="border:1px dashed var(--border);border-radius:4px;padding:10px;transition:background .15s">
       <div class="table"><table id="sdtbl"><thead><tr>
@@ -324,7 +388,10 @@ a.iconbtn{text-decoration:none}
       </tr></thead><tbody></tbody></table></div>
     </div>
     <div id="sdprog" style="display:none;margin-top:8px">
-      <div class="bar"><i id="sdbar" style="width:0%"></i></div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <div class="bar" style="flex:1"><i id="sdbar" style="width:0%"></i></div>
+        <button id="sdcancel" class="danger">✕ Cancel</button>
+      </div>
       <div class="dim" style="font-size:12px" id="sdprogl"></div>
     </div>
     <div id="sdftpcfg" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px">
@@ -338,11 +405,11 @@ a.iconbtn{text-decoration:none}
     </div>
 
     <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px">
-      <span class="dim">FTP log:</span>
+      <span class="dim">Server log <span class="dim" style="opacity:.7">(FTP + web file ops)</span>:</span>
       <button id="sdlogclear" title="hide the oldest lines">Clear view</button>
       <span class="dim" id="sdlogsum"></span>
     </div>
-    <div id="sdlog" class="log" style="margin-top:4px">no events yet — start FTP to see connections, logins and transfers here.</div>
+    <div id="sdlog" class="log" style="margin-top:4px">no events yet — uploads, downloads, FTP logins and errors show up here.</div>
 
     <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
       <span class="dim" style="font-size:12px">Packet capture → SD (Wireshark PCAP):</span>
@@ -350,6 +417,7 @@ a.iconbtn{text-decoration:none}
       <span id="pcapinfo" class="dim" style="font-size:12px"></span>
     </div>
   </section>
+  </div><!-- /files tab -->
 </main>
 <div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div class="sheet"><h3><span id="mtitle"></span><span class="x" onclick="closeModal()">✕ close</span></h3><div id="mbody"></div></div></div>
 <script>
@@ -362,6 +430,21 @@ const store = {get(k, d) { try { const v = localStorage.getItem(k); return v ===
                set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }};
 /* packet class bits (pkt_decode.h) */
 const C = {TCP: 1 << 2, WEB: 1 << 6, HTTP: 1 << 10, BODY: 1 << 11, JSON: 1 << 12, TDATA: 1 << 13};
+
+/* ---------- tabs ---------- */
+let activeTab = store.get('tab', 'network');
+function showTab(name, fromClick) {
+  activeTab = name;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('.tabpanel').forEach(p => p.classList.toggle('on', p.dataset.tab === name));
+  store.set('tab', name);
+  /* load the Files tab's listing immediately on a user switch so it feels
+     instant (guarded by fromClick: during the initial call the SD helpers
+     further down the script aren't defined yet) */
+  if (fromClick && name === 'files') sdLoad();
+}
+document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab, true)));
+showTab(activeTab, false);
 let themeName = '', pkLast = 0, pkRows = [], selSeq = 0, cur = {}, gw = '';
 let modalKind = '', tkOpen = 0, tkData = null, tkErr = '';
 let pkView = store.get('pkView', 'all'), pkNoAck = store.get('pkNoAck', false);
@@ -430,6 +513,13 @@ async function status() {
   $('#cpu1').innerHTML = `<span class="${loadClass(y.cpu[1])}">${y.cpu[1].toFixed(0)}%</span>`;
   $('#temp').textContent = y.temp.toFixed(1) + ' °C';
   $('#batt').textContent = y.usb ? 'USB' : (y.batt_mv / 1000).toFixed(2) + ' V';
+  /* header mini-vitals (always on screen) */
+  $('#v-cpu0').innerHTML = `<span class="${loadClass(y.cpu[0])}">${y.cpu[0].toFixed(0)}%</span>`;
+  $('#v-cpu1').innerHTML = `<span class="${loadClass(y.cpu[1])}">${y.cpu[1].toFixed(0)}%</span>`;
+  $('#v-temp').textContent = y.temp.toFixed(0) + '°';
+  $('#v-ram').textContent = Math.round((y.heap_total - y.heap_free) / 1024) + 'k';
+  $('#v-psram').textContent = Math.round((y.psram_total - y.psram_free) / 1048576) + 'M';
+  $('#v-batt').textContent = y.usb ? 'USB' : y.batt_pct + '%';
   $('#mem').innerHTML = bar('Internal RAM', y.heap_total - y.heap_free, y.heap_total, kb) +
     bar('PSRAM', y.psram_total - y.psram_free, y.psram_total, mb) +
     bar('App partition', y.app_size, y.app_part, kb) +
@@ -1051,14 +1141,38 @@ function sdRenderCrumb() {
   }));
 }
 
+let sdSort = store.get('sdsort', 'name');
+let sdAsc = store.get('sdasc', true);
+let sdFilter = '';
+
+function sdSortRows(items) {
+  const f = sdFilter.toLowerCase();
+  let rows = items.filter(r => !f || r.name.toLowerCase().includes(f));
+  const dir = sdAsc ? 1 : -1;
+  rows.sort((a, b) => {
+    if (a.dir !== b.dir) return a.dir ? -1 : 1; /* folders first, always */
+    let r;
+    if (sdSort === 'size') r = (a.size - b.size);
+    else if (sdSort === 'mtime') r = (a.mtime - b.mtime);
+    else r = a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: 'base'});
+    return r * dir;
+  });
+  return rows;
+}
+
 function sdRender() {
   const d = sdData;
   if (!d) return;
   sdRenderCrumb();
-  const rows = d.items.slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+  const all = d.items || [];
+  const rows = sdSortRows(all);
   const tb = $('#sdtbl tbody');
-  if (!rows.length) {
+  if (!all.length) {
     tb.innerHTML = '<tr><td colspan="5" class="empty">Empty folder — drop files here to upload.</td></tr>';
+    return;
+  }
+  if (!rows.length) {
+    tb.innerHTML = `<tr><td colspan="5" class="empty">No file matches “${esc(sdFilter)}”.</td></tr>`;
     return;
   }
   tb.innerHTML = rows.map(r => {
@@ -1069,60 +1183,33 @@ function sdRender() {
     const dlPath = (sdPath === '/' ? '' : sdPath) + '/' + r.name;
     const actions = r.dir
       ? `<button data-act="del" data-n="${esc(r.name)}" class="danger">Delete</button>`
-      : `<button data-act="view" data-n="${esc(r.name)}" title="preview the file">👁 View</button>
-         <a href="/api/sd/download?path=${encodeURIComponent(dlPath)}" download="${esc(r.name)}"><button>⬇ Download</button></a>
+      : `<a href="/api/sd/download?path=${encodeURIComponent(dlPath)}" download="${esc(r.name)}"><button>⬇ Download</button></a>
          <button data-act="del" data-n="${esc(r.name)}" class="danger">Delete</button>`;
-    return `<tr><td style="width:24px">${icon}</td><td>${nameCell}</td><td class="num">${r.dir ? '-' : humanSize(r.size)}</td><td class="dim">${fmtTime(r.mtime)}</td><td style="text-align:right">${actions}</td></tr>`;
+    return `<tr><td style="width:24px">${icon}</td><td style="overflow-wrap:anywhere">${nameCell}</td><td class="num">${r.dir ? '-' : humanSize(r.size)}</td><td class="dim">${fmtTime(r.mtime)}</td><td>${actions}</td></tr>`;
   }).join('');
   tb.querySelectorAll('a[data-cd]').forEach(a => a.addEventListener('click', e => {
     e.preventDefault();
     sdPath = (sdPath === '/' ? '' : sdPath) + '/' + a.dataset.cd;
+    sdFilter = ''; $('#sdsearch').value = '';
     sdLoad();
   }));
   tb.querySelectorAll('button[data-act=del]').forEach(b => b.addEventListener('click', async () => {
     const n = b.dataset.n;
     if (!confirm('Delete ' + n + '?')) return;
     try {
-      await post('/api/sd/op?op=delete&path=' + encodeURIComponent(sdPath + '/' + n));
+      await post('/api/sd/op?op=delete&path=' + encodeURIComponent((sdPath === '/' ? '' : sdPath) + '/' + n));
       await sdLoad();
     } catch (e) { alert('Delete failed: ' + e.message); }
   }));
-  tb.querySelectorAll('button[data-act=view]').forEach(b => b.addEventListener('click', () => sdView(b.dataset.n)));
 }
 
-/* --- File viewer: show the first 8 KB of a file as hex + text, or raw text
-   for a small text file. Streams through XHR so the page memory never holds
-   more than the preview window. --- */
-const PRINTABLE = c => c >= 32 && c < 127;
-async function sdView(name) {
-  const path = (sdPath === '/' ? '' : sdPath) + '/' + name;
-  openModal(`${esc(name)}`, '<div class="fview"><div class="meta">loading preview…</div></div>', 'file');
-  try {
-    const PREVIEW = 8192;
-    const res = await fetch('/api/sd/download?path=' + encodeURIComponent(path), {headers: {'Range': `bytes=0-${PREVIEW - 1}`}});
-    const ab = await res.arrayBuffer();
-    const u = new Uint8Array(ab);
-    const size = parseInt(res.headers.get('Content-Length') || String(u.length), 10) || u.length;
-    const total = res.headers.get('Content-Range') ? parseInt(res.headers.get('Content-Range').split('/')[1], 10) : size;
-    /* heuristic: mostly printable bytes = text */
-    let printable = 0;
-    for (const c of u) if (PRINTABLE(c) || c === 9 || c === 10 || c === 13) printable++;
-    const isText = u.length > 0 && printable / u.length > 0.85;
-    /* hex dump */
-    let hex = '';
-    for (let i = 0; i < u.length; i += 16) {
-      const slice = u.slice(i, i + 16);
-      const h = [...slice].map(b => b.toString(16).padStart(2, '0')).join(' ').padEnd(48, ' ');
-      const t = [...slice].map(b => PRINTABLE(b) ? String.fromCharCode(b) : '·').join('');
-      hex += i.toString(16).padStart(8, '0') + '  ' + h + '  ' + esc(t) + '\n';
-    }
-    const meta = `showing ${u.length} of ${total} bytes · ${isText ? 'detected: text' : 'detected: binary'} · <a href="/api/sd/download?path=${encodeURIComponent(path)}" download="${esc(name)}">download full file</a>`;
-    const text = isText ? new TextDecoder('utf-8', {fatal: false}).decode(u) : '';
-    $('#mbody').innerHTML = `<div class="fview"><div class="meta">${meta}</div>${isText ? `<pre>${esc(text)}</pre>` : ''}<pre>${esc(hex)}</pre></div>`;
-  } catch (e) {
-    $('#mbody').innerHTML = `<div class="fview"><div class="meta bad">Could not read file: ${esc(e.message)}</div></div>`;
-  }
-}
+/* sort / search / direction controls */
+$('#sdsort').value = sdSort;
+$('#sddir').textContent = sdAsc ? '▲' : '▼';
+$('#sdsort').addEventListener('change', e => { sdSort = e.target.value; store.set('sdsort', sdSort); sdRender(); });
+$('#sddir').addEventListener('click', () => { sdAsc = !sdAsc; store.set('sdasc', sdAsc); $('#sddir').textContent = sdAsc ? '▲' : '▼'; sdRender(); });
+$('#sdsearch').addEventListener('input', e => { sdFilter = e.target.value; sdRender(); });
+$('#sdrefresh').addEventListener('click', () => sdLoad());
 
 async function sdPollStatus() {
   try {
@@ -1141,6 +1228,7 @@ async function sdPollStatus() {
     if (document.activeElement !== $('#sdfuser')) $('#sdfuser').value = f.user || '';
     if (document.activeElement !== $('#sdfpass')) $('#sdfpass').value = f.pass || '';
     if (document.activeElement !== $('#sdfport')) $('#sdfport').value = String(f.port || 21);
+    pcapRender(s.pcap);
   } catch (e) {}
 }
 
@@ -1155,34 +1243,58 @@ async function sdLoad() {
   sdPollStatus();
 }
 
+let sdXhr = null;        /* the upload in flight, for cancel */
+let sdCancelled = false;
 async function sdUpload(files) {
   if (sdUploading) { alert('Another upload is in progress.'); return; }
   sdUploading = true;
+  sdCancelled = false;
   const prog = $('#sdprog');
   prog.style.display = '';
+  const started = Date.now();
   let done = 0;
   for (const f of files) {
-    $('#sdprogl').textContent = `Uploading ${f.name} (${done + 1}/${files.length}) · ${humanSize(f.size)}`;
-    $('#sdbar').style.width = '0%';
+    if (sdCancelled) break;
+    const t0 = Date.now();
     try {
       await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
+        sdXhr = xhr;
         xhr.open('POST', '/api/sd/upload?path=' + encodeURIComponent((sdPath === '/' ? '' : sdPath) + '/' + f.name));
-        xhr.upload.onprogress = e => { if (e.lengthComputable) $('#sdbar').style.width = (e.loaded * 100 / e.total) + '%'; };
+        xhr.upload.onprogress = e => {
+          if (!e.lengthComputable) return;
+          const pct = e.loaded * 100 / e.total;
+          $('#sdbar').style.width = pct + '%';
+          const secs = (Date.now() - t0) / 1000;
+          const rate = secs > 0 ? e.loaded / secs : 0;
+          const eta = rate > 0 ? (e.total - e.loaded) / rate : 0;
+          $('#sdprogl').textContent = `${f.name} (${done + 1}/${files.length}) · ${pct.toFixed(0)}% of ${humanSize(f.size)} · ${humanSize(rate)}/s · ETA ${eta.toFixed(0)}s`;
+        };
         xhr.onload = () => xhr.status === 200 ? resolve() : reject(new Error('HTTP ' + xhr.status + ' ' + xhr.responseText));
         xhr.onerror = () => reject(new Error('network error'));
+        xhr.onabort = () => reject(new Error('cancelled'));
+        $('#sdprogl').textContent = `${f.name} (${done + 1}/${files.length}) · ${humanSize(f.size)} · starting…`;
+        $('#sdbar').style.width = '0%';
         xhr.send(f);
       });
     } catch (e) {
-      alert('Upload failed for ' + f.name + ': ' + e.message);
+      if (!sdCancelled) alert('Upload failed for ' + f.name + ': ' + e.message);
       break;
     }
     done++;
   }
+  sdXhr = null;
   prog.style.display = 'none';
   sdUploading = false;
   await sdLoad();
 }
+
+/* Cancel: abort the browser-side XHR and tell the board to drop the partial file. */
+$('#sdcancel').addEventListener('click', async () => {
+  sdCancelled = true;
+  if (sdXhr) sdXhr.abort();
+  try { await post('/api/sd/cancel'); } catch (e) {}
+});
 
 $('#sdmkdir').addEventListener('click', async () => {
   const n = prompt('New folder name:');
@@ -1255,27 +1367,24 @@ function pcapRender(p) {
   btn.textContent = p.recording ? 'Stop PCAP' : 'Start PCAP';
   btn.classList.toggle('danger', p.recording);
   btn.classList.toggle('primary', !p.recording);
+  const drop = p.dropped ? ` · <span class="bad">${p.dropped} dropped (card busy)</span>` : '';
   if (p.recording)
-    info.innerHTML = `recording ${esc(p.path)} · ${humanSize(p.bytes)} · ${p.frames} frames`;
+    info.innerHTML = `recording ${esc(p.path)} · ${humanSize(p.bytes)} · ${p.frames} frames${drop}`;
   else if (p.err)
     info.innerHTML = `<span class="bad">${esc(p.err)}</span>`;
   else if (p.frames)
-    info.innerHTML = `last file: ${esc(p.path)} (${humanSize(p.bytes)}, ${p.frames} frames) — open the folder above to download`;
+    info.innerHTML = `last file: ${esc(p.path)} (${humanSize(p.bytes)}, ${p.frames} frames)${drop} — open the folder above to download`;
   else
     info.innerHTML = 'not recording — starts writing to <code>/captures/</code> while the sniffer runs';
 }
-/* enrich sdPollStatus so it also updates the pcap row in one round-trip */
-const _origSdPoll = sdPollStatus;
-sdPollStatus = async function () {
-  await _origSdPoll();
-  try {
-    const s = await get('/api/sd');
-    pcapRender(s.pcap);
-  } catch (e) {}
-};
 
-every(sdLoad, () => sdUploading ? 5000 : 6000);
-every(sdPollLog, 2000);
+/* Only poll the SD card list / log while the Files tab is on screen or an
+   upload is running, so the card isn't hit every few seconds in the
+   background (keeps it free for FTP and pcap). */
+async function sdLoadIfActive() { if (activeTab === 'files' || sdUploading) return sdLoad(); }
+async function sdLogIfActive() { if (activeTab === 'files' || sdUploading) return sdPollLog(); }
+every(sdLoadIfActive, () => sdUploading ? 4000 : 6000);
+every(sdLogIfActive, 2000);
 </script>
 </body>
 </html>

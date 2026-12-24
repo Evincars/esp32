@@ -259,7 +259,7 @@ lv_obj_t *ui_web_create(void)
     lv_obj_set_size(lcard, LV_PCT(100), 90);
     lv_obj_set_style_pad_all(lcard, 8, 0);
     lv_obj_align(lcard, LV_ALIGN_TOP_LEFT, 0, 384);
-    lv_obj_t *lcap = ui_caption(lcard, "FTP LOG (RECENT)");
+    lv_obj_t *lcap = ui_caption(lcard, "SERVER LOG (FTP + FILE OPS)");
     lv_obj_align(lcap, LV_ALIGN_TOP_LEFT, 0, 0);
     S.ftp_log = ui_label(lcard, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "no events yet");
     lv_label_set_long_mode(S.ftp_log, LV_LABEL_LONG_WRAP);

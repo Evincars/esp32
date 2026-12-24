@@ -926,6 +926,19 @@ static bool sd_resolve(const char *virt, char *out, size_t outlen, char *virt_no
     return true;
 }
 
+/* Log an SD/HTTP file event into the shared server log so the dashboard's
+   one log panel shows web uploads/downloads too, not only FTP. */
+static void sd_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void sd_log(const char *fmt, ...)
+{
+    char line[96];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    ftp_server_log_add(line);
+}
+
 static bool sd_check_mounted(httpd_req_t *req)
 {
     sd_status_t st;
@@ -975,8 +988,9 @@ static esp_err_t h_sd_status(httpd_req_t *req)
     /* PCAP recorder status */
     pcap_state_t pc;
     sniffer_pcap_state(&pc);
-    j.fmt("\"pcap\":{\"recording\":%s,\"bytes\":%llu,\"frames\":%lu,",
-          pc.recording ? "true" : "false", (unsigned long long)pc.bytes, (unsigned long)pc.frames);
+    j.fmt("\"pcap\":{\"recording\":%s,\"bytes\":%llu,\"frames\":%lu,\"dropped\":%lu,",
+          pc.recording ? "true" : "false", (unsigned long long)pc.bytes, (unsigned long)pc.frames,
+          (unsigned long)pc.dropped);
     j.kv_str("path", pc.path);
     j.raw(",");
     j.kv_str("err", pc.last_err);
@@ -995,11 +1009,13 @@ static esp_err_t h_pcap_op(httpd_req_t *req)
         if (!sniffer_running())
             return send_json(req, "409 Conflict", "{\"ok\":false,\"error\":\"start the sniffer first\"}");
         bool ok = sniffer_pcap_start();
+        sd_log("PCAP recording %s", ok ? "started" : "FAILED to start");
         return send_json(req, ok ? nullptr : "500 Internal Server Error",
                          ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"could not open pcap file\"}");
     }
     if (!strcmp(op, "stop")) {
         sniffer_pcap_stop();
+        sd_log("PCAP recording stopped");
         return send_json(req, nullptr, "{\"ok\":true}");
     }
     return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be start or stop\"}");
@@ -1053,8 +1069,13 @@ static esp_err_t h_sd_download(httpd_req_t *req)
         return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"path missing\"}");
     char disk[300];
     sd_resolve(path, disk, sizeof(disk), nullptr, 0);
+    /* Serialize with other card traffic and borrow the shared internal DMA
+       buffer, so a download never competes with an upload or a pcap flush for
+       internal RAM. Short wait: if the card is busy, tell the client to retry. */
+    if (!sdcard_io_lock(8000))
+        return send_json(req, "503 Service Unavailable", "{\"ok\":false,\"error\":\"card busy, try again\"}");
     FILE *f = fopen(disk, "rb");
-    if (!f) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not found\"}");
+    if (!f) { sdcard_io_unlock(); return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not found\"}"); }
     httpd_resp_set_type(req, "application/octet-stream");
     /* keep the filename in Content-Disposition so "Save as" offers the right name */
     const char *name = strrchr(path, '/');
@@ -1062,21 +1083,25 @@ static esp_err_t h_sd_download(httpd_req_t *req)
     char cd[320];
     snprintf(cd, sizeof(cd), "attachment; filename=\"%s\"", name);
     httpd_resp_set_hdr(req, "Content-Disposition", cd);
-    char *buf = (char *)heap_caps_malloc(8192, MALLOC_CAP_DEFAULT);
-    if (!buf) { fclose(f); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}"); }
+    size_t bufsz = 0;
+    char *buf = (char *)sdcard_io_buf(&bufsz);
+    if (!buf) { fclose(f); sdcard_io_unlock(); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"no io buffer\"}"); }
     size_t r;
-    while ((r = fread(buf, 1, 8192, f)) > 0) {
-        if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) break;
+    while ((r = fread(buf, 1, bufsz, f)) > 0) {
+        if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) break; /* client closed */
     }
-    free(buf);
     fclose(f);
+    sdcard_io_unlock();
     httpd_resp_send_chunk(req, nullptr, 0);
     return ESP_OK;
 }
 
 /* Raw body upload. The browser sends one file at a time as the request body,
-   path is given by ?path=/dir/filename.ext. Supports resumable uploads via a
-   second call with the same path (overwrite). */
+   path is given by ?path=/dir/filename.ext. A matching POST /api/sd/cancel
+   aborts the transfer in progress and removes the partial file. */
+static volatile bool s_upload_cancel;
+static char s_upload_path[300];   /* disk path of the upload in flight, "" if none */
+
 static esp_err_t h_sd_upload(httpd_req_t *req)
 {
     note_client(req);
@@ -1086,54 +1111,66 @@ static esp_err_t h_sd_upload(httpd_req_t *req)
         return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"path missing\"}");
     char disk[300];
     sd_resolve(path, disk, sizeof(disk), nullptr, 0);
+    /* Only one upload at a time, and serialized against downloads/pcap so the
+       SDMMC driver never needs a second large internal DMA buffer. */
+    if (!sdcard_io_lock(8000))
+        return send_json(req, "503 Service Unavailable", "{\"ok\":false,\"error\":\"card busy (another transfer running)\"}");
+    s_upload_cancel = false;
+    strlcpy(s_upload_path, disk, sizeof(s_upload_path));
     FILE *f = fopen(disk, "wb");
-    if (!f) return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"cannot create file\"}");
-    /* Larger write buffer: SD cards like big contiguous writes, especially
-       across a FAT cluster boundary; 32 KiB matches the cluster size we
-       format with above 32 GB. */
-    const size_t BUF = 32 * 1024;
-    char *buf = (char *)heap_caps_malloc(BUF, MALLOC_CAP_DEFAULT);
-    if (!buf) buf = (char *)heap_caps_malloc(8192, MALLOC_CAP_DEFAULT);
-    if (!buf) { fclose(f); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}"); }
-    size_t cap = buf ? BUF : 8192;
-    /* content_len is size_t in esp_http_server; keep it that wide so a 1.5 GB
-       upload isn't truncated on the loop counter. */
-    size_t remaining = req->content_len;
+    if (!f) { s_upload_path[0] = 0; sdcard_io_unlock(); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"cannot create file\"}"); }
+    size_t cap = 0;
+    char *buf = (char *)sdcard_io_buf(&cap);
+    if (!buf) { fclose(f); unlink(disk); s_upload_path[0] = 0; sdcard_io_unlock(); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"no io buffer\"}"); }
+    size_t remaining = req->content_len;   /* size_t: a multi-GB upload isn't truncated */
     size_t total = remaining;
     int timeouts = 0;
+    const char *err_status = nullptr, *err_body = nullptr;
     while (remaining > 0) {
+        if (s_upload_cancel) { err_status = "499 Client Closed"; err_body = "{\"ok\":false,\"error\":\"cancelled\"}"; break; }
         int r = httpd_req_recv(req, buf, remaining > cap ? cap : remaining);
         if (r <= 0) {
-            if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 60) {
-                /* Wi-Fi hiccup: spin a bit, then keep reading. Fail only if
-                   we've been quiet for a full minute. */
-                vTaskDelay(pdMS_TO_TICKS(50));
-                continue;
-            }
-            free(buf);
-            fclose(f);
-            unlink(disk);
-            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"recv failed or timed out\"}");
+            if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 60) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }
+            err_status = "400 Bad Request"; err_body = "{\"ok\":false,\"error\":\"recv failed or timed out\"}"; break;
         }
         timeouts = 0;
         if (fwrite(buf, 1, r, f) != (size_t)r) {
-            free(buf);
-            fclose(f);
-            unlink(disk);
-            return send_json(req, "507 Insufficient Storage", "{\"ok\":false,\"error\":\"write failed (card full?)\"}");
+            err_status = "507 Insufficient Storage"; err_body = "{\"ok\":false,\"error\":\"write failed (card full?)\"}"; break;
         }
         remaining -= r;
     }
-    free(buf);
-    /* Flush and fsync so the whole file is on the card before we tell the
-       browser "done" - a long upload shouldn't vanish on power loss during
-       the 200 OK. */
+    if (err_status) {
+        fclose(f);
+        unlink(disk);         /* drop the partial file */
+        s_upload_path[0] = 0;
+        sdcard_io_unlock();
+        const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
+        sd_log("HTTP upload FAILED: %s [%s]", name, err_status);
+        return send_json(req, err_status, err_body);
+    }
+    /* flush + fsync so the file is durably on the card before the 200 OK */
     fflush(f);
     fsync(fileno(f));
     fclose(f);
+    s_upload_path[0] = 0;
+    sdcard_io_unlock();
+    {
+        const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
+        sd_log("HTTP upload OK: %s (%llu B)", name, (unsigned long long)total);
+    }
     char body[128];
     snprintf(body, sizeof(body), "{\"ok\":true,\"bytes\":%llu}", (unsigned long long)total);
     return send_json(req, nullptr, body);
+}
+
+/* POST /api/sd/cancel aborts the upload in flight (the handler deletes the
+   partial file and releases the lock itself). */
+static esp_err_t h_sd_cancel(httpd_req_t *req)
+{
+    note_client(req);
+    s_upload_cancel = true;
+    sd_log("HTTP upload cancelled by user");
+    return send_json(req, nullptr, "{\"ok\":true}");
 }
 
 static esp_err_t h_sd_op(httpd_req_t *req)
@@ -1146,22 +1183,26 @@ static esp_err_t h_sd_op(httpd_req_t *req)
     query_str(req, "to", path2, sizeof(path2));
     char disk[300];
     sd_resolve(path, disk, sizeof(disk), nullptr, 0);
+    const char *nm = strrchr(path, '/'); nm = nm ? nm + 1 : path;
     if (!strcmp(op, "delete")) {
         struct stat st;
         if (stat(disk, &st) != 0) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not found\"}");
         int rc = S_ISDIR(st.st_mode) ? rmdir(disk) : unlink(disk);
+        sd_log("delete %s: %s", nm, rc == 0 ? "ok" : "failed");
         return send_json(req, rc == 0 ? nullptr : "409 Conflict",
                          rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"delete failed\"}");
     }
     if (!strcmp(op, "mkdir")) {
         int rc = mkdir(disk, 0755);
+        sd_log("mkdir %s: %s", nm, rc == 0 ? "ok" : "failed");
         return send_json(req, rc == 0 ? nullptr : "409 Conflict",
-                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"mkdir failed\"}");
+                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"mkdir failed (exists?)\"}");
     }
     if (!strcmp(op, "rename")) {
         char disk2[300];
         sd_resolve(path2, disk2, sizeof(disk2), nullptr, 0);
         int rc = rename(disk, disk2);
+        sd_log("rename %s: %s", nm, rc == 0 ? "ok" : "failed");
         return send_json(req, rc == 0 ? nullptr : "409 Conflict",
                          rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"rename failed\"}");
     }
@@ -1267,6 +1308,7 @@ bool web_server_start(void)
         {"/api/sd/list", HTTP_GET, h_sd_list, nullptr},
         {"/api/sd/download", HTTP_GET, h_sd_download, nullptr},
         {"/api/sd/upload", HTTP_POST, h_sd_upload, nullptr},
+        {"/api/sd/cancel", HTTP_POST, h_sd_cancel, nullptr},
         {"/api/sd/op", HTTP_POST, h_sd_op, nullptr},
         {"/api/sd/pcap/op", HTTP_POST, h_pcap_op, nullptr},
         {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},

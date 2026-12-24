@@ -15,6 +15,7 @@
 #include "esp_vfs_fat.h"
 #include "ff.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sd_protocol_defs.h"
 #include "sdmmc_cmd.h"
@@ -48,6 +49,53 @@ static BYTE s_pdrv = FF_DRV_NOT_USED; /* FatFs drive while mounted */
 static sdmmc_card_t *s_raw_card;
 static std::atomic<uint32_t> s_written;
 static std::atomic<uint32_t> s_expected;
+
+/* ---------------- shared card I/O (lock + internal DMA buffer) ---------------- */
+
+static SemaphoreHandle_t s_io_mux;
+static void *s_io_buf;
+
+/* Lazy, thread-safe one-time init of the I/O mutex and DMA buffer. */
+static void sd_io_init(void)
+{
+    static std::atomic<bool> done{false};
+    static portMUX_TYPE init_mux = portMUX_INITIALIZER_UNLOCKED;
+    if (done.load()) return;
+    portENTER_CRITICAL(&init_mux);
+    if (!done.load()) {
+        if (!s_io_mux) s_io_mux = xSemaphoreCreateMutex();
+        done.store(true);
+    }
+    portEXIT_CRITICAL(&init_mux);
+    /* allocate the buffer outside the critical section (heap_caps can block) */
+    if (!s_io_buf) {
+        void *b = heap_caps_aligned_alloc(64, SDCARD_IO_BUF, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        /* publish atomically-ish: only one allocation wins, free the loser */
+        portENTER_CRITICAL(&init_mux);
+        if (!s_io_buf) { s_io_buf = b; b = nullptr; }
+        portEXIT_CRITICAL(&init_mux);
+        if (b) free(b);
+    }
+}
+
+bool sdcard_io_lock(uint32_t timeout_ms)
+{
+    sd_io_init();
+    if (!s_io_mux) return false;
+    TickType_t ticks = timeout_ms == portMAX_DELAY ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
+    return xSemaphoreTake(s_io_mux, ticks) == pdTRUE;
+}
+
+void sdcard_io_unlock(void)
+{
+    if (s_io_mux) xSemaphoreGive(s_io_mux);
+}
+
+void *sdcard_io_buf(size_t *size_out)
+{
+    if (size_out) *size_out = SDCARD_IO_BUF;
+    return s_io_buf;
+}
 
 /* ---------------- status helpers ---------------- */
 

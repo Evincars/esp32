@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "app_settings.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -54,6 +55,32 @@ static char s_log[FTP_LOG_MAX][FTP_LOG_LINE];
 static uint32_t s_log_ids[FTP_LOG_MAX];
 static uint32_t s_log_next = 1;
 
+/* Prefix each line with a wallclock HH:MM:SS so the log reads like a journal. */
+static void log_store(const char *line)
+{
+    char stamped[FTP_LOG_LINE];
+    time_t now = time(nullptr);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    /* only show a time once the clock looks synced (year >= 2024) */
+    if (tm.tm_year + 1900 >= 2024)
+        snprintf(stamped, sizeof(stamped), "%02d:%02d:%02d  %s", tm.tm_hour, tm.tm_min, tm.tm_sec, line);
+    else
+        snprintf(stamped, sizeof(stamped), "%s", line);
+    portENTER_CRITICAL(&s_log_mux);
+    uint32_t id = s_log_next++;
+    int slot = id % FTP_LOG_MAX;
+    strlcpy(s_log[slot], stamped, FTP_LOG_LINE);
+    s_log_ids[slot] = id;
+    portEXIT_CRITICAL(&s_log_mux);
+    ESP_LOGI(TAG, "%s", line);
+}
+
+void ftp_server_log_add(const char *msg)
+{
+    log_store(msg);
+}
+
 static void ftp_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void ftp_log(const char *fmt, ...)
 {
@@ -62,13 +89,7 @@ static void ftp_log(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
-    portENTER_CRITICAL(&s_log_mux);
-    uint32_t id = s_log_next++;
-    int slot = id % FTP_LOG_MAX;
-    memcpy(s_log[slot], line, sizeof(line));
-    s_log_ids[slot] = id;
-    portEXIT_CRITICAL(&s_log_mux);
-    ESP_LOGI(TAG, "%s", line);
+    log_store(line);
 }
 
 int ftp_server_logs(uint32_t since, char *out, int max_lines, uint32_t *next)
@@ -312,7 +333,10 @@ static void do_retr(session_t *S, const char *arg, long rest_offset)
     reply(S, 150, "Opening data connection for %s.", arg ? arg : "");
     int data = open_data(S);
     if (data < 0) { fclose(f); reply(S, 425, "Cannot open data connection."); return; }
-    char *buf = (char *)malloc(XFER_BUF);
+    /* internal DMA RAM: lets the SDMMC driver read straight into it instead of
+       allocating its own bounce buffer per call (which OOMs under Wi-Fi load) */
+    char *buf = (char *)heap_caps_malloc(XFER_BUF, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!buf) buf = (char *)malloc(XFER_BUF);
     if (!buf) { close(data); fclose(f); reply(S, 451, "Out of memory."); return; }
     size_t r;
     uint64_t sent = 0;
@@ -337,7 +361,8 @@ static void do_stor(session_t *S, const char *arg, bool append)
     reply(S, 150, "Opening data connection for upload.");
     int data = open_data(S);
     if (data < 0) { fclose(f); reply(S, 425, "Cannot open data connection."); return; }
-    char *buf = (char *)malloc(XFER_BUF);
+    char *buf = (char *)heap_caps_malloc(XFER_BUF, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!buf) buf = (char *)malloc(XFER_BUF);
     if (!buf) { close(data); fclose(f); reply(S, 451, "Out of memory."); return; }
     int r;
     uint64_t rcv = 0;

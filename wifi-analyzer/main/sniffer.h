@@ -78,6 +78,7 @@ typedef struct {
     bool recording;      /* writing to disk right now */
     uint64_t bytes;      /* bytes written since start */
     uint32_t frames;     /* frames written since start */
+    uint32_t dropped;    /* frames skipped because the card was busy with an upload/download */
     char path[96];       /* full /sdcard/... path of the open file */
     char last_err[64];   /* last write error, "" if none */
 } pcap_state_t;

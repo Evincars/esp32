@@ -39,6 +39,21 @@ bool sdcard_busy(void);
 /* Human-readable manufacturer for a CID manufacturer id, or nullptr. */
 const char *sdcard_vendor(int mfg_id);
 
+/* ---- shared card I/O: one lock + one internal DMA buffer ----
+   Every bulk read/write of the card (web upload/download, FTP, pcab flush)
+   should go through this so the SDMMC driver never has to allocate its own
+   internal DMA bounce buffer per transfer - that allocation fails under Wi-Fi
+   memory pressure ("sdmmc_cmd: allocate_dma_buf: not enough mem"). The buffer
+   lives in internal DMA-capable RAM and is reused, so memory stays flat no
+   matter how many features (SSH, sniffer, web) run at once. */
+#define SDCARD_IO_BUF 8192
+/* Take the card I/O lock. Returns false on timeout. */
+bool sdcard_io_lock(uint32_t timeout_ms);
+void sdcard_io_unlock(void);
+/* The shared internal DMA buffer; only valid while the io lock is held.
+   *size_out receives its size (SDCARD_IO_BUF). */
+void *sdcard_io_buf(size_t *size_out);
+
 /* (Re)initializes the card and mounts it if it holds FAT. Returns false if busy. */
 bool sdcard_probe_async(void);
 /* Erases the partition table and quick-formats the whole card as one FAT32
