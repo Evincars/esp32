@@ -120,6 +120,25 @@ static bool parse_url(const char *url, char *host, size_t hcap, uint16_t *port, 
     return true;
 }
 
+/* Copies the text of the first <tag>...</tag> in `xml` into out (trimmed). */
+static void xml_tag(const char *xml, const char *tag, char *out, size_t cap)
+{
+    out[0] = 0;
+    char open[32];
+    snprintf(open, sizeof(open), "<%s>", tag);
+    const char *s = strstr(xml, open);
+    if (!s) return;
+    s += strlen(open);
+    char close[32];
+    snprintf(close, sizeof(close), "</%s>", tag);
+    const char *e = strstr(s, close);
+    if (!e) return;
+    size_t l = e - s;
+    if (l >= cap) l = cap - 1;
+    memcpy(out, s, l);
+    out[l] = 0;
+}
+
 static uint32_t resolve(const char *host)
 {
     uint32_t ip = inet_addr(host);
@@ -188,18 +207,9 @@ int tvcast_discover(tv_device_t *out, int max, int timeout_ms)
             if (st > 0 && header_val(desc, "Application-URL", appurl, sizeof(appurl))) {
                 snprintf(d->app_url, sizeof(d->app_url), "%s", appurl);
             }
-            /* friendlyName from the XML body */
-            char *fn = strstr(desc, "<friendlyName>");
-            if (fn) {
-                fn += 14;
-                char *end = strstr(fn, "</friendlyName>");
-                if (end) {
-                    size_t l = end - fn;
-                    if (l >= sizeof(d->name)) l = sizeof(d->name) - 1;
-                    memcpy(d->name, fn, l);
-                    d->name[l] = 0;
-                }
-            }
+            /* friendlyName + manufacturer from the XML body */
+            xml_tag(desc, "friendlyName", d->name, sizeof(d->name));
+            xml_tag(desc, "manufacturer", d->vendor, sizeof(d->vendor));
             free(desc);
         }
         /* DIAL base defaults: many TVs expose it on :8008/apps */

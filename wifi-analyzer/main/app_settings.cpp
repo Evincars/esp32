@@ -20,6 +20,7 @@ app_settings_t g_settings = {
     .ftp_pass = "esp32",
     .ftp_autostart = false,
     .ftp_port = 21,
+    .capture_target = CAPTURE_TO_SD,
 };
 
 void app_settings_load(void)

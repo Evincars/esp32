@@ -23,6 +23,7 @@
 #include "esp_log.h"
 #include "lwip/sockets.h"
 #include "netping.h"
+#include "resman.h"
 #include "oui.h"
 #include "pkt_decode.h"
 #include "portscan.h"
@@ -787,6 +788,37 @@ static esp_err_t h_ping_op(httpd_req_t *req)
     return send_json(req, "409 Conflict", body);
 }
 
+/* GET /api/resman lists the heavy features and current internal RAM; POST with
+   ?stop=<key> stops one. Lets the dashboard offer to free memory when a feature
+   will not start. */
+static esp_err_t h_resman(httpd_req_t *req)
+{
+    note_client(req);
+    if (req->method == HTTP_POST) {
+        char key[16] = "";
+        query_str(req, "stop", key, sizeof(key));
+        for (int i = 0; i < RES_COUNT; i++) {
+            const res_item_t *it = resman_item((res_id_t)i);
+            if (it && strcmp(it->key, key) == 0) {
+                resman_stop((res_id_t)i);
+                return send_json(req, nullptr, "{\"ok\":true}");
+            }
+        }
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"unknown feature\"}");
+    }
+    Json j(req);
+    j.fmt("{\"free\":%u,\"block\":%u,\"features\":[",
+          (unsigned)resman_free_internal(), (unsigned)resman_largest_internal());
+    for (int i = 0; i < RES_COUNT; i++) {
+        const res_item_t *it = resman_item((res_id_t)i);
+        j.fmt("%s{\"key\":\"%s\",", i ? "," : "", it->key);
+        j.kv_str("name", it->name);
+        j.fmt(",\"running\":%s}", resman_is_running((res_id_t)i) ? "true" : "false");
+    }
+    j.raw("]}");
+    return j.finish();
+}
+
 /* ---------------- spectrum + CSI ---------------- */
 
 static esp_err_t h_spectrum(httpd_req_t *req)
@@ -1008,6 +1040,7 @@ static esp_err_t h_sd_status(httpd_req_t *req)
     j.kv_str("path", pc.path);
     j.raw(",");
     j.kv_str("err", pc.last_err);
+    j.fmt(",\"target\":\"%s\"", g_settings.capture_target == CAPTURE_TO_FLASH ? "flash" : "sd");
     j.raw("}}");
     return j.finish();
 }
@@ -1016,14 +1049,23 @@ static esp_err_t h_sd_status(httpd_req_t *req)
 static esp_err_t h_pcap_op(httpd_req_t *req)
 {
     note_client(req);
-    if (!sd_check_mounted(req)) return ESP_OK;
     char op[16] = "";
     query_str(req, "op", op, sizeof(op));
+    if (!strcmp(op, "target")) {
+        char to[8] = "";
+        query_str(req, "to", to, sizeof(to));
+        g_settings.capture_target = !strcmp(to, "flash") ? CAPTURE_TO_FLASH : CAPTURE_TO_SD;
+        app_settings_save();
+        return send_json(req, nullptr, "{\"ok\":true}");
+    }
     if (!strcmp(op, "start")) {
         if (!sniffer_running())
             return send_json(req, "409 Conflict", "{\"ok\":false,\"error\":\"start the sniffer first\"}");
+        /* flash target does not need the SD card mounted */
+        if (g_settings.capture_target == CAPTURE_TO_SD && !sd_check_mounted(req)) return ESP_OK;
         bool ok = sniffer_pcap_start();
-        sd_log("PCAP recording %s", ok ? "started" : "FAILED to start");
+        sd_log("PCAP recording %s (%s)", ok ? "started" : "FAILED to start",
+               g_settings.capture_target == CAPTURE_TO_FLASH ? "flash" : "SD");
         return send_json(req, ok ? nullptr : "500 Internal Server Error",
                          ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"could not open pcap file\"}");
     }
@@ -1032,7 +1074,7 @@ static esp_err_t h_pcap_op(httpd_req_t *req)
         sd_log("PCAP recording stopped");
         return send_json(req, nullptr, "{\"ok\":true}");
     }
-    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be start or stop\"}");
+    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be start, stop or target\"}");
 }
 
 static esp_err_t h_sd_list(httpd_req_t *req)
@@ -1313,6 +1355,8 @@ bool web_server_start(void)
         {"/api/task", HTTP_POST, h_task_op, nullptr},
         {"/api/ping", HTTP_GET, h_ping, nullptr},
         {"/api/ping", HTTP_POST, h_ping_op, nullptr},
+        {"/api/resman", HTTP_GET, h_resman, nullptr},
+        {"/api/resman", HTTP_POST, h_resman, nullptr},
         {"/api/httpmsg", HTTP_GET, h_httpmsg, nullptr},
         {"/api/spectrum", HTTP_GET, h_spectrum, nullptr},
         {"/api/spectrum", HTTP_POST, h_spectrum_op, nullptr},

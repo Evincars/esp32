@@ -66,6 +66,8 @@ typedef enum {
     UI_SCR_SPECTRUM,
     UI_SCR_SDCARD,
     UI_SCR_FTP,
+    UI_SCR_FILES,
+    UI_SCR_PING,
 } ui_screen_id_t;
 
 /* Entry point: shows the splash (normal boots), then calibration if needed, then `start`. */
@@ -122,6 +124,14 @@ lv_color_t ui_heat_color(int v);
 /* Simple yes/no dialog; `on_yes` runs when the confirm button is pressed. */
 void ui_confirm(const char *title, const char *text, const char *yes, lv_color_t yes_color, void (*on_yes)(void));
 
+/* Not-enough-internal-RAM dialog: names `trying` (what the user tried to start)
+   and offers a Stop button for each running heavy feature so they can free RAM
+   and try again. `exclude` is the feature being started (RES_COUNT for none).
+   Takes a plain int to avoid pulling resman.h into every UI translation unit. */
+void ui_lowmem_dialog(const char *trying, int exclude);
+/* true if starting a feature that needs ~`need` bytes is likely to fail now. */
+bool ui_lowmem(unsigned need);
+
 /* ---------- screens ---------- */
 lv_obj_t *ui_menu_create(void);
 lv_obj_t *ui_scanner_create(void);
@@ -139,6 +149,8 @@ lv_obj_t *ui_repeater_create(void);
 lv_obj_t *ui_identity_create(void);
 lv_obj_t *ui_bluetooth_create(void);
 lv_obj_t *ui_tvcast_create(void);
+/* Selected TV's name for the dashboard tile; out[0]=0 if none chosen yet. */
+void ui_tvcast_selected_name(char *out, size_t cap);
 lv_obj_t *ui_ssh_create(void);
 lv_obj_t *ui_web_create(void);
 lv_obj_t *ui_system_create(void);
@@ -146,6 +158,8 @@ lv_obj_t *ui_tasks_create(void);
 lv_obj_t *ui_spectrum_create(void);
 lv_obj_t *ui_sdcard_create(void);
 lv_obj_t *ui_ftp_create(void);
+lv_obj_t *ui_files_create(void);
+lv_obj_t *ui_ping_create(void);
 lv_obj_t *ui_clock_create(void);
 lv_obj_t *ui_settings_create(void);
 lv_obj_t *ui_about_create(void);

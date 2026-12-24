@@ -13,6 +13,8 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
+#include "app_settings.h"
+#include "flashfs.h"
 #include "sdcard.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -121,6 +123,7 @@ static int s_channel = 1;
 #define PCAP_LT_IEEE80211 105
 static portMUX_TYPE s_pcap_mux = portMUX_INITIALIZER_UNLOCKED;
 static FILE *s_pcap_f;
+static bool s_pcap_flash; /* this recording is on internal flash, not SD */
 static pcap_state_t s_pcap;
 static uint64_t s_pcap_flushed_at;
 
@@ -147,8 +150,9 @@ static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
        try-lock: if an upload is holding the card we skip this frame in the
        pcap immediately (live capture keeps running) and count the drop, rather
        than stalling the sniffer worker - a per-frame wait would back up the
-       staging ring and drop far more than it saves. */
-    if (!sdcard_io_lock(0)) {
+       staging ring and drop far more than it saves. Internal flash (SPIFFS) has
+       its own lock, so no SD lock is taken there. */
+    if (!s_pcap_flash && !sdcard_io_lock(0)) {
         s_pcap.dropped++;
         return;
     }
@@ -170,9 +174,10 @@ static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
             s_pcap_flushed_at = s_pcap.bytes;
         }
     }
-    sdcard_io_unlock();
+    if (!s_pcap_flash) sdcard_io_unlock();
     if (!ok) {
-        strlcpy(s_pcap.last_err, "write failed (card full?)", sizeof(s_pcap.last_err));
+        strlcpy(s_pcap.last_err, s_pcap_flash ? "write failed (flash full?)" : "write failed (card full?)",
+                sizeof(s_pcap.last_err));
         sniffer_pcap_stop();
     }
 }
@@ -180,21 +185,31 @@ static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
 bool sniffer_pcap_start(void)
 {
     if (s_pcap_f) return true;
+    bool flash = g_settings.capture_target == CAPTURE_TO_FLASH;
+    const char *root = flash ? FLASHFS_MOUNT : "/sdcard";
+    if (flash && !flashfs_mounted()) {
+        strlcpy(s_pcap.last_err, "internal flash not mounted", sizeof(s_pcap.last_err));
+        return false;
+    }
     /* Create a capture folder; we never fail the start on mkdir errors because
        the folder may already exist (EEXIST). */
-    mkdir("/sdcard/captures", 0755);
+    char dir[64];
+    snprintf(dir, sizeof(dir), "%s/captures", root);
+    mkdir(dir, 0755);
     time_t now = time(nullptr);
     struct tm tm;
     localtime_r(&now, &tm);
     char name[160];
-    snprintf(name, sizeof(name), "/sdcard/captures/%04d%02d%02d-%02d%02d%02d-%s.pcap",
+    snprintf(name, sizeof(name), "%s/captures/%04d%02d%02d-%02d%02d%02d-%s.pcap", root,
              tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
              s_mode == SNIFF_MODE_LAN ? "lan" : "air");
     FILE *f = fopen(name, "wb");
     if (!f) {
-        strlcpy(s_pcap.last_err, "fopen failed (SD not mounted?)", sizeof(s_pcap.last_err));
+        strlcpy(s_pcap.last_err, flash ? "fopen failed (flash full?)" : "fopen failed (SD not mounted?)",
+                sizeof(s_pcap.last_err));
         return false;
     }
+    s_pcap_flash = flash;
     int lt = s_mode == SNIFF_MODE_LAN ? PCAP_LT_EN10MB : PCAP_LT_IEEE80211;
     pcap_write_global(f, lt);
     portENTER_CRITICAL(&s_pcap_mux);

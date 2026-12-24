@@ -5,6 +5,7 @@
 #include "boot_mode.h"
 #include "bt_mgr.h"
 #include "esp_log.h"
+#include "flashfs.h"
 #include "ftp_server.h"
 #include "sdcard.h"
 #include "esp_timer.h"
@@ -51,6 +52,7 @@ extern "C" void app_main(void)
     board_power_init();
     nvs_init();
     app_settings_load();
+    flashfs_mount(); /* internal-flash FS at /flash (Files browser + capture target) */
     /* may put the board straight back to sleep on a double RST press */
     boot_view_t view = boot_mode_init();
 

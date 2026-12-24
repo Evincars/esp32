@@ -6,6 +6,7 @@
 #include "app_settings.h"
 #include "board.h"
 #include "boot_mode.h"
+#include "resman.h"
 #include "sysmon.h"
 #include "time_sync.h"
 #include "ui.h"
@@ -97,6 +98,8 @@ static lv_obj_t *create_screen(ui_screen_id_t id)
     case UI_SCR_SPECTRUM: return ui_spectrum_create();
     case UI_SCR_SDCARD: return ui_sdcard_create();
     case UI_SCR_FTP: return ui_ftp_create();
+    case UI_SCR_FILES: return ui_files_create();
+    case UI_SCR_PING: return ui_ping_create();
     case UI_SCR_WEB: return ui_web_create();
     case UI_SCR_SYSTEM: return ui_system_create();
     case UI_SCR_CLOCK: return ui_clock_create();
@@ -537,6 +540,71 @@ void ui_confirm(const char *title, const char *text, const char *yes, lv_color_t
     lv_obj_set_style_bg_color(ok, yes_color, 0);
     lv_obj_set_style_text_color(ok, UI_COL_ON_FILL, 0);
     lv_obj_add_event_cb(ok, on_confirm_yes, LV_EVENT_CLICKED, mb);
+}
+
+/* ---- not-enough-internal-RAM dialog (offers to stop a running feature) ---- */
+
+static lv_obj_t *s_lowmem_mb;
+
+static void on_lowmem_stop(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    resman_stop((res_id_t)id);
+    if (s_lowmem_mb) lv_msgbox_close(s_lowmem_mb);
+    s_lowmem_mb = nullptr;
+}
+
+static void on_lowmem_cancel(lv_event_t *)
+{
+    if (s_lowmem_mb) lv_msgbox_close(s_lowmem_mb);
+    s_lowmem_mb = nullptr;
+}
+
+bool ui_lowmem(unsigned need)
+{
+    return resman_low(need);
+}
+
+void ui_lowmem_dialog(const char *trying, int exclude)
+{
+    res_item_t running[RES_COUNT];
+    int n = resman_running(running, RES_COUNT, (res_id_t)exclude);
+
+    lv_obj_t *mb = lv_msgbox_create(nullptr);
+    s_lowmem_mb = mb;
+    lv_obj_set_width(mb, 280);
+    lv_obj_set_style_bg_color(mb, UI_COL_CARD, 0);
+    lv_obj_set_style_border_color(mb, UI_COL_BORDER, 0);
+    lv_obj_set_style_border_width(mb, 1, 0);
+    lv_obj_set_style_radius(mb, UI_RADIUS, 0);
+    lv_msgbox_add_title(mb, "Not enough free memory");
+
+    char text[200];
+    unsigned freek = (unsigned)(resman_free_internal() / 1024);
+    unsigned blockk = (unsigned)(resman_largest_internal() / 1024);
+    if (n > 0)
+        snprintf(text, sizeof(text),
+                 "Can't start %s: only %uK internal RAM free (%uK block). Stop one of the features below and try again.",
+                 trying, freek, blockk);
+    else
+        snprintf(text, sizeof(text),
+                 "Can't start %s: only %uK internal RAM free (%uK block), and nothing else to stop.",
+                 trying, freek, blockk);
+    lv_msgbox_add_text(mb, text);
+
+    for (int i = 0; i < n; i++) {
+        char lbl[32];
+        snprintf(lbl, sizeof(lbl), LV_SYMBOL_STOP " %s", running[i].name);
+        lv_obj_t *b = lv_msgbox_add_footer_button(mb, lbl);
+        lv_obj_set_style_radius(b, 3, 0);
+        lv_obj_set_style_bg_color(b, UI_COL_BAD, 0);
+        lv_obj_set_style_text_color(b, UI_COL_ON_FILL, 0);
+        lv_obj_add_event_cb(b, on_lowmem_stop, LV_EVENT_CLICKED, (void *)(intptr_t)running[i].id);
+    }
+    lv_obj_t *no = lv_msgbox_add_footer_button(mb, "Cancel");
+    lv_obj_set_style_radius(no, 3, 0);
+    lv_obj_set_style_bg_color(no, UI_COL_CARD_HI, 0);
+    lv_obj_add_event_cb(no, on_lowmem_cancel, LV_EVENT_CLICKED, nullptr);
 }
 
 /* ---------------- effects ---------------- */

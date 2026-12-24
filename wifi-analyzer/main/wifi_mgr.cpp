@@ -8,6 +8,7 @@
 #include "esp_netif_net_stack.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/etharp.h"
@@ -562,7 +563,7 @@ static void lan_scan_task(void *)
     s_lan_scanning = false;
     s_lan_gen = s_lan_gen + 1;
     ESP_LOGI(TAG, "LAN scan done: %d hosts", s_host_count);
-    vTaskDelete(nullptr);
+    vTaskDeleteWithCaps(nullptr);
 }
 
 bool wifi_mgr_lan_scan_start(void)
@@ -570,7 +571,10 @@ bool wifi_mgr_lan_scan_start(void)
     if (s_lan_scanning || s_state != WIFI_ST_CONNECTED) return false;
     s_lan_scanning = true;
     s_lan_progress = 0;
-    if (xTaskCreatePinnedToCore(lan_scan_task, "lan_scan", 4096, nullptr, 3, nullptr, 0) != pdPASS) {
+    /* PSRAM stack: discovery no longer needs a 4 KB internal block, so it starts
+       even while FTP/sniffer have fragmented internal RAM. */
+    if (xTaskCreatePinnedToCoreWithCaps(lan_scan_task, "lan_scan", 4096, nullptr, 3, nullptr, 0,
+                                        MALLOC_CAP_SPIRAM) != pdPASS) {
         s_lan_scanning = false;
         return false;
     }

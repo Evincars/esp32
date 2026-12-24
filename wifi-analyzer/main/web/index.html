@@ -30,6 +30,9 @@ section.wide{grid-column:1/-1}
 .tab.on{color:var(--accent);background:var(--surface);border-color:var(--border);border-bottom:1px solid var(--surface)}
 .tabpanel{display:none}
 .tabpanel.on{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+.halfrow{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.halfrow > section{min-width:0}
+@media (max-width:700px){.halfrow{grid-template-columns:1fr}}
 @media (max-width:560px){.tab{padding:6px 10px;font-size:12px}}
 
 /* ---- header mini-vitals: always on screen, even scrolled into a tab ---- */
@@ -240,6 +243,7 @@ a.iconbtn{text-decoration:none}
 
   <!-- ============ SYSTEM tab ============ -->
   <div class="tabpanel" data-tab="system">
+  <div class="halfrow">
   <section>
     <h2>System <span class="aside" id="uptime"></span></h2>
     <div class="tiles">
@@ -259,18 +263,19 @@ a.iconbtn{text-decoration:none}
     </tr></thead><tbody></tbody></table></div>
     <div class="dim" style="font-size:11px;margin-top:6px">CPU% = share of one core over the last second. IDLE0/IDLE1 run when a core has nothing else to do, so they show each core's idle time. Click a column to sort, a row for details.</div>
   </section>
+  </div><!-- /halfrow -->
 
-  <section>
+  <section class="wide">
     <h2>Wi-Fi <span class="aside" id="wstate"></span></h2>
     <dl class="kv" id="wifi"></dl>
   </section>
 
-  <section id="sshsec">
+  <section class="wide" id="sshsec">
     <h2>SSH server <span class="aside" id="sshstate"></span></h2>
     <dl class="kv" id="ssh"></dl>
   </section>
 
-  <section id="ftpsec">
+  <section class="wide" id="ftpsec">
     <h2>FTP server <span class="aside" id="ftpstate"></span></h2>
     <dl class="kv" id="ftp"></dl>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center;font-size:12px">
@@ -424,7 +429,11 @@ a.iconbtn{text-decoration:none}
     <div id="sdlog" class="log" style="margin-top:4px">no events yet — uploads, downloads, FTP logins and errors show up here.</div>
 
     <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-      <span class="dim" style="font-size:12px">Packet capture → SD (Wireshark PCAP):</span>
+      <span class="dim" style="font-size:12px">Packet capture (Wireshark PCAP) →</span>
+      <select id="pcaptarget" title="where new captures are written">
+        <option value="sd">SD card</option>
+        <option value="flash">Internal flash</option>
+      </select>
       <button id="pcaptoggle">Start PCAP</button>
       <span id="pcapinfo" class="dim" style="font-size:12px"></span>
     </div>
@@ -833,6 +842,26 @@ syncPkControls();
 function openModal(title, html, kind) { modalKind = kind || ''; $('#mtitle').innerHTML = title; $('#mbody').innerHTML = html; $('#modal').classList.add('show'); }
 function closeModal() { $('#modal').classList.remove('show'); modalKind = ''; tkOpen = 0; }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+/* "not enough internal RAM" dialog: lists running features with Stop buttons so
+   the user can free memory and retry. onStopped() runs after a feature stops. */
+async function lowMemDialog(trying, onStopped) {
+  let r; try { r = await get('/api/resman'); } catch (e) { alert('Low on memory starting ' + trying); return; }
+  const running = r.features.filter(f => f.running);
+  const freek = Math.round(r.free / 1024), blockk = Math.round(r.block / 1024);
+  const list = running.length
+    ? running.map(f => `<button class="danger" data-stop="${f.key}" style="margin:3px 6px 3px 0">■ Stop ${esc(f.name)}</button>`).join('')
+    : '<span class="dim">Nothing else is running to stop.</span>';
+  openModal(`Not enough free memory`,
+    `<p style="margin:0 0 10px">Can't start <b>${esc(trying)}</b>: only <b>${freek}K</b> internal RAM free (<b>${blockk}K</b> contiguous block).
+     Internal RAM — not PSRAM — is what task stacks and DMA need. Stop a feature to free some and try again.</p>
+     <div id="lmlist">${list}</div>`, 'lowmem');
+  $('#lmlist').querySelectorAll('button[data-stop]').forEach(b => b.addEventListener('click', async () => {
+    try { await post('/api/resman?stop=' + b.dataset.stop); } catch (e) { alert(e.message); return; }
+    closeModal();
+    if (onStopped) onStopped();
+  }));
+}
 
 /* one collapsible JSON node */
 function jsonNode(key, val) {
@@ -1364,7 +1393,11 @@ $('#sdftoggle').addEventListener('click', async () => {
 /* FTP tile on the System tab */
 $('#ftptoggle').addEventListener('click', async () => {
   const r = $('#ftptoggle').textContent.includes('Stop') ? 'stop' : 'start';
-  try { await post('/api/ftp?op=' + r); await status(); } catch (e) { alert(e.message); }
+  try { await post('/api/ftp?op=' + r); await status(); }
+  catch (e) {
+    if (r === 'start') lowMemDialog('the FTP server', () => post('/api/ftp?op=start').then(status).catch(() => {}));
+    else alert(e.message);
+  }
 });
 $('#sdfsave').addEventListener('click', async () => {
   const u = encodeURIComponent($('#sdfuser').value), p = encodeURIComponent($('#sdfpass').value), port = encodeURIComponent($('#sdfport').value);
@@ -1411,9 +1444,15 @@ $('#pcaptoggle').addEventListener('click', async () => {
   try { await post('/api/sd/pcap/op?op=' + (running ? 'stop' : 'start')); await sdPollStatus(); }
   catch (e) { alert(e.message); }
 });
+$('#pcaptarget').addEventListener('change', async () => {
+  try { await post('/api/sd/pcap/op?op=target&to=' + $('#pcaptarget').value); await sdPollStatus(); }
+  catch (e) { alert(e.message); }
+});
 function pcapRender(p) {
-  const btn = $('#pcaptoggle'), info = $('#pcapinfo');
+  const btn = $('#pcaptoggle'), info = $('#pcapinfo'), sel = $('#pcaptarget');
   if (!p) { info.textContent = ''; return; }
+  if (p.target && document.activeElement !== sel) sel.value = p.target;
+  sel.disabled = p.recording;
   btn.textContent = p.recording ? 'Stop PCAP' : 'Start PCAP';
   btn.classList.toggle('danger', p.recording);
   btn.classList.toggle('primary', !p.recording);

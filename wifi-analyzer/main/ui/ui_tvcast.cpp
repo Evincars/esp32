@@ -94,24 +94,15 @@ static void on_app(lv_event_t *e)
     start_action(0, app, nullptr, msg);
 }
 
-static void on_youtube(lv_event_t *) { start_action(2, "YouTube", "", "Opening YouTube"); }
 static void on_stop(lv_event_t *)
 {
-    start_action(1, s_last_app[0] ? s_last_app : "YouTube", nullptr, "Stopping app");
+    /* DELETE the running app returns most TVs to their home screen (there is no
+       generic "Back" key in DIAL) */
+    start_action(1, s_last_app[0] ? s_last_app : "YouTube", nullptr, "Returning to home");
 }
 static void on_status(lv_event_t *)
 {
     start_action(3, s_last_app[0] ? s_last_app : "YouTube", nullptr, "Checking");
-}
-
-static void on_video_done(const char *text, void *)
-{
-    if (text && text[0]) start_action(2, "YouTube", text, "Playing video");
-    ui_go(UI_SCR_TVCAST);
-}
-static void on_video(lv_event_t *)
-{
-    ui_text_input("YouTube video", "video id (e.g. dQw4w9WgXcQ)", "", false, on_video_done, nullptr, UI_SCR_TVCAST);
 }
 
 static void on_custom_done(const char *text, void *)
@@ -130,9 +121,10 @@ static void on_custom(lv_event_t *)
 
 /* ---------------- build helpers ---------------- */
 
-static lv_obj_t *app_btn(lv_obj_t *parent, const char *label, lv_color_t col, const char *app_name)
+/* plain (non-highlighted) app launcher button */
+static lv_obj_t *app_btn(lv_obj_t *parent, const char *label, const char *app_name)
 {
-    lv_obj_t *b = ui_button(parent, label, col);
+    lv_obj_t *b = ui_button_outline(parent, label);
     lv_obj_set_size(b, 98, 34);
     lv_obj_add_event_cb(b, on_app, LV_EVENT_CLICKED, (void *)app_name);
     return b;
@@ -159,7 +151,8 @@ static void rebuild_list(void)
 
         esp_ip4_addr_t ip = {s_devs[i].ip};
         lv_obj_t *ipl = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
-        lv_label_set_text_fmt(ipl, IPSTR, IP2STR(&ip));
+        if (s_devs[i].vendor[0]) lv_label_set_text_fmt(ipl, "%s · " IPSTR, s_devs[i].vendor, IP2STR(&ip));
+        else lv_label_set_text_fmt(ipl, IPSTR, IP2STR(&ip));
         lv_obj_align(ipl, LV_ALIGN_RIGHT_MID, -8, 0);
     }
 }
@@ -178,10 +171,23 @@ static void poll(lv_timer_t *)
     if (s_busy) lv_label_set_text_fmt(S.result, "%s...", s_last_msg);
     else if (s_last_http) {
         bool ok = s_last_http >= 200 && s_last_http < 300;
-        if (s_act_kind == 3) lv_label_set_text_fmt(S.result, "%s (HTTP %d)", s_last_msg, s_last_http);
-        else lv_label_set_text_fmt(S.result, "%s: HTTP %d %s", s_last_msg, s_last_http, ok ? "OK" : "failed");
+        if (s_last_http == 404)
+            lv_label_set_text_fmt(S.result, "%s is not installed on this TV", s_last_app[0] ? s_last_app : "That app");
+        else if (s_act_kind == 3)
+            lv_label_set_text_fmt(S.result, "%s (HTTP %d)", s_last_msg, s_last_http);
+        else if (s_last_http < 0)
+            lv_label_set_text_fmt(S.result, "%s: no response (TV off or unreachable)", s_last_msg);
+        else
+            lv_label_set_text_fmt(S.result, "%s: HTTP %d %s", s_last_msg, s_last_http, ok ? "OK" : "failed");
         lv_obj_set_style_text_color(S.result, ok ? UI_COL_GOOD : UI_COL_BAD, 0);
     }
+}
+
+/* Name of the currently-selected TV for the dashboard tile ("" if none). */
+void ui_tvcast_selected_name(char *out, size_t cap)
+{
+    if (s_sel >= 0 && s_sel < s_count) strlcpy(out, s_devs[s_sel].name, cap);
+    else if (cap) out[0] = 0;
 }
 
 /* ---------------- screen ---------------- */
@@ -223,7 +229,10 @@ lv_obj_t *ui_tvcast_create(void)
         lv_obj_set_width(nm, LV_PCT(100));
         esp_ip4_addr_t ip = {s_devs[s_sel].ip};
         lv_obj_t *sub = ui_label(card, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
-        lv_label_set_text_fmt(sub, IPSTR "  port %u", IP2STR(&ip), s_devs[s_sel].port);
+        if (s_devs[s_sel].vendor[0])
+            lv_label_set_text_fmt(sub, "%s  ·  " IPSTR "  port %u", s_devs[s_sel].vendor, IP2STR(&ip), s_devs[s_sel].port);
+        else
+            lv_label_set_text_fmt(sub, IPSTR "  port %u", IP2STR(&ip), s_devs[s_sel].port);
     }
 
     /* device list */
@@ -245,14 +254,9 @@ lv_obj_t *ui_tvcast_create(void)
         lv_obj_set_style_pad_row(grid, 6, 0);
         lv_obj_set_style_pad_column(grid, 6, 0);
 
-        app_btn(grid, "YouTube", UI_COL_BAD, "YouTube");
-        lv_obj_t *pv = ui_button(grid, "Play video", UI_COL_ACCENT);
-        lv_obj_set_size(pv, 98, 34);
-        lv_obj_add_event_cb(pv, on_video, LV_EVENT_CLICKED, nullptr);
-        app_btn(grid, "Netflix", UI_COL_BAD, "Netflix");
-        app_btn(grid, "Prime", UI_COL_ACCENT, "PrimeVideo");
-        app_btn(grid, "Disney+", UI_COL_ACCENT, "Disney");
-        app_btn(grid, "Spotify", UI_COL_GOOD, "Spotify");
+        app_btn(grid, "YouTube", "YouTube");
+        app_btn(grid, "Netflix", "Netflix");
+        app_btn(grid, "Spotify", "Spotify");
 
         lv_obj_t *cu = ui_button_outline(grid, "App...");
         lv_obj_set_size(cu, 98, 34);

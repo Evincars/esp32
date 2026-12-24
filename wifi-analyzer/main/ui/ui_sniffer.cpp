@@ -6,6 +6,7 @@
 #include "esp_timer.h"
 #include "netping.h"
 #include "pkt_decode.h"
+#include "resman.h"
 #include "sniffer.h"
 #include "ui.h"
 #include "wifi_mgr.h"
@@ -96,8 +97,10 @@ static bool start_capture(void)
         ui_toast("LAN capture needs a Wi-Fi connection", UI_COL_ACCENT);
         return false;
     }
-    if (!sniffer_start(s_mode)) {
-        ui_toast("Could not start the capture", UI_COL_BAD);
+    /* the worker needs a ~6 KB internal stack; if internal RAM is too tight,
+       offer to stop another feature instead of just failing */
+    if (ui_lowmem(6144) || !sniffer_start(s_mode)) {
+        ui_lowmem_dialog("packet capture", RES_SNIFFER);
         return false;
     }
     return true;

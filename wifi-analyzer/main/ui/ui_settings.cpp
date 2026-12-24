@@ -121,6 +121,12 @@ static void on_rst(lv_event_t *e)
     app_settings_save();
 }
 
+static void on_capture_target(lv_event_t *e)
+{
+    g_settings.capture_target = selected(e) == 1 ? CAPTURE_TO_FLASH : CAPTURE_TO_SD;
+    app_settings_save();
+}
+
 static void on_calibrate(lv_event_t *)
 {
     ui_go(UI_SCR_CALIBRATE);
@@ -213,6 +219,10 @@ lv_obj_t *ui_settings_create(void)
 
     row = setting_row(content, "RST shortcuts", "RST: next view, twice: sleep");
     lv_obj_add_event_cb(row_switch(row, g_settings.rst_shortcuts), on_rst, LV_EVENT_VALUE_CHANGED, nullptr);
+
+    row = setting_row(content, "Capture storage", "where the sniffer saves .pcap files");
+    lv_obj_add_event_cb(row_dropdown(row, "SD card\nInternal flash", g_settings.capture_target == CAPTURE_TO_FLASH ? 1 : 0, 130),
+                        on_capture_target, LV_EVENT_VALUE_CHANGED, nullptr);
 
     row = setting_row(content, "Touch calibration", "if taps land off-target");
     lv_obj_add_event_cb(row_button(row, "Calibrate", UI_COL_ACCENT), on_calibrate, LV_EVENT_CLICKED, nullptr);

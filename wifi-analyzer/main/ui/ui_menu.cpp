@@ -6,6 +6,7 @@
 #include "bt_mgr.h"
 #include "ftp_server.h"
 #include "netid.h"
+#include "netping.h"
 #include "portscan.h"
 #include "repeater.h"
 #include "rogue_ap.h"
@@ -37,17 +38,18 @@ typedef struct {
 static const tile_def_t TILES[] = {
     {"Scanner", UI_SCR_SCANNER, "WI-FI"}, {"Channels", UI_SCR_CHANNELS, nullptr},
     {"Spectrum", UI_SCR_SPECTRUM, nullptr}, {"Network", UI_SCR_NETWORK, nullptr},
-    {"Port scan", UI_SCR_PORTS, nullptr},   {"Sniffer", UI_SCR_SNIFFER, nullptr},
+    {"Port scan", UI_SCR_PORTS, nullptr},   {"Ping", UI_SCR_PING, nullptr},
+    {"Sniffer", UI_SCR_SNIFFER, nullptr},
 
     {"Deauth", UI_SCR_DEAUTH, "RF / ATTACKS"}, {"Beacon spam", UI_SCR_BEACON, nullptr},
     {"Rogue AP", UI_SCR_ROGUE, nullptr},       {"CSI Radar", UI_SCR_CSI, nullptr},
-    {"Locate", UI_SCR_LOCATE, nullptr, true}, /* FTM to the router fails on most APs */
 
     {"Repeater", UI_SCR_REPEATER, "NETWORK TOOLS"}, {"MAC identity", UI_SCR_IDENTITY, nullptr},
     {"SSH", UI_SCR_SSH, nullptr},                   {"Web server", UI_SCR_WEB, nullptr},
+    {"FTP server", UI_SCR_FTP, nullptr},
 
     {"Bluetooth", UI_SCR_BLUETOOTH, "DEVICES"}, {"TV cast", UI_SCR_TVCAST, nullptr},
-    {"SD card", UI_SCR_SDCARD, nullptr},        {"FTP server", UI_SCR_FTP, nullptr},
+    {"SD card", UI_SCR_SDCARD, nullptr},        {"Files", UI_SCR_FILES, nullptr},
 
     {"System", UI_SCR_SYSTEM, "SYSTEM"}, {"Clock", UI_SCR_CLOCK, nullptr},
     {"Settings", UI_SCR_SETTINGS, nullptr}, {"About", UI_SCR_ABOUT, nullptr},
@@ -161,6 +163,18 @@ static void update(lv_timer_t *)
             else set_value(i, dim, "stopped");
             break;
         }
+        case UI_SCR_PING: {
+            netping_status_t st;
+            netping_status(&st);
+            if (st.error[0]) set_value(i, UI_COL_BAD, "error");
+            else if (st.resolving) set_value(i, UI_COL_ACCENT, "resolving");
+            else if (st.running) {
+                unsigned loss = st.sent ? (unsigned)((st.sent - st.received) * 100 / st.sent) : 0;
+                set_value(i, loss == 0 ? UI_COL_GOOD : loss < 50 ? UI_COL_ACCENT : UI_COL_BAD,
+                          "%lu/%lu  %u%%", (unsigned long)st.received, (unsigned long)st.sent, loss);
+            } else set_value(i, dim, "idle");
+            break;
+        }
         case UI_SCR_DEAUTH: {
             attack_status_t st;
             wifi_attack_deauth_status(&st);
@@ -192,14 +206,6 @@ static void update(lv_timer_t *)
             else set_value(i, dim, "off");
             break;
         }
-        case UI_SCR_LOCATE: {
-            ftm_status_t st;
-            wifi_ftm_status(&st);
-            if (st.running && st.state == FTM_OK) set_value(i, UI_COL_GOOD, "%.1f m", st.dist_cm / 100.0f);
-            else if (st.running) set_value(i, UI_COL_ACCENT, "measuring");
-            else set_value(i, dim, "idle");
-            break;
-        }
         case UI_SCR_REPEATER: {
             repeater_status_t st;
             repeater_status(&st);
@@ -217,9 +223,13 @@ static void update(lv_timer_t *)
             else if (bt_scanning()) set_value(i, UI_COL_ACCENT, "%d scan", bt_scan_count());
             else set_value(i, dim, "idle");
             break;
-        case UI_SCR_TVCAST:
-            set_value(i, dim, "DIAL");
+        case UI_SCR_TVCAST: {
+            char tv[40];
+            ui_tvcast_selected_name(tv, sizeof(tv));
+            if (tv[0]) set_value(i, UI_COL_GOOD, "%s", tv);
+            else set_value(i, dim, "DIAL");
             break;
+        }
         case UI_SCR_SDCARD: {
             sd_status_t st;
             sdcard_status(&st);
@@ -245,6 +255,9 @@ static void update(lv_timer_t *)
             else set_value(i, dim, "off");
             break;
         }
+        case UI_SCR_FILES:
+            set_value(i, dim, "flash + SD");
+            break;
         case UI_SCR_WEB:
             if (web_server_running()) set_value(i, UI_COL_GOOD, "on :80");
             else set_value(i, dim, "off");

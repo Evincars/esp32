@@ -23,7 +23,12 @@ typedef struct {
     char ftp_pass[65];
     bool ftp_autostart;      /* start the FTP server at boot */
     uint16_t ftp_port;       /* default 21 */
+    uint8_t capture_target;  /* where the sniffer saves .pcap files: 0 = SD card, 1 = internal flash */
 } app_settings_t;
+
+/* capture_target values */
+#define CAPTURE_TO_SD 0
+#define CAPTURE_TO_FLASH 1
 
 /* Global, loaded once at boot. Call app_settings_save() after changing it. */
 extern app_settings_t g_settings;

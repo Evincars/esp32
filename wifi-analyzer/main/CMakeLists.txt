@@ -58,6 +58,10 @@ idf_component_register(
         "ui/ui_spectrum.cpp"
         "ui/ui_sdcard.cpp"
         "ui/ui_ftp.cpp"
+        "ui/ui_files.cpp"
+        "ui/ui_ping.cpp"
+        "flashfs.cpp"
+        "resman.cpp"
     INCLUDE_DIRS "." "ui"
     EMBED_TXTFILES "web/index.html"
     PRIV_REQUIRES
@@ -90,6 +94,7 @@ idf_component_register(
         nvs_flash
         sdmmc
         spi_flash
+        spiffs
 )
 
 # LVGL style selectors OR different enums together (LV_PART_* | LV_STATE_*), which C++20 flags.

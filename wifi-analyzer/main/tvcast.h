@@ -11,6 +11,7 @@
 
 typedef struct {
     char name[40];    /* friendlyName, or the host if unknown */
+    char vendor[24];  /* <manufacturer> from the device XML (Samsung, Sony...) */
     uint32_t ip;      /* IPv4, network byte order */
     uint16_t port;    /* DIAL REST port (commonly 8008) */
     char app_url[96]; /* DIAL REST base, from the Application-URL header */
