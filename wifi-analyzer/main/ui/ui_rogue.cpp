@@ -69,6 +69,14 @@ static void on_edit(lv_event_t *)
     ui_text_input("Rogue SSID", "Free WiFi", s_ssid, false, on_ssid_done, nullptr, UI_SCR_ROGUE);
 }
 
+static void on_capture(lv_event_t *)
+{
+    /* Clients are bridged through this device, so the Sniffer's LAN mode sees
+       everything they send. Rogue AP does not capture packets itself - send
+       the user to the sniffer, where they turn LAN capture on. */
+    ui_go(UI_SCR_SNIFFER);
+}
+
 static void on_toggle(lv_event_t *)
 {
     if (rogue_ap_running()) {
@@ -108,6 +116,14 @@ lv_obj_t *ui_rogue_create(void)
     lv_obj_t *edit = ui_button_outline(content, "Edit SSID");
     lv_obj_set_size(edit, 110, 28);
     lv_obj_add_event_cb(edit, on_edit, LV_EVENT_CLICKED, nullptr);
+
+    lv_obj_t *capbtn = ui_button_outline(content, "Capture traffic " LV_SYMBOL_RIGHT);
+    lv_obj_set_size(capbtn, LV_PCT(100), 28);
+    lv_obj_add_event_cb(capbtn, on_capture, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *caphint = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
+                                 "Clients are bridged through this device - open the Sniffer and start LAN capture to record their traffic.");
+    lv_label_set_long_mode(caphint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(caphint, LV_PCT(100));
 
     lv_obj_t *cap = ui_caption(content, "CAPTURED CREDENTIALS");
 

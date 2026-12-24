@@ -1043,6 +1043,8 @@ void sniffer_stats(sniff_stats_t *out)
         size_t free_b = xRingbufferGetCurFreeSize(s_stage);
         out->queue_pct = (uint32_t)(100 - std::min<size_t>(free_b * 100 / STAGE_BYTES, 100));
     }
+    out->paused = s_running && s_lowmem;
+    out->free_internal = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 }
 
 bool sniffer_msg_info(uint32_t id, sniff_msg_t *out)

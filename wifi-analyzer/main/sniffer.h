@@ -102,6 +102,8 @@ typedef struct {
     uint32_t oldest;   /* oldest frame still stored */
     uint32_t store_kb; /* size of the frame store */
     uint32_t queue_pct; /* staging queue fill, 0..100 */
+    bool paused;       /* capture auto-paused: internal RAM fell too low (FTP/web pressure) */
+    uint32_t free_internal; /* internal 8-bit RAM free right now, bytes */
 } sniff_stats_t;
 
 /* One HTTP request or response, reassembled from its TCP segments. */

@@ -19,7 +19,7 @@ typedef struct {
     uint32_t sent, received;
     uint32_t last_ms, min_ms, max_ms, sum_ms;
     int last_ttl;
-    char error[48];
+    char error[128];
     int nlines;
     uint32_t total_lines; /* lines ever written in this session (for incremental readers) */
     char lines[NETPING_LOG][NETPING_LINE];

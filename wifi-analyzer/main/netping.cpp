@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -58,6 +59,23 @@ static void fail(uint32_t gen, const char *why)
         add_line_locked(line);
     }
     taskEXIT_CRITICAL(&s_mux);
+}
+
+/* esp_ping needs a FreeRTOS task stack and a raw ICMP socket, both of which
+   must come from internal (8-bit) RAM — PSRAM does not count, which is why a
+   ping can fail while PSRAM looks free. Report what is actually available so
+   the message points at the real limit. */
+#define PING_MIN_INTERNAL 12288 /* resolver + ping task stacks + socket buffers */
+static size_t free_internal(void)
+{
+    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+static void mem_msg(char *out, size_t n, const char *what)
+{
+    size_t freeb = free_internal();
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    snprintf(out, n, "%s: only %uK internal RAM free (%uK block) - stop FTP/sniffer and retry",
+             what, (unsigned)(freeb / 1024), (unsigned)(largest / 1024));
 }
 
 static void on_success(esp_ping_handle_t hdl, void *args)
@@ -185,7 +203,9 @@ static void resolve_task(void *arg)
     cbs.on_ping_end = on_end;
     esp_ping_handle_t hdl = nullptr;
     if (esp_ping_new_session(&cfg, &cbs, &hdl) != ESP_OK) {
-        fail(gen, "could not open an ICMP socket");
+        char msg[NETPING_LINE];
+        mem_msg(msg, sizeof(msg), "could not open an ICMP socket");
+        fail(gen, msg);
         vTaskDelete(nullptr);
         return;
     }
@@ -221,6 +241,11 @@ const char *netping_start(const char *host, int count)
     if (!*host) return "enter an IP address or host name";
     if (strlen(host) >= sizeof(s_st.target)) return "host name too long";
     if (wifi_mgr_state() != WIFI_ST_CONNECTED) return "not connected to Wi-Fi";
+    if (free_internal() < PING_MIN_INTERNAL) {
+        static char msg[128];
+        mem_msg(msg, sizeof(msg), "cannot start ping");
+        return msg;
+    }
 
     uint32_t gen;
     taskENTER_CRITICAL(&s_mux);
@@ -236,8 +261,12 @@ const char *netping_start(const char *host, int count)
     taskEXIT_CRITICAL(&s_mux);
 
     if (xTaskCreatePinnedToCore(resolve_task, "ping_dns", 4096, (void *)(uintptr_t)gen, 3, nullptr, 0) != pdPASS) {
-        fail(gen, "out of memory");
-        return "out of memory";
+        static char msg[128];
+        mem_msg(msg, sizeof(msg), "out of memory");
+        taskENTER_CRITICAL(&s_mux);
+        if (gen == s_gen) s_st.resolving = false;
+        taskEXIT_CRITICAL(&s_mux);
+        return msg;
     }
     ESP_LOGI(TAG, "pinging %s", host);
     return nullptr;

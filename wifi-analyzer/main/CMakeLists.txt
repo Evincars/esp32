@@ -57,6 +57,7 @@ idf_component_register(
         "ui/ui_tasks.cpp"
         "ui/ui_spectrum.cpp"
         "ui/ui_sdcard.cpp"
+        "ui/ui_ftp.cpp"
     INCLUDE_DIRS "." "ui"
     EMBED_TXTFILES "web/index.html"
     PRIV_REQUIRES

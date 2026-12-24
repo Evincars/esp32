@@ -336,6 +336,18 @@ static esp_err_t h_status(httpd_req_t *req)
     j.kv_str("user", sshuser);
     j.raw("},");
 
+    /* FTP summary so the dashboard's FTP tile stays live on every tab, not
+       only while the Files tab is polling /api/sd */
+    ftp_stats_t fs;
+    ftp_server_stats(&fs);
+    j.fmt("\"ftp\":{\"running\":%s,\"port\":%u,\"active\":%u,\"sessions\":%lu,\"up\":%llu,\"down\":%llu,",
+          fs.running ? "true" : "false", fs.port, fs.active, (unsigned long)fs.sessions,
+          (unsigned long long)fs.bytes_up, (unsigned long long)fs.bytes_down);
+    j.kv_str("user", g_settings.ftp_user);
+    j.raw(",");
+    j.kv_str("last_client", fs.last_client);
+    j.raw("},");
+
     j.fmt("\"web\":{\"requests\":%lu}}", (unsigned long)s_requests);
     return j.finish();
 }
@@ -479,9 +491,11 @@ static esp_err_t h_packets(httpd_req_t *req)
           (unsigned long)st.dhcp, (unsigned long)st.web, (unsigned long)st.http, (unsigned long)st.json);
     j.fmt("\"mgmt\":%lu,\"data\":%lu,\"eapol\":%lu,\"other\":%lu,", (unsigned long)st.mgmt,
           (unsigned long)st.data, (unsigned long)st.eapol, (unsigned long)st.other);
-    j.fmt("\"dropped\":%lu,\"msgs\":%lu,\"capacity\":%lu,\"oldest\":%lu,\"store_kb\":%lu,\"queue\":%lu},",
+    j.fmt("\"dropped\":%lu,\"msgs\":%lu,\"capacity\":%lu,\"oldest\":%lu,\"store_kb\":%lu,\"queue\":%lu,"
+          "\"paused\":%s,\"free_internal\":%lu},",
           (unsigned long)st.dropped, (unsigned long)st.msgs, (unsigned long)st.capacity, (unsigned long)st.oldest,
-          (unsigned long)st.store_kb, (unsigned long)st.queue_pct);
+          (unsigned long)st.store_kb, (unsigned long)st.queue_pct,
+          st.paused ? "true" : "false", (unsigned long)st.free_internal);
 
     /* oldest first, at most 100 frames newer than `since` */
     uint32_t last = sniffer_last_seq();
@@ -768,7 +782,7 @@ static esp_err_t h_ping_op(httpd_req_t *req)
     int count = (int)std::min<uint32_t>(query_u32(req, "count", 4), 1000);
     const char *err = netping_start(host, count);
     if (!err) return send_json(req, nullptr, "{\"ok\":true}");
-    char body[96];
+    char body[160];
     snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", err);
     return send_json(req, "409 Conflict", body);
 }

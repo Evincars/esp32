@@ -4,6 +4,7 @@
 
 #include "app_settings.h"
 #include "bt_mgr.h"
+#include "ftp_server.h"
 #include "netid.h"
 #include "portscan.h"
 #include "repeater.h"
@@ -29,7 +30,8 @@
 typedef struct {
     const char *title;
     ui_screen_id_t target;
-    const char *cat; /* category header shown before this tile when it changes */
+    const char *cat;        /* category header shown before this tile when it changes */
+    bool disabled = false;  /* shown greyed out and not tappable (feature unavailable) */
 } tile_def_t;
 
 static const tile_def_t TILES[] = {
@@ -39,13 +41,13 @@ static const tile_def_t TILES[] = {
 
     {"Deauth", UI_SCR_DEAUTH, "RF / ATTACKS"}, {"Beacon spam", UI_SCR_BEACON, nullptr},
     {"Rogue AP", UI_SCR_ROGUE, nullptr},       {"CSI Radar", UI_SCR_CSI, nullptr},
-    {"Locate", UI_SCR_LOCATE, nullptr},
+    {"Locate", UI_SCR_LOCATE, nullptr, true}, /* FTM to the router fails on most APs */
 
     {"Repeater", UI_SCR_REPEATER, "NETWORK TOOLS"}, {"MAC identity", UI_SCR_IDENTITY, nullptr},
     {"SSH", UI_SCR_SSH, nullptr},                   {"Web server", UI_SCR_WEB, nullptr},
 
     {"Bluetooth", UI_SCR_BLUETOOTH, "DEVICES"}, {"TV cast", UI_SCR_TVCAST, nullptr},
-    {"SD card", UI_SCR_SDCARD, nullptr},
+    {"SD card", UI_SCR_SDCARD, nullptr},        {"FTP server", UI_SCR_FTP, nullptr},
 
     {"System", UI_SCR_SYSTEM, "SYSTEM"}, {"Clock", UI_SCR_CLOCK, nullptr},
     {"Settings", UI_SCR_SETTINGS, nullptr}, {"About", UI_SCR_ABOUT, nullptr},
@@ -119,6 +121,10 @@ static void update(lv_timer_t *)
 {
     lv_color_t dim = UI_COL_TEXT_DIM;
     for (int i = 0; i < TILE_COUNT; i++) {
+        if (TILES[i].disabled) {
+            set_value(i, dim, "unavailable");
+            continue;
+        }
         switch (TILES[i].target) {
         case UI_SCR_SCANNER: {
             int n = wifi_mgr_ap_count();
@@ -231,6 +237,14 @@ static void update(lv_timer_t *)
                                                 ssh_server_port(), ssh_server_clients() ? " conn" : "");
             else set_value(i, dim, "off");
             break;
+        case UI_SCR_FTP: {
+            ftp_stats_t st;
+            ftp_server_stats(&st);
+            if (st.running) set_value(i, st.active ? UI_COL_GOOD : UI_COL_ACCENT, ":%u%s", st.port,
+                                      st.active ? " conn" : "");
+            else set_value(i, dim, "off");
+            break;
+        }
         case UI_SCR_WEB:
             if (web_server_running()) set_value(i, UI_COL_GOOD, "on :80");
             else set_value(i, dim, "off");
@@ -309,7 +323,13 @@ lv_obj_t *ui_menu_create(void)
         lv_obj_set_style_border_width(tile, 1, 0);
         lv_obj_set_style_radius(tile, UI_RADIUS, 0);
         lv_obj_set_style_pad_hor(tile, 8, 0);
-        lv_obj_add_event_cb(tile, on_tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)TILES[i].target);
+        if (TILES[i].disabled) {
+            /* greyed out and not tappable: the feature is unavailable */
+            lv_obj_set_style_opa(tile, LV_OPA_40, 0);
+            lv_obj_remove_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+        } else {
+            lv_obj_add_event_cb(tile, on_tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)TILES[i].target);
+        }
         s_tile_bodies[i] = tile;
 
         lv_obj_t *title = ui_label(tile, &lv_font_montserrat_12, UI_COL_TEXT, TILES[i].title);

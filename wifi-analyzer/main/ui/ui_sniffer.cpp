@@ -303,7 +303,13 @@ static void poll(lv_timer_t *)
     }
     char drops[24] = "";
     if (st.dropped) snprintf(drops, sizeof(drops), "  drop %lu", (unsigned long)st.dropped);
-    if (netping_active()) {
+    if (st.paused) {
+        /* capture auto-paused because internal RAM ran low (FTP/web pressure) -
+           say so plainly, otherwise the frame count just freezes for no reason */
+        lv_obj_set_style_text_color(S.stats, UI_COL_BAD, 0);
+        lv_label_set_text_fmt(S.stats, LV_SYMBOL_WARNING " paused: low RAM (%luK free) - stop FTP to resume%s",
+                              (unsigned long)(st.free_internal / 1024), drops);
+    } else if (netping_active()) {
         /* a ping is running: say so where the user looks */
         netping_status_t &pg = W->ping;
         netping_status(&pg);

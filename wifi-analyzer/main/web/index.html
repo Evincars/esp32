@@ -86,6 +86,7 @@ button{background:transparent;color:var(--text);border:1px solid var(--border);b
 button:hover{border-color:var(--accent)}
 button:disabled{opacity:.4;cursor:not-allowed}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+button.mini{padding:1px 8px;font-size:11px;line-height:1.6}
 button.danger{border-color:color-mix(in srgb,var(--bad) 60%,var(--border));color:var(--bad)}
 button.danger:hover{background:color-mix(in srgb,var(--bad) 15%,transparent)}
 input,select{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:3px 8px;font:inherit;font-size:12px}
@@ -230,9 +231,15 @@ a.iconbtn{text-decoration:none}
   <span class="right" id="clock"></span>
 </header>
 <main>
-  <!-- persistent band: always visible, so CPU/RAM load and the process list
-       are on screen no matter which tab is active -->
-  <div class="grid">
+  <nav class="tabbar" id="tabbar">
+    <button class="tab" data-tab="system">System</button>
+    <button class="tab" data-tab="network">Network</button>
+    <button class="tab" data-tab="capture">Capture</button>
+    <button class="tab" data-tab="files">Files &amp; SD</button>
+  </nav>
+
+  <!-- ============ SYSTEM tab ============ -->
+  <div class="tabpanel" data-tab="system">
   <section>
     <h2>System <span class="aside" id="uptime"></span></h2>
     <div class="tiles">
@@ -252,16 +259,7 @@ a.iconbtn{text-decoration:none}
     </tr></thead><tbody></tbody></table></div>
     <div class="dim" style="font-size:11px;margin-top:6px">CPU% = share of one core over the last second. IDLE0/IDLE1 run when a core has nothing else to do, so they show each core's idle time. Click a column to sort, a row for details.</div>
   </section>
-  </div><!-- /persistent grid -->
 
-  <nav class="tabbar" id="tabbar">
-    <button class="tab" data-tab="network">Network</button>
-    <button class="tab" data-tab="capture">Capture</button>
-    <button class="tab" data-tab="files">Files &amp; SD</button>
-  </nav>
-
-  <!-- ============ NETWORK tab ============ -->
-  <div class="tabpanel" data-tab="network">
   <section>
     <h2>Wi-Fi <span class="aside" id="wstate"></span></h2>
     <dl class="kv" id="wifi"></dl>
@@ -271,6 +269,19 @@ a.iconbtn{text-decoration:none}
     <h2>SSH server <span class="aside" id="sshstate"></span></h2>
     <dl class="kv" id="ssh"></dl>
   </section>
+
+  <section id="ftpsec">
+    <h2>FTP server <span class="aside" id="ftpstate"></span></h2>
+    <dl class="kv" id="ftp"></dl>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center;font-size:12px">
+      <button id="ftptoggle"></button>
+      <span class="dim">credentials on the Files &amp; SD tab</span>
+    </div>
+  </section>
+  </div><!-- /system tab -->
+
+  <!-- ============ NETWORK tab ============ -->
+  <div class="tabpanel" data-tab="network">
 
   <section id="repsec" style="display:none">
     <h2>Repeater <span class="aside" id="repstate"></span></h2>
@@ -283,17 +294,17 @@ a.iconbtn{text-decoration:none}
     <div class="table"><table id="aps"><thead><tr><th>SSID</th><th>BSSID</th><th>Vendor</th><th>Ch</th><th>Width</th><th>RSSI</th><th>Security</th></tr></thead><tbody></tbody></table></div>
   </section>
 
-  <section>
+  <section class="wide">
     <h2>LAN hosts <span class="aside dim" id="hoststate"></span></h2>
-    <div class="table"><table id="hosts"><thead><tr><th>IP</th><th>MAC</th><th>Vendor</th><th></th></tr></thead><tbody></tbody></table></div>
+    <div class="table"><table id="hosts"><thead><tr><th>IP</th><th>MAC</th><th>Vendor</th><th></th><th></th></tr></thead><tbody></tbody></table></div>
   </section>
 
-  <section>
+  <section class="wide">
     <h2>Port scan <span class="aside dim" id="psstate"></span></h2>
     <div class="table"><table id="ports"><thead><tr><th>Host</th><th>Port</th><th>Service</th><th>RTT</th><th>Banner</th></tr></thead><tbody></tbody></table></div>
   </section>
 
-  <section id="pingsec">
+  <section class="wide" id="pingsec">
     <h2>Ping <span class="aside" id="pingstate"></span></h2>
     <form class="pingform" id="pingform">
       <input id="pinghost" placeholder="IP address or host name" autocomplete="off" spellcheck="false">
@@ -313,6 +324,19 @@ a.iconbtn{text-decoration:none}
 
   <!-- ============ CAPTURE tab ============ -->
   <div class="tabpanel" data-tab="capture">
+  <section class="wide">
+    <h2>Packet capture <span class="aside">
+      <span class="dim" id="pkstate"></span>
+      <span class="seg" id="pkview" title="show only..."><button data-v="all">All</button><button data-v="http">HTTP</button><button data-v="body">HTTP + body</button><button data-v="json">JSON</button></span>
+      <label class="chk" title="hide TCP segments without payload (bare ACK / SYN / FIN)"><input type="checkbox" id="pknoack"> hide empty TCP</label>
+      <input id="pkfilter" placeholder="filter: proto, ip, path, text">
+      <button id="pkping" title="ping a host (opens the Ping panel)">⟲ Ping</button>
+    </span></h2>
+    <div class="dim" id="pkstats" style="font-size:12px;margin-bottom:6px"></div>
+    <div class="table" style="max-height:360px;overflow-y:auto"><table id="pk"><thead><tr><th title="direction (↓ received, ↑ sent) or signal for 802.11">Dir</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th class="num">Len</th><th>Info</th></tr></thead><tbody></tbody></table></div>
+    <div id="detail"></div>
+  </section>
+
   <section class="wide" id="specsec">
     <h2>Spectrum 2.4 GHz <span class="aside" id="specstate"></span></h2>
     <div class="ctl">
@@ -347,18 +371,6 @@ a.iconbtn{text-decoration:none}
     <div class="note">Heat map: amplitude of the 52 OFDM subcarriers (rows) over the last ~13 s (left → right), normalized per frame. The board pings the gateway so the AP keeps sending frames; only the AP's frames are used. Calibrate with the room empty: motion = frame-to-frame disagreement, presence = drift from the calibrated empty-room profile.</div>
   </section>
 
-  <section class="wide">
-    <h2>Packet capture <span class="aside">
-      <span class="dim" id="pkstate"></span>
-      <span class="seg" id="pkview" title="show only..."><button data-v="all">All</button><button data-v="http">HTTP</button><button data-v="body">HTTP + body</button><button data-v="json">JSON</button></span>
-      <label class="chk" title="hide TCP segments without payload (bare ACK / SYN / FIN)"><input type="checkbox" id="pknoack"> hide empty TCP</label>
-      <input id="pkfilter" placeholder="filter: proto, ip, path, text">
-      <button id="pkping" title="ping a host (opens the Ping panel)">⟲ Ping</button>
-    </span></h2>
-    <div class="dim" id="pkstats" style="font-size:12px;margin-bottom:6px"></div>
-    <div class="table" style="max-height:360px;overflow-y:auto"><table id="pk"><thead><tr><th title="direction (↓ received, ↑ sent) or signal for 802.11">Dir</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th class="num">Len</th><th>Info</th></tr></thead><tbody></tbody></table></div>
-    <div id="detail"></div>
-  </section>
   </div><!-- /capture tab -->
 
   <!-- ============ FILES & SD tab ============ -->
@@ -432,7 +444,7 @@ const store = {get(k, d) { try { const v = localStorage.getItem(k); return v ===
 const C = {TCP: 1 << 2, WEB: 1 << 6, HTTP: 1 << 10, BODY: 1 << 11, JSON: 1 << 12, TDATA: 1 << 13};
 
 /* ---------- tabs ---------- */
-let activeTab = store.get('tab', 'network');
+let activeTab = store.get('tab', 'system');
 function showTab(name, fromClick) {
   activeTab = name;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
@@ -513,12 +525,16 @@ async function status() {
   $('#cpu1').innerHTML = `<span class="${loadClass(y.cpu[1])}">${y.cpu[1].toFixed(0)}%</span>`;
   $('#temp').textContent = y.temp.toFixed(1) + ' °C';
   $('#batt').textContent = y.usb ? 'USB' : (y.batt_mv / 1000).toFixed(2) + ' V';
-  /* header mini-vitals (always on screen) */
+  /* header mini-vitals (always on screen); RAM/PSRAM shown as % USED so a
+     tight-memory situation (ping/socket failures) is obvious at a glance */
+  const memCls = p => p >= 90 ? 'bad' : p >= 75 ? 'acc' : 'good';
+  const ramPct = y.heap_total ? Math.round((1 - y.heap_free / y.heap_total) * 100) : 0;
+  const psPct = y.psram_total ? Math.round((1 - y.psram_free / y.psram_total) * 100) : 0;
   $('#v-cpu0').innerHTML = `<span class="${loadClass(y.cpu[0])}">${y.cpu[0].toFixed(0)}%</span>`;
   $('#v-cpu1').innerHTML = `<span class="${loadClass(y.cpu[1])}">${y.cpu[1].toFixed(0)}%</span>`;
   $('#v-temp').textContent = y.temp.toFixed(0) + '°';
-  $('#v-ram').textContent = Math.round((y.heap_total - y.heap_free) / 1024) + 'k';
-  $('#v-psram').textContent = Math.round((y.psram_total - y.psram_free) / 1048576) + 'M';
+  $('#v-ram').innerHTML = `<span class="${memCls(ramPct)}" title="${kb(y.heap_free)} free of ${kb(y.heap_total)}">${ramPct}%</span>`;
+  $('#v-psram').innerHTML = y.psram_total ? `<span class="${memCls(psPct)}" title="${mb(y.psram_free)} free of ${mb(y.psram_total)}">${psPct}%</span>` : '-';
   $('#v-batt').textContent = y.usb ? 'USB' : y.batt_pct + '%';
   $('#mem').innerHTML = bar('Internal RAM', y.heap_total - y.heap_free, y.heap_total, kb) +
     bar('PSRAM', y.psram_total - y.psram_free, y.psram_total, mb) +
@@ -546,6 +562,22 @@ async function status() {
       ['Port', sh.port], ['User', esc(sh.user)], ['Clients', sh.clients],
       ['Connect', `<span class="acc" style="font-family:ui-monospace,monospace">ssh ${esc(sh.user)}@${host} -p ${sh.port}</span>`]]
       .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  }
+
+  const ft = s.ftp;
+  if (ft) {
+    $('#ftpstate').innerHTML = ft.running
+      ? `<span class="good">running on :${ft.port}${ft.active ? ' · ' + ft.active + ' active' : ''}</span>`
+      : '<span class="dim">stopped</span>';
+    const host = w.ip || '&lt;board-ip&gt;';
+    $('#ftp').innerHTML = [['State', ft.running ? '<span class="good">running</span>' : 'stopped'],
+      ['Port', ft.port], ['User', esc(ft.user)], ['Active', ft.active], ['Sessions', ft.sessions],
+      ['Transferred', `↑ ${humanSize(ft.up)} · ↓ ${humanSize(ft.down)}`],
+      ['Connect', `<span class="acc" style="font-family:ui-monospace,monospace">ftp://${esc(ft.user)}@${host}:${ft.port}</span>`]]
+      .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+    $('#ftptoggle').textContent = ft.running ? 'Stop FTP' : 'Start FTP';
+    $('#ftptoggle').classList.toggle('danger', ft.running);
+    $('#ftptoggle').classList.toggle('primary', !ft.running);
   }
 
   const r = s.repeater;
@@ -709,8 +741,19 @@ async function aps() {
 async function hosts() {
   const h = await get('/api/hosts');
   $('#hoststate').textContent = h.scanning ? `sweeping ${h.progress}%` : h.hosts.length ? h.hosts.length + ' hosts' : '';
-  $('#hosts tbody').innerHTML = h.hosts.map(x => `<tr><td>${x.ip}</td><td>${x.mac}</td><td class="dim">${esc(x.vendor)}</td><td>${x.self ? '<span class="tag">this device</span>' : x.gw ? '<span class="tag">gateway</span>' : ''}</td></tr>`).join('') ||
-    '<tr><td colspan="4" class="empty">Open Network → LAN hosts on the device (discovery starts by itself)</td></tr>';
+  $('#hosts tbody').innerHTML = h.hosts.map(x => `<tr><td>${x.ip}</td><td>${x.mac}</td><td class="dim">${esc(x.vendor)}</td><td>${x.self ? '<span class="tag">this device</span>' : x.gw ? '<span class="tag">gateway</span>' : ''}</td><td>${x.self ? '' : `<button class="mini" data-ping="${x.ip}">Ping</button>`}</td></tr>`).join('') ||
+    '<tr><td colspan="5" class="empty">Open Network → LAN hosts on the device (discovery starts by itself)</td></tr>';
+}
+$('#hosts tbody').addEventListener('click', e => { const b = e.target.closest('button[data-ping]'); if (b) pingHost(b.dataset.ping); });
+async function pingHost(ip) {
+  showTab('network', true);
+  $('#pinghost').value = ip;
+  $('#pingsec').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  try {
+    if (pingRunning) { await post('/api/ping?stop=1'); await new Promise(r => setTimeout(r, 150)); }
+    await post(`/api/ping?host=${encodeURIComponent(ip)}&count=${$('#pingcount').value}`);
+  } catch (err) { $('#pingstate').innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
+  ping().catch(() => {});
 }
 
 async function ports() {
@@ -767,7 +810,9 @@ async function packets() {
   if (pkRows.length > 800) pkRows = pkRows.slice(-800);
   if (p.packets.length) pkLast = p.packets[p.packets.length - 1].seq;
   const s = p.stats;
-  $('#pkstate').textContent = p.running ? `capturing (${p.mode === 'lan' ? 'LAN' : '802.11 ch ' + p.channel}, capture filter ${p.filter})` : 'stopped';
+  $('#pkstate').innerHTML = !p.running ? 'stopped' :
+    s.paused ? `<span class="bad">paused — low internal RAM (${Math.round((s.free_internal || 0) / 1024)}K free); stop FTP or free memory</span>` :
+    esc(`capturing (${p.mode === 'lan' ? 'LAN' : '802.11 ch ' + p.channel}, capture filter ${p.filter})`);
   const shown = renderPackets();
   const kept = p.last >= s.oldest ? p.last - s.oldest + 1 : 0;
   $('#pkstats').innerHTML = esc(`${s.total} frames · ${kb(s.bytes)} · ARP ${s.arp} · ICMP ${s.icmp} · TCP ${s.tcp} · UDP ${s.udp} · DNS ${s.dns} · DHCP ${s.dhcp} · HTTP/TLS ${s.web} · HTTP ${s.http} · JSON ${s.json} · 802.11 mgmt ${s.mgmt} · data ${s.data} · EAPOL ${s.eapol}`) +
@@ -999,7 +1044,7 @@ async function openMsg(id) {
 }
 
 $('#pk').addEventListener('click', e => { const tr = e.target.closest('tr[data-seq]'); if (tr) showPacket(+tr.dataset.seq); });
-$('#pkping').addEventListener('click', () => { $('#pingsec').scrollIntoView({behavior: 'smooth', block: 'center'}); $('#pinghost').focus(); });
+$('#pkping').addEventListener('click', () => { showTab('network', true); $('#pingsec').scrollIntoView({behavior: 'smooth', block: 'center'}); $('#pinghost').focus(); });
 $('#pkfilter').addEventListener('input', renderPackets);
 $('#rescan').addEventListener('click', () => fetch('/api/scan', {method: 'POST'}).then(aps));
 
@@ -1315,6 +1360,11 @@ drop.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.file
 $('#sdftoggle').addEventListener('click', async () => {
   const r = $('#sdftoggle').textContent.includes('Stop') ? 'stop' : 'start';
   try { await post('/api/ftp?op=' + r); await sdPollStatus(); } catch (e) { alert(e.message); }
+});
+/* FTP tile on the System tab */
+$('#ftptoggle').addEventListener('click', async () => {
+  const r = $('#ftptoggle').textContent.includes('Stop') ? 'stop' : 'start';
+  try { await post('/api/ftp?op=' + r); await status(); } catch (e) { alert(e.message); }
 });
 $('#sdfsave').addEventListener('click', async () => {
   const u = encodeURIComponent($('#sdfuser').value), p = encodeURIComponent($('#sdfpass').value), port = encodeURIComponent($('#sdfport').value);
