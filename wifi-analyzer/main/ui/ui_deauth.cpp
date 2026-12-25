@@ -76,42 +76,64 @@ static void on_toggle(lv_event_t *)
     }
 }
 
+#define DEAUTH_INFO \
+    "A deauthentication flood sends forged 802.11 \"deauth\" and \"disassociate\" " \
+    "management frames that claim to come from the access point, telling its clients " \
+    "they have been disconnected. The ESP32 does not need to be joined to the network - " \
+    "these frames are unencrypted management frames any radio can transmit on the AP's " \
+    "channel.\n\n" \
+    "It knocks devices off the Wi-Fi; they usually reconnect within seconds, so this is " \
+    "disruption, not a lasting takeover. Because the firmware transmits on the target's " \
+    "channel, your own Wi-Fi link drops while the flood runs.\n\n" \
+    "Modern networks defeat it: clients and routers with 802.11w (Protected Management " \
+    "Frames / PMF) - standard on WPA3 and common on recent WPA2 - sign management frames " \
+    "and silently ignore the forgeries, so they cannot be kicked off.\n\n" \
+    "Only run this against networks you own or are explicitly authorized to test. In many " \
+    "places jamming or disrupting others' networks is illegal."
+
 lv_obj_t *ui_deauth_create(void)
 {
     memset(&S, 0, sizeof(S));
     lv_obj_t *content = ui_screen_create("Deauth", true);
-    lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    /* flex column so nothing overlaps; scrolls if it runs past the screen */
+    lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(content, 6, 0);
+    lv_obj_set_scroll_dir(content, LV_DIR_VER);
 
-    lv_obj_t *cap = ui_caption(content, "TARGET ACCESS POINT");
-    lv_obj_align(cap, LV_ALIGN_TOP_LEFT, 0, 0);
+    /* caption row with an info button on the right */
+    lv_obj_t *caprow = lv_obj_create(content);
+    lv_obj_remove_style_all(caprow);
+    lv_obj_set_width(caprow, LV_PCT(100));
+    lv_obj_set_height(caprow, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(caprow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(caprow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_caption(caprow, "TARGET ACCESS POINT");
+    ui_info_btn(caprow, "Deauth flood", DEAUTH_INFO);
 
     S.dd = lv_dropdown_create(content);
     lv_obj_set_width(S.dd, LV_PCT(100));
-    lv_obj_align(S.dd, LV_ALIGN_TOP_LEFT, 0, 16);
     fill_dropdown();
     S.seen_gen = wifi_mgr_scan_gen();
 
     lv_obj_t *card = ui_card(content);
-    lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_align(card, LV_ALIGN_TOP_LEFT, 0, 58);
+    lv_obj_set_width(card, LV_PCT(100));
+    lv_obj_set_height(card, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_t *row = ui_kv_row(card, "State");
-    S.state = row;
+    S.state = ui_kv_row(card, "State");
     S.v_frames = ui_kv_row(card, "Frames sent");
     S.v_pps = ui_kv_row(card, "Rate");
     S.v_ch = ui_kv_row(card, "Channel");
 
     S.warn = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
-                      "Deauth + disassoc flood on the AP's channel. Note: routers/clients with 802.11w "
-                      "(PMF) - common on WPA3 and modern WPA2 - ignore these frames and cannot be knocked off.");
+                      "Deauth + disassoc flood on the AP's channel. Routers/clients with 802.11w "
+                      "(PMF) - common on WPA3 and modern WPA2 - ignore these frames and cannot be "
+                      "knocked off. Tap the i above for details. This drops your own Wi-Fi link.");
     lv_label_set_long_mode(S.warn, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(S.warn, LV_PCT(100));
-    lv_obj_align(S.warn, LV_ALIGN_BOTTOM_LEFT, 0, -34);
 
     S.btn = ui_button(content, "", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_size(S.btn, 110, 30);
-    lv_obj_align(S.btn, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_set_size(S.btn, LV_PCT(100), 34);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 
     lv_timer_t *t = ui_screen_timer(content, update, 500, nullptr);

@@ -680,9 +680,9 @@ static void json_proc(Json &j, const proc_t &p)
     j.kv_str("name", p.name);
     j.fmt(",\"cpu\":%u,\"st\":\"%s\",\"stat\":\"%c\",\"core\":%d,\"prio\":%u,\"base\":%u,", p.cpu,
           procs_state_name(&p), procs_state_letter(&p), p.core, p.prio, p.base_prio);
-    j.fmt("\"stack\":%lu,\"rt\":%llu,\"idle\":%s,\"sys\":%s,\"stopped\":%s}", (unsigned long)p.stack_free,
-          (unsigned long long)p.runtime_us, p.idle ? "true" : "false", p.system ? "true" : "false",
-          p.stopped ? "true" : "false");
+    j.fmt("\"stack\":%lu,\"psram\":%s,\"rt\":%llu,\"idle\":%s,\"sys\":%s,\"stopped\":%s}",
+          (unsigned long)p.stack_free, p.stack_psram ? "true" : "false", (unsigned long long)p.runtime_us,
+          p.idle ? "true" : "false", p.system ? "true" : "false", p.stopped ? "true" : "false");
 }
 
 /* GET /api/tasks[?id=N]: the process table; with id, also that task's details + CPU history */

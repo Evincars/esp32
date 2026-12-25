@@ -123,6 +123,11 @@ lv_color_t ui_layer_color(int osi);
 lv_color_t ui_heat_color(int v);
 /* Simple yes/no dialog; `on_yes` runs when the confirm button is pressed. */
 void ui_confirm(const char *title, const char *text, const char *yes, lv_color_t yes_color, void (*on_yes)(void));
+/* Scrollable, dismissable explanation popup (one "Got it" button). */
+void ui_info(const char *title, const char *body);
+/* Small round "i" button that opens ui_info(title, body) when tapped. `title` and
+   `body` must stay valid for the button's lifetime (string literals are fine). */
+lv_obj_t *ui_info_btn(lv_obj_t *parent, const char *title, const char *body);
 
 /* Not-enough-internal-RAM dialog: names `trying` (what the user tried to start)
    and offers a Stop button for each running heavy feature so they can free RAM

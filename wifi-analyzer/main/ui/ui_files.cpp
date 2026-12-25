@@ -4,6 +4,8 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
+#include "esp_flash.h"
+#include "esp_partition.h"
 #include "flashfs.h"
 #include "sdcard.h"
 #include "ui.h"
@@ -21,12 +23,66 @@ typedef struct {
 } entry_t;
 
 static struct {
-    lv_obj_t *seg_flash, *seg_sd, *path_lbl, *info_lbl, *list, *up_btn;
+    lv_obj_t *seg_flash, *seg_sd, *path_lbl, *info_lbl, *list, *up_btn, *part_btn;
     int root;              /* 0 = flash, 1 = sd */
     char path[256];        /* current absolute path, including the mount root */
 } S;
 
 static const char *root_mount(int r) { return r == 0 ? FLASHFS_MOUNT : SDCARD_MOUNT; }
+
+/* short name for a partition's subtype, so the table reads like the one esptool
+   prints when flashing (name / type / subtype / size @ offset) */
+static const char *subtype_name(const esp_partition_t *p)
+{
+    if (p->type == ESP_PARTITION_TYPE_APP) {
+        if (p->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) return "factory";
+        if (p->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN && p->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX)
+            return "ota";
+        if (p->subtype == ESP_PARTITION_SUBTYPE_APP_TEST) return "test";
+        return "app";
+    }
+    switch (p->subtype) {
+    case ESP_PARTITION_SUBTYPE_DATA_OTA: return "otadata";
+    case ESP_PARTITION_SUBTYPE_DATA_PHY: return "phy";
+    case ESP_PARTITION_SUBTYPE_DATA_NVS: return "nvs";
+    case ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS: return "nvskeys";
+    case ESP_PARTITION_SUBTYPE_DATA_COREDUMP: return "coredump";
+    case ESP_PARTITION_SUBTYPE_DATA_SPIFFS: return "spiffs";
+    case ESP_PARTITION_SUBTYPE_DATA_FAT: return "fat";
+    default: return "data";
+    }
+}
+
+static void fmt_part_size(char *out, size_t n, uint32_t b)
+{
+    if (b >= 1024u * 1024) snprintf(out, n, "%uM", (unsigned)(b / (1024u * 1024)));
+    else snprintf(out, n, "%uK", (unsigned)(b / 1024));
+}
+
+/* Show the internal-flash partition map - the same layout the flasher prints. */
+static void show_partitions(lv_event_t *)
+{
+    char buf[900];
+    int off = 0;
+    uint32_t chip = 0;
+    if (esp_flash_get_size(nullptr, &chip) == ESP_OK)
+        off += snprintf(buf + off, sizeof(buf) - off, "Flash chip: %u MB\n\n",
+                        (unsigned)(chip / (1024u * 1024)));
+    off += snprintf(buf + off, sizeof(buf) - off, "name       type/sub      size   offset\n");
+
+    esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, nullptr);
+    while (it && off < (int)sizeof(buf) - 1) {
+        const esp_partition_t *p = esp_partition_get(it);
+        char sz[8];
+        fmt_part_size(sz, sizeof(sz), p->size);
+        off += snprintf(buf + off, sizeof(buf) - off, "%-10s %s/%-7s %5s  0x%06lx\n",
+                        p->label, p->type == ESP_PARTITION_TYPE_APP ? "app" : "data",
+                        subtype_name(p), sz, (unsigned long)p->address);
+        it = esp_partition_next(it);
+    }
+    if (it) esp_partition_iterator_release(it);
+    ui_info("Flash partition table", buf);
+}
 
 static void fmt_size(char *out, size_t n, uint32_t b)
 {
@@ -90,7 +146,8 @@ static void open_dir(const char *path)
     DIR *d = opendir(S.path);
     if (!d) {
         lv_obj_t *l = ui_label(S.list, &lv_font_montserrat_12, UI_COL_TEXT_DIM,
-                               S.root == 0 ? "empty (or not mounted)" : "cannot open - is a card inserted?");
+                               S.root == 0 ? "no files here yet - tap \"Parts\" to see the flash layout"
+                                           : "cannot open - is a card inserted?");
         lv_obj_set_width(l, LV_PCT(100));
         return;
     }
@@ -118,7 +175,8 @@ static void open_dir(const char *path)
     });
 
     if (n == 0) {
-        lv_obj_t *l = ui_label(S.list, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "empty folder");
+        lv_obj_t *l = ui_label(S.list, &lv_font_montserrat_12, UI_COL_TEXT_DIM,
+                               S.root == 0 ? "empty - tap \"Parts\" to see the flash layout" : "empty folder");
         lv_obj_set_width(l, LV_PCT(100));
         return;
     }
@@ -176,6 +234,11 @@ static void select_root(int r)
     lv_obj_set_style_bg_color(S.seg_sd, r == 1 ? UI_COL_ACCENT : UI_COL_CARD, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(S.seg_flash, 0), r == 0 ? UI_COL_ON_FILL : UI_COL_TEXT, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(S.seg_sd, 0), r == 1 ? UI_COL_ON_FILL : UI_COL_TEXT, 0);
+    /* the partition map is an internal-flash concept, so only offer it there */
+    if (S.part_btn) {
+        if (r == 0) lv_obj_remove_flag(S.part_btn, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(S.part_btn, LV_OBJ_FLAG_HIDDEN);
+    }
     open_dir(root_mount(r));
 }
 
@@ -233,6 +296,10 @@ lv_obj_t *ui_files_create(void)
     S.path_lbl = ui_label(prow, &lv_font_montserrat_12, UI_COL_ACCENT, "/");
     lv_label_set_long_mode(S.path_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_flex_grow(S.path_lbl, 1);
+    /* internal flash only: show the partition map, like the flasher prints */
+    S.part_btn = ui_button_outline(prow, LV_SYMBOL_LIST " Parts");
+    lv_obj_set_size(S.part_btn, 84, 24);
+    lv_obj_add_event_cb(S.part_btn, show_partitions, LV_EVENT_CLICKED, nullptr);
 
     S.info_lbl = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
     lv_label_set_long_mode(S.info_lbl, LV_LABEL_LONG_DOT);

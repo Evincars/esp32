@@ -259,7 +259,7 @@ a.iconbtn{text-decoration:none}
   <section id="procsec">
     <h2>Processes <span class="aside" id="procsum"></span></h2>
     <div class="table" style="max-height:330px;overflow-y:auto"><table id="procs"><thead><tr>
-      <th data-k="id" class="num hide-sm">PID</th><th data-k="name">Name</th><th data-k="cpu" class="num">CPU%</th><th data-k="core">Core</th><th data-k="prio" class="num hide-sm">Pri</th><th data-k="stack" class="num">Stack</th><th data-k="st">State</th>
+      <th data-k="id" class="num hide-sm">PID</th><th data-k="name">Name</th><th data-k="cpu" class="num">CPU%</th><th data-k="core">Core</th><th data-k="prio" class="num hide-sm">Pri</th><th data-k="stack" class="num">Stack</th><th class="hide-sm">RAM</th><th data-k="st">State</th>
     </tr></thead><tbody></tbody></table></div>
     <div class="dim" style="font-size:11px;margin-top:6px">CPU% = share of one core over the last second. IDLE0/IDLE1 run when a core has nothing else to do, so they show each core's idle time. Click a column to sort, a row for details.</div>
   </section>
@@ -644,8 +644,9 @@ function renderTasks() {
     <td>${coreHtml(x.core)}</td>
     <td class="num dim hide-sm">${x.prio}</td>
     <td class="num ${stackClass(x.stack)}">${x.stack}</td>
+    <td class="hide-sm"><span class="tag" title="${x.psram ? 'task stack is in PSRAM (external RAM)' : 'task stack is in internal DRAM'}">${x.psram ? 'PSRAM' : 'int'}</span></td>
     <td class="${ST_CLASS[x.st] || ''}">${x.st}</td></tr>`).join('') ||
-    '<tr><td colspan="7" class="empty">No data yet</td></tr>';
+    '<tr><td colspan="8" class="empty">No data yet</td></tr>';
 }
 
 async function tasks() {
@@ -665,6 +666,7 @@ function renderTaskModal() {
     ['Core', p.core < 0 ? 'either (not pinned)' : coreHtml(p.core) + ' (pinned)'],
     ['Priority', p.prio + (p.prio !== p.base ? ` <span class="dim">(base ${p.base}, inherited)</span>` : '')],
     ['Stack (lowest free)', `<span class="${stackClass(p.stack)}">${p.stack} B</span>`],
+    ['Stack memory', p.psram ? 'PSRAM (external RAM)' : 'internal DRAM'],
     ['CPU time', hms(p.rt)], ['Average since boot', (p.rt * 100 / up).toFixed(2) + '% of one core'],
     ['Handle', `<code>${tkData.handle}</code>`], ['Stack base', `<code>${tkData.stack_base}</code>`]];
   box.innerHTML = `

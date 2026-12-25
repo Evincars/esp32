@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -540,6 +541,74 @@ void ui_confirm(const char *title, const char *text, const char *yes, lv_color_t
     lv_obj_set_style_bg_color(ok, yes_color, 0);
     lv_obj_set_style_text_color(ok, UI_COL_ON_FILL, 0);
     lv_obj_add_event_cb(ok, on_confirm_yes, LV_EVENT_CLICKED, mb);
+}
+
+/* ---- info popup + reusable "i" button ---- */
+
+static void on_info_close(lv_event_t *e)
+{
+    lv_msgbox_close((lv_obj_t *)lv_event_get_user_data(e));
+}
+
+void ui_info(const char *title, const char *body)
+{
+    lv_obj_t *mb = lv_msgbox_create(nullptr);
+    lv_obj_set_width(mb, 292);
+    /* an explicit (non-content) height makes the msgbox give its content area the
+       leftover space with flex-grow, so a long body scrolls instead of being clipped */
+    lv_obj_set_height(mb, 200);
+    lv_obj_set_style_bg_color(mb, UI_COL_CARD, 0);
+    lv_obj_set_style_border_color(mb, UI_COL_BORDER, 0);
+    lv_obj_set_style_border_width(mb, 1, 0);
+    lv_obj_set_style_radius(mb, UI_RADIUS, 0);
+    lv_msgbox_add_title(mb, title);
+    lv_obj_t *txt = lv_msgbox_add_text(mb, body);
+    lv_label_set_long_mode(txt, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(txt, LV_PCT(100));
+    lv_obj_t *ok = lv_msgbox_add_footer_button(mb, "Got it");
+    lv_obj_set_style_radius(ok, 3, 0);
+    lv_obj_set_style_bg_color(ok, UI_COL_ACCENT, 0);
+    lv_obj_set_style_text_color(ok, UI_COL_ON_FILL, 0);
+    lv_obj_add_event_cb(ok, on_info_close, LV_EVENT_CLICKED, mb);
+}
+
+typedef struct {
+    const char *title;
+    const char *body;
+} info_desc_t;
+
+static void on_info_btn_click(lv_event_t *e)
+{
+    info_desc_t *d = (info_desc_t *)lv_event_get_user_data(e);
+    if (d) ui_info(d->title, d->body);
+}
+
+static void on_info_btn_del(lv_event_t *e)
+{
+    free(lv_event_get_user_data(e));
+}
+
+lv_obj_t *ui_info_btn(lv_obj_t *parent, const char *title, const char *body)
+{
+    info_desc_t *d = (info_desc_t *)malloc(sizeof(*d));
+    if (d) {
+        d->title = title;
+        d->body = body;
+    }
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, 20, 20);
+    lv_obj_set_style_radius(b, 10, 0);
+    lv_obj_set_style_bg_color(b, UI_COL_CARD_HI, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, UI_COL_ACCENT, LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(b, UI_COL_ACCENT, 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_add_event_cb(b, on_info_btn_click, LV_EVENT_CLICKED, d);
+    lv_obj_add_event_cb(b, on_info_btn_del, LV_EVENT_DELETE, d);
+    lv_obj_t *l = ui_label(b, &lv_font_montserrat_12, UI_COL_ACCENT, "i");
+    lv_obj_center(l);
+    return b;
 }
 
 /* ---- not-enough-internal-RAM dialog (offers to stop a running feature) ---- */

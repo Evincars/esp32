@@ -562,6 +562,11 @@ static void accept_task(void *)
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
+        /* The client socket inherits the listener's 1 s recv timeout, which would
+           drop any idle control connection after a second. Clear it so command
+           reads block normally. */
+        struct timeval none = { 0, 0 };
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
         if (s_active.load() >= MAX_CONN) {
             const char *msg = "421 Too many connections.\r\n";
             send(c, msg, strlen(msg), 0);
@@ -610,6 +615,12 @@ bool ftp_server_start(void)
        issues RST on close, so the port is free for the next bind. */
     struct linger lg = { 1, 0 };
     setsockopt(sock, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+    /* A receive timeout makes accept() return every second so the loop can see
+       !s_run and wind down. On lwIP shutdown() does NOT reliably wake a blocked
+       accept(), so without this the accept task could stay stuck forever,
+       leaving s_stopping set and refusing every later start ("port busy"). */
+    struct timeval atv = { 1, 0 };
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &atv, sizeof(atv));
     struct sockaddr_in a = {};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = INADDR_ANY;

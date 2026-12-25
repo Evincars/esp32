@@ -8,6 +8,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "nvs.h"
@@ -32,7 +33,6 @@ static uint32_t s_hostkey_sz;
 
 static volatile bool s_running, s_stop, s_client;
 static TaskHandle_t s_task;
-static StackType_t *s_stack; /* PSRAM stack for the SSH task */
 
 /* ---------------- NVS ---------------- */
 
@@ -188,18 +188,18 @@ static void server_task(void *)
     WOLFSSH_CTX *ctx = wolfSSH_CTX_new(WOLFSSH_ENDPOINT_SERVER, nullptr);
     if (!ctx) {
         ESP_LOGE(TAG, "CTX_new failed");
-        s_running = false;
         s_task = nullptr;
-        vTaskDelete(nullptr);
+        s_running = false;
+        vTaskDeleteWithCaps(nullptr);
         return;
     }
     wolfSSH_SetUserAuth(ctx, auth_cb);
     if (wolfSSH_CTX_UsePrivateKey_buffer(ctx, s_hostkey, s_hostkey_sz, WOLFSSH_FORMAT_ASN1) < 0) {
         ESP_LOGE(TAG, "host key load failed");
         wolfSSH_CTX_free(ctx);
-        s_running = false;
         s_task = nullptr;
-        vTaskDelete(nullptr);
+        s_running = false;
+        vTaskDeleteWithCaps(nullptr);
         return;
     }
 
@@ -217,9 +217,9 @@ static void server_task(void *)
         ESP_LOGE(TAG, "bind/listen on port %u failed", s_port);
         close(ls);
         wolfSSH_CTX_free(ctx);
-        s_running = false;
         s_task = nullptr;
-        vTaskDelete(nullptr);
+        s_running = false;
+        vTaskDeleteWithCaps(nullptr);
         return;
     }
     ESP_LOGI(TAG, "SSH server listening on port %u", s_port);
@@ -257,9 +257,9 @@ static void server_task(void *)
     close(ls);
     wolfSSH_CTX_free(ctx);
     wolfSSH_Cleanup();
-    s_running = false;
     s_task = nullptr;
-    vTaskDelete(nullptr);
+    s_running = false;
+    vTaskDeleteWithCaps(nullptr);
 }
 
 /* ---------------- public API ---------------- */
@@ -285,12 +285,13 @@ bool ssh_server_start(void)
 
     /* Put the big SSH/crypto stack in PSRAM so it doesn't eat scarce internal
        DRAM. The task itself never touches flash (NVS writes happen in the caller),
-       so a PSRAM stack is safe here. */
-    static StaticTask_t s_tcb;
-    if (!s_stack) s_stack = (StackType_t *)heap_caps_malloc(SSH_TASK_STACK, MALLOC_CAP_SPIRAM);
-    if (s_stack) {
-        s_task = xTaskCreateStaticPinnedToCore(server_task, "sshd", SSH_TASK_STACK, nullptr, 4, s_stack, &s_tcb, 0);
-    } else if (xTaskCreatePinnedToCore(server_task, "sshd", SSH_TASK_STACK, nullptr, 4, &s_task, 0) != pdPASS) {
+       so a PSRAM stack is safe here. A fresh dynamic TCB+stack is allocated on
+       every start and freed by vTaskDeleteWithCaps() on exit -- unlike a reused
+       static TCB, this leaves no window where a just-stopped task and a new one
+       share the same control block (which corrupted the restart). */
+    s_task = nullptr;
+    if (xTaskCreatePinnedToCoreWithCaps(server_task, "sshd", SSH_TASK_STACK, nullptr, 4,
+                                        &s_task, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
         s_task = nullptr;
     }
     if (!s_task) {

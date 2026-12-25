@@ -210,7 +210,26 @@ static void build_dev_tab(lv_obj_t *tab)
     lv_obj_set_size(S.dev_send_btn, 70, 30);
     lv_obj_add_event_cb(S.dev_send_btn, on_send, LV_EVENT_CLICKED, nullptr);
 
-    ui_caption(tab, "RECEIVED FROM PHONE");
+    static const char *BLE_UART_INFO =
+        "BLE devices announce themselves by \"advertising\": broadcasting tiny packets a few "
+        "times a second that carry a name and the services on offer. A phone scanning for "
+        "Bluetooth picks up these adverts; tapping one opens a connection.\n\n"
+        "This Device tab advertises a Nordic UART Service (NUS) - a widely used convention "
+        "that emulates a plain serial port over Bluetooth LE: one characteristic carries bytes "
+        "to the board, another carries bytes back. In effect it is a simple two-way text pipe "
+        "over BLE.\n\n"
+        "To try it, install nRF Connect (a free Bluetooth scanner/debugger app from Nordic "
+        "Semiconductor, on iOS and Android), scan, connect to this device by its name, open the "
+        "Nordic UART service and send text - it shows up below, and \"Send\" pushes text back "
+        "to the phone.";
+    lv_obj_t *crow = lv_obj_create(tab);
+    lv_obj_remove_style_all(crow);
+    lv_obj_set_width(crow, LV_PCT(100));
+    lv_obj_set_height(crow, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(crow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(crow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_caption(crow, "RECEIVED FROM PHONE");
+    ui_info_btn(crow, "BLE UART", BLE_UART_INFO);
     lv_obj_t *cc = ui_card(tab);
     lv_obj_set_size(cc, LV_PCT(100), UI_CONTENT_H - 28 - 44 - 36 - 20);
     lv_obj_set_scrollbar_mode(cc, LV_SCROLLBAR_MODE_AUTO);

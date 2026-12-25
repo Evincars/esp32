@@ -50,39 +50,63 @@ static void on_toggle(lv_event_t *)
     }
 }
 
+#define BEACON_INFO \
+    "Beacon spam broadcasts many fake \"beacon\" frames, each advertising a made-up " \
+    "network name (SSID). Beacons are the same frames a real router sends ~10 times a " \
+    "second to announce itself, so to any phone or laptop these look like genuine Wi-Fi " \
+    "networks: they show up in the Wi-Fi list with signal bars, names and lock icons.\n\n" \
+    "They are real 802.11 frames, but there is no actual access point behind them. If " \
+    "someone taps one to connect, there is nothing to associate with - no authentication, " \
+    "no DHCP, no internet. The effect is clutter and confusion, not a working network or a " \
+    "way to capture traffic (for that see Rogue AP, which runs one real fake AP).\n\n" \
+    "The firmware cycles the fake SSIDs across channels 1/6/11. Because the radio is busy " \
+    "transmitting them, your own Wi-Fi link drops while it runs. Use only where you are " \
+    "authorized to test."
+
 lv_obj_t *ui_beacon_create(void)
 {
     memset(&S, 0, sizeof(S));
     S.count = 24;
     lv_obj_t *content = ui_screen_create("Beacon spam", true);
-    lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(content, 6, 0);
+    lv_obj_set_scroll_dir(content, LV_DIR_VER);
 
-    lv_obj_t *cap = ui_caption(content, "NUMBER OF FAKE NETWORKS");
-    lv_obj_align(cap, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_t *caprow = lv_obj_create(content);
+    lv_obj_remove_style_all(caprow);
+    lv_obj_set_width(caprow, LV_PCT(100));
+    lv_obj_set_height(caprow, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(caprow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(caprow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_caption(caprow, "NUMBER OF FAKE NETWORKS");
+    ui_info_btn(caprow, "Beacon spam", BEACON_INFO);
 
     S.slider = lv_slider_create(content);
     lv_obj_set_width(S.slider, LV_PCT(100));
     lv_slider_set_range(S.slider, 1, ATTACK_MAX_BEACONS);
     lv_slider_set_value(S.slider, S.count, LV_ANIM_OFF);
-    lv_obj_align(S.slider, LV_ALIGN_TOP_LEFT, 0, 20);
     lv_obj_add_event_cb(S.slider, on_slider, LV_EVENT_VALUE_CHANGED, nullptr);
     S.count_lbl = ui_label(content, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "");
     lv_label_set_text_fmt(S.count_lbl, "%d fake SSIDs", S.count);
-    lv_obj_align(S.count_lbl, LV_ALIGN_TOP_LEFT, 0, 40);
 
     lv_obj_t *card = ui_card(content);
-    lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_align(card, LV_ALIGN_TOP_LEFT, 0, 66);
+    lv_obj_set_width(card, LV_PCT(100));
+    lv_obj_set_height(card, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     S.state = ui_kv_row(card, "State");
     S.v_frames = ui_kv_row(card, "Beacons sent");
     S.v_pps = ui_kv_row(card, "Rate");
     S.v_ch = ui_kv_row(card, "Channel");
 
+    lv_obj_t *hint = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
+                              "Fake networks appear in any device's Wi-Fi list but nothing is behind "
+                              "them - they cannot be joined. Tap the i above for details.");
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(hint, LV_PCT(100));
+
     S.btn = ui_button(content, "", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_size(S.btn, 110, 30);
-    lv_obj_align(S.btn, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_set_size(S.btn, LV_PCT(100), 34);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 
     lv_timer_t *t = ui_screen_timer(content, update, 500, nullptr);

@@ -5,6 +5,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -126,6 +127,7 @@ void procs_sample(void)
         p.system = is_system(p.name);
         p.stopped = is_stopped(p.id);
         p.stack_free = (uint32_t)t.usStackHighWaterMark; /* ESP-IDF stacks are counted in bytes */
+        p.stack_psram = t.pxStackBase && esp_ptr_external_ram(t.pxStackBase);
         p.runtime_us = t.ulRunTimeCounter;
         p.handle = (uintptr_t)t.xHandle;
         p.stack_base = (uintptr_t)t.pxStackBase;

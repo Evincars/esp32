@@ -67,6 +67,8 @@ static lv_obj_t *s_tile_bodies[TILE_COUNT];
 static lv_obj_t *s_cat_arrow[MAX_CATS];
 static int s_cat_count;
 static int32_t s_scroll_y; /* remember the dashboard scroll position across visits */
+/* header button that folds or unfolds every category at once */
+static lv_obj_t *s_collapse_all_btn;
 
 static void on_menu_delete(lv_event_t *e)
 {
@@ -109,6 +111,26 @@ static void apply_collapse(int cat, bool collapsed)
     }
 }
 
+static uint32_t cat_mask(void)
+{
+    return s_cat_count >= 32 ? 0xFFFFFFFFu : ((1u << s_cat_count) - 1u);
+}
+
+static bool all_collapsed(void)
+{
+    uint32_t m = cat_mask();
+    return (g_settings.menu_cat_collapsed & m) == m;
+}
+
+/* the header button shows what a tap would do: a down chevron offers "expand all"
+   when everything is folded, an up chevron offers "collapse all" otherwise */
+static void refresh_collapse_all_icon(void)
+{
+    if (!s_collapse_all_btn) return;
+    lv_label_set_text(lv_obj_get_child(s_collapse_all_btn, 0),
+                      all_collapsed() ? LV_SYMBOL_DOWN : LV_SYMBOL_UP);
+}
+
 static void on_cat_clicked(lv_event_t *e)
 {
     int cat = (int)(intptr_t)lv_event_get_user_data(e);
@@ -117,6 +139,18 @@ static void on_cat_clicked(lv_event_t *e)
     else g_settings.menu_cat_collapsed &= ~(1u << cat);
     app_settings_save();
     apply_collapse(cat, now_collapsed);
+    refresh_collapse_all_icon();
+}
+
+static void on_collapse_all(lv_event_t *)
+{
+    bool collapse = !all_collapsed(); /* fold everything unless it already is, then unfold */
+    uint32_t m = cat_mask();
+    if (collapse) g_settings.menu_cat_collapsed |= m;
+    else g_settings.menu_cat_collapsed &= ~m;
+    app_settings_save();
+    for (int c = 0; c < s_cat_count; c++) apply_collapse(c, collapse);
+    refresh_collapse_all_icon();
 }
 
 static void update(lv_timer_t *)
@@ -297,10 +331,30 @@ lv_obj_t *ui_menu_create(void)
     lv_obj_set_style_pad_row(content, GAP, 0);
     lv_obj_set_style_pad_column(content, GAP, 0);
 
+    s_collapse_all_btn = nullptr;
     for (int i = 0; i < MAX_CATS; i++) s_cat_arrow[i] = nullptr;
     for (int i = 0; i < TILE_COUNT; i++) {
         s_values[i] = nullptr;
         s_tile_bodies[i] = nullptr;
+    }
+
+    /* a collapse/expand-all button in the top-right of the header */
+    lv_obj_t *scr = lv_obj_get_screen(content);
+    lv_obj_t *hdr = lv_obj_get_child(scr, 0);
+    if (hdr) {
+        lv_obj_t *cbtn = lv_button_create(hdr);
+        lv_obj_remove_style_all(cbtn);
+        lv_obj_set_size(cbtn, 30, UI_HEADER_H - 8);
+        lv_obj_set_style_bg_color(cbtn, UI_COL_CARD, 0);
+        lv_obj_set_style_bg_color(cbtn, UI_COL_CARD_HI, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(cbtn, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(cbtn, UI_COL_BORDER, 0);
+        lv_obj_set_style_border_width(cbtn, 1, 0);
+        lv_obj_set_style_radius(cbtn, UI_RADIUS, 0);
+        lv_obj_add_event_cb(cbtn, on_collapse_all, LV_EVENT_CLICKED, nullptr);
+        lv_obj_t *ci = ui_label(cbtn, &lv_font_montserrat_14, UI_COL_ACCENT, LV_SYMBOL_UP);
+        lv_obj_center(ci);
+        s_collapse_all_btn = cbtn;
     }
 
     const int tile_w = (320 - 2 * 6 - (COLS - 1) * GAP) / COLS;
@@ -359,6 +413,7 @@ lv_obj_t *ui_menu_create(void)
         bool collapsed = (g_settings.menu_cat_collapsed >> c) & 1u;
         apply_collapse(c, collapsed);
     }
+    refresh_collapse_all_icon();
 
     lv_timer_t *t = ui_screen_timer(content, update, 1000, nullptr);
     update(t);

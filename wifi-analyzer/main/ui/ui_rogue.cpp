@@ -90,6 +90,32 @@ static void on_toggle(lv_event_t *)
     }
 }
 
+#define ROGUE_INFO \
+    "Rogue AP turns the board into an open Wi-Fi network (no password) with a name you " \
+    "choose. It runs in AP+STA mode, so the ESP32 stays joined to your own Wi-Fi at the " \
+    "same time - that keeps your dashboard/web link up, and it does NOT hand the fake " \
+    "network's clients real internet.\n\n" \
+    "When a device joins, a built-in captive DNS answers every lookup with the board's own " \
+    "address, so every browser request lands on a local login page the firmware serves. " \
+    "Whatever is typed there is logged under Captured below. That is phishing capture of a " \
+    "form you control - plain text, and it works even though the rest of the web is HTTPS.\n\n" \
+    "Packet capture is a separate step: the board does not sniff by itself here. " \
+    "\"Capture traffic\" opens the Sniffer in LAN mode, which records the frames of the " \
+    "clients on the fake AP (their DNS, ARP, DHCP, plain HTTP). It sees the rogue network's " \
+    "clients, not your home network, and encrypted TLS/HTTPS stays unreadable - you get only " \
+    "metadata such as hostnames and addresses.\n\n" \
+    "Open, unauthenticated networks are powerful and risky. Use only for social-engineering " \
+    "tests you are authorized to run."
+
+#define CREDS_INFO \
+    "These are username / password pairs typed into the captive-portal page the board " \
+    "serves. They are captured because the victim submits them straight to us over plain " \
+    "HTTP, so this works regardless of HTTPS elsewhere on the web.\n\n" \
+    "This is NOT decryption of sniffed traffic. If you instead use \"Capture traffic\", you " \
+    "can only read credentials that travel unencrypted (plain HTTP, FTP, Telnet...); anything " \
+    "over TLS/HTTPS stays encrypted. So captured credentials are meaningful for the portal, " \
+    "or for the rare non-TLS login you happen to sniff."
+
 lv_obj_t *ui_rogue_create(void)
 {
     memset(&S, 0, sizeof(S));
@@ -102,6 +128,15 @@ lv_obj_t *ui_rogue_create(void)
     /* without an explicit layout every child would stack at (0,0) in the corner */
     lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(content, 6, 0);
+
+    lv_obj_t *caprow = lv_obj_create(content);
+    lv_obj_remove_style_all(caprow);
+    lv_obj_set_width(caprow, LV_PCT(100));
+    lv_obj_set_height(caprow, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(caprow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(caprow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_caption(caprow, "FAKE OPEN NETWORK");
+    ui_info_btn(caprow, "Rogue AP", ROGUE_INFO);
 
     lv_obj_t *card = ui_card(content);
     lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
@@ -125,7 +160,14 @@ lv_obj_t *ui_rogue_create(void)
     lv_label_set_long_mode(caphint, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(caphint, LV_PCT(100));
 
-    lv_obj_t *cap = ui_caption(content, "CAPTURED CREDENTIALS");
+    lv_obj_t *credrow = lv_obj_create(content);
+    lv_obj_remove_style_all(credrow);
+    lv_obj_set_width(credrow, LV_PCT(100));
+    lv_obj_set_height(credrow, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(credrow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(credrow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_caption(credrow, "CAPTURED CREDENTIALS");
+    ui_info_btn(credrow, "Captured credentials", CREDS_INFO);
 
     S.list = ui_card(content);
     lv_obj_set_size(S.list, LV_PCT(100), 72);
@@ -137,7 +179,6 @@ lv_obj_t *ui_rogue_create(void)
     lv_obj_set_size(S.btn, 110, 30);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 
-    (void)cap;
     lv_timer_t *t = ui_screen_timer(content, update, 700, nullptr);
     update(t);
     return lv_obj_get_screen(content);

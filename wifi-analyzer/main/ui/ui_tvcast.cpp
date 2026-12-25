@@ -236,7 +236,28 @@ lv_obj_t *ui_tvcast_create(void)
     }
 
     /* device list */
-    ui_caption(content, "DEVICES");
+    static const char *DIAL_INFO =
+        "DIAL (DIscovery And Launch) is a small protocol created by Netflix and YouTube and "
+        "supported by most smart TVs, streaming sticks and consoles (Samsung, LG, Sony, "
+        "Philips, Android/Google TV, Roku...). The board finds DIAL devices on your LAN with an "
+        "SSDP multicast search, then talks to each one over plain HTTP.\n\n"
+        "What it CAN do: list the apps a device reports, check whether an app is installed and "
+        "whether it is running, launch an app (optionally with a payload, e.g. a specific "
+        "YouTube video id) and stop a running app.\n\n"
+        "What it CANNOT do: it is not a remote control. There are no volume, channel, arrow or "
+        "generic Back keys, no pointer, and no screen mirroring or casting of arbitrary media. "
+        "\"Stop\" closes the current app, which on most TVs drops back to the home screen - the "
+        "closest thing to Back. It also can't run free-text searches; you drive an app by its "
+        "own id (a YouTube video id, not a search phrase).\n\n"
+        "The board and the TV must be on the same network.";
+    lv_obj_t *dcap = lv_obj_create(content);
+    lv_obj_remove_style_all(dcap);
+    lv_obj_set_width(dcap, LV_PCT(100));
+    lv_obj_set_height(dcap, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(dcap, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(dcap, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_caption(dcap, "DEVICES");
+    ui_info_btn(dcap, "DIAL", DIAL_INFO);
     S.list = lv_obj_create(content);
     lv_obj_remove_style_all(S.list);
     lv_obj_set_width(S.list, LV_PCT(100));
