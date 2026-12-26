@@ -13,11 +13,13 @@
 #include <unistd.h>
 
 #include "app_settings.h"
+#include "bt_mgr.h"
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "ftp_server.h"
+#include "netid.h"
 #include "sdcard.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
@@ -29,10 +31,12 @@
 #include "portscan.h"
 #include "procs.h"
 #include "repeater.h"
+#include "rogue_ap.h"
 #include "sdkconfig.h"
 #include "sniffer.h"
 #include "spectrum.h"
 #include "ssh_server.h"
+#include "wifi_attack.h"
 #include "sysmon.h"
 #include "time_sync.h"
 #include "ui/ui.h"
@@ -349,7 +353,25 @@ static esp_err_t h_status(httpd_req_t *req)
     j.kv_str("last_client", fs.last_client);
     j.raw("},");
 
-    j.fmt("\"web\":{\"requests\":%lu}}", (unsigned long)s_requests);
+    /* feature states for the dashboard tiles */
+    j.fmt("\"netid\":{\"spoofed\":%s},", netid_spoofed() ? "true" : "false");
+    attack_status_t bcn;
+    wifi_attack_beacon_status(&bcn);
+    j.fmt("\"beacon\":{\"running\":%s,\"pps\":%lu,\"frames\":%lu},", bcn.running ? "true" : "false",
+          (unsigned long)bcn.pps, (unsigned long)bcn.frames);
+    rogue_status_t rg;
+    rogue_ap_status(&rg);
+    j.fmt("\"rogue\":{\"running\":%s,\"clients\":%d,\"creds\":%d},", rg.running ? "true" : "false", rg.clients,
+          rg.cred_count);
+    j.fmt("\"bt\":{\"scanning\":%s,\"scan\":%d,\"periph\":%s,\"broadcast\":%s,\"connected\":%s},",
+          bt_scanning() ? "true" : "false", bt_scan_count(), bt_peripheral_running() ? "true" : "false",
+          bt_broadcast_running() ? "true" : "false", bt_connected() ? "true" : "false");
+    sniff_stats_t sns;
+    sniffer_stats(&sns);
+    j.fmt("\"sniffer\":{\"running\":%s,\"total\":%lu,\"paused\":%s},", sniffer_running() ? "true" : "false",
+          (unsigned long)sns.total, sns.paused ? "true" : "false");
+
+    j.fmt("\"web\":{\"requests\":%lu,\"port\":80,\"running\":true}}", (unsigned long)s_requests);
     return j.finish();
 }
 
@@ -680,9 +702,10 @@ static void json_proc(Json &j, const proc_t &p)
     j.kv_str("name", p.name);
     j.fmt(",\"cpu\":%u,\"st\":\"%s\",\"stat\":\"%c\",\"core\":%d,\"prio\":%u,\"base\":%u,", p.cpu,
           procs_state_name(&p), procs_state_letter(&p), p.core, p.prio, p.base_prio);
-    j.fmt("\"stack\":%lu,\"psram\":%s,\"rt\":%llu,\"idle\":%s,\"sys\":%s,\"stopped\":%s}",
-          (unsigned long)p.stack_free, p.stack_psram ? "true" : "false", (unsigned long long)p.runtime_us,
-          p.idle ? "true" : "false", p.system ? "true" : "false", p.stopped ? "true" : "false");
+    j.fmt("\"stack\":%lu,\"ssz\":%lu,\"psram\":%s,\"rt\":%llu,\"idle\":%s,\"sys\":%s,\"stopped\":%s}",
+          (unsigned long)p.stack_free, (unsigned long)p.stack_size, p.stack_psram ? "true" : "false",
+          (unsigned long long)p.runtime_us, p.idle ? "true" : "false", p.system ? "true" : "false",
+          p.stopped ? "true" : "false");
 }
 
 /* GET /api/tasks[?id=N]: the process table; with id, also that task's details + CPU history */
@@ -1319,6 +1342,115 @@ static esp_err_t h_ftp_op(httpd_req_t *req)
     return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be start, stop or creds\"}");
 }
 
+/* ---------------- unified feature control ---------------- */
+
+static esp_err_t ctl_result(httpd_req_t *req, bool ok, const char *err)
+{
+    if (ok) return send_json(req, nullptr, "{\"ok\":true}");
+    char body[128];
+    snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", err ? err : "could not start");
+    return send_json(req, "409 Conflict", body);
+}
+
+/* POST /api/ctl?f=<feature>&op=<start|stop|...>&...
+   One place to start/stop every feature the dashboard exposes. Note: starting an
+   attack/AP feature (rogue, repeater, beacon) changes the Wi-Fi mode and will drop
+   the browser's own link - the UI warns before calling these. */
+static esp_err_t h_ctl(httpd_req_t *req)
+{
+    note_client(req);
+    char f[16] = "", op[16] = "";
+    query_str(req, "f", f, sizeof(f));
+    query_str(req, "op", op, sizeof(op));
+    bool start = !strcmp(op, "start"), stop = !strcmp(op, "stop");
+
+    if (!strcmp(f, "sniffer")) {
+        if (start) return ctl_result(req, sniffer_start(SNIFF_MODE_LAN), "could not start (low internal RAM?)");
+        if (stop) { sniffer_stop(); return ctl_result(req, true, nullptr); }
+    } else if (!strcmp(f, "lan")) {
+        if (start) return ctl_result(req, wifi_mgr_lan_scan_start(), "could not start discovery");
+    } else if (!strcmp(f, "ports")) {
+        if (stop) { portscan_stop(); return ctl_result(req, true, nullptr); }
+        if (start) {
+            uint32_t ips[LAN_MAX_HOSTS];
+            int n = 0;
+            char ipq[20] = "";
+            if (query_str(req, "ip", ipq, sizeof(ipq)) && ipq[0]) {
+                uint32_t a = inet_addr(ipq);
+                if (a != INADDR_NONE) ips[n++] = a;
+            } else {
+                int nh = wifi_mgr_lan_hosts(W->hosts, LAN_MAX_HOSTS);
+                for (int i = 0; i < nh && n < LAN_MAX_HOSTS; i++)
+                    if (!W->hosts[i].is_self) ips[n++] = W->hosts[i].ip;
+                if (n == 0) {
+                    wifi_conn_info_t info;
+                    if (wifi_mgr_conn_info(&info)) ips[n++] = info.ip.gw.addr;
+                }
+            }
+            if (n == 0) return ctl_result(req, false, "no hosts - run LAN discovery first");
+            ps_profile_t prof = (ps_profile_t)query_u32(req, "profile", PS_PROFILE_TOP);
+            return ctl_result(req, portscan_start(ips, n, prof), "could not start");
+        }
+    } else if (!strcmp(f, "ssh")) {
+        if (start) return ctl_result(req, ssh_server_start(), "could not start");
+        if (stop) { ssh_server_stop(); return ctl_result(req, true, nullptr); }
+    } else if (!strcmp(f, "repeater")) {
+        if (stop) { repeater_stop(); return ctl_result(req, true, nullptr); }
+        if (start) {
+            char ssid[33] = "", pass[65] = "";
+            query_str(req, "ssid", ssid, sizeof(ssid));
+            query_str(req, "pass", pass, sizeof(pass));
+            if (!ssid[0]) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"ssid required\"}");
+            return ctl_result(req, repeater_start(ssid, pass[0] ? pass : nullptr), "could not start");
+        }
+    } else if (!strcmp(f, "beacon")) {
+        if (stop) { wifi_attack_beacon_stop(); return ctl_result(req, true, nullptr); }
+        if (start) {
+            char prefix[33] = "";
+            query_str(req, "prefix", prefix, sizeof(prefix));
+            int count = (int)query_u32(req, "count", 24);
+            return ctl_result(req, wifi_attack_beacon_start(prefix[0] ? prefix : "FreeWiFi", count), "could not start");
+        }
+    } else if (!strcmp(f, "rogue")) {
+        if (stop) { rogue_ap_stop(); return ctl_result(req, true, nullptr); }
+        if (start) {
+            char ssid[33] = "";
+            query_str(req, "ssid", ssid, sizeof(ssid));
+            return ctl_result(req, rogue_ap_start(ssid[0] ? ssid : "Free WiFi"), "could not start");
+        }
+    } else if (!strcmp(f, "netid")) {
+        if (!strcmp(op, "spoof")) return ctl_result(req, netid_randomize(), "failed");
+        if (!strcmp(op, "restore")) return ctl_result(req, netid_restore(), "failed");
+    } else if (!strcmp(f, "bt")) {
+        char mode[12] = "";
+        query_str(req, "mode", mode, sizeof(mode));
+        if (start) {
+            if (!strcmp(mode, "scan")) return ctl_result(req, bt_scan_start(), "could not start");
+            if (!strcmp(mode, "periph")) return ctl_result(req, bt_peripheral_start(nullptr), "could not start");
+            if (!strcmp(mode, "broadcast")) return ctl_result(req, bt_broadcast_start(), "could not start");
+            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"mode must be scan, periph or broadcast\"}");
+        }
+        if (stop) {
+            if (!strcmp(mode, "scan")) bt_scan_stop();
+            else if (!strcmp(mode, "periph")) bt_peripheral_stop();
+            else if (!strcmp(mode, "broadcast")) bt_broadcast_stop();
+            else { bt_scan_stop(); bt_broadcast_stop(); }
+            return ctl_result(req, true, nullptr);
+        }
+    } else if (!strcmp(f, "wifi")) {
+        if (!strcmp(op, "connect")) {
+            char ssid[33] = "", pass[65] = "";
+            query_str(req, "ssid", ssid, sizeof(ssid));
+            query_str(req, "pass", pass, sizeof(pass));
+            if (!ssid[0]) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"ssid required\"}");
+            wifi_mgr_connect(ssid, pass[0] ? pass : nullptr);
+            return ctl_result(req, true, nullptr);
+        }
+        if (!strcmp(op, "disconnect")) { wifi_mgr_disconnect(); return ctl_result(req, true, nullptr); }
+    }
+    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"unknown feature/op\"}");
+}
+
 /* ---------------- lifecycle ---------------- */
 
 bool web_server_start(void)
@@ -1371,6 +1503,7 @@ bool web_server_start(void)
         {"/api/sd/pcap/op", HTTP_POST, h_pcap_op, nullptr},
         {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},
         {"/api/ftp/log", HTTP_GET, h_ftp_log, nullptr},
+        {"/api/ctl", HTTP_POST, h_ctl, nullptr},
     };
     for (const httpd_uri_t &u : uris) httpd_register_uri_handler(s_server, &u);
     ESP_LOGI(TAG, "dashboard listening on port %d", cfg.server_port);

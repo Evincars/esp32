@@ -19,7 +19,22 @@ typedef struct {
     uint8_t hist[PROC_HIST];
     uint8_t hlen, head;
     bool seen;
+    bool sized;         /* stack_size has been measured (once per task) */
+    uint32_t stack_size; /* cached total stack bytes, 0 if unknown */
 } slot_t;
+
+/* A task's total stack size is not exposed by FreeRTOS on a down-growing stack,
+   but a dynamically created task's pxStackBase is the exact heap allocation, so we
+   can read the block size. A static-stack task (IDLE, timers, main...) is not in any
+   heap; heap_caps_check_integrity_addr returns false for it without asserting, which
+   gates the query. The integrity walk is not cheap, so this is done once per task and
+   cached. */
+static uint32_t probe_stack_size(const void *base)
+{
+    if (!base) return 0;
+    if (!heap_caps_check_integrity_addr((intptr_t)base, false)) return 0;
+    return (uint32_t)heap_caps_get_allocated_size((void *)base);
+}
 
 typedef struct {
     TaskStatus_t ts[PROC_MAX];
@@ -97,11 +112,17 @@ void procs_sample(void)
 
     for (slot_t &s : P->slots) s.seen = false;
     int k = 0;
+    int size_budget = 3; /* measure at most a few new tasks' stacks per tick */
     for (UBaseType_t i = 0; i < n && k < PROC_MAX; i++) {
         const TaskStatus_t &t = P->ts[i];
         /* a task created during the interval has no previous counter: prev_rt = 0
            is right, all of its run time falls inside this interval */
         slot_t *s = slot_for(t.xTaskNumber, true);
+        if (s && !s->sized && size_budget > 0) {
+            s->stack_size = probe_stack_size(t.pxStackBase);
+            s->sized = true;
+            size_budget--;
+        }
         uint64_t prev = s ? s->prev_rt : 0;
         uint64_t d = t.ulRunTimeCounter >= prev ? t.ulRunTimeCounter - prev : 0;
         uint32_t pm = (uint32_t)std::min<uint64_t>(1000, d * 1000 / dt);
@@ -127,6 +148,7 @@ void procs_sample(void)
         p.system = is_system(p.name);
         p.stopped = is_stopped(p.id);
         p.stack_free = (uint32_t)t.usStackHighWaterMark; /* ESP-IDF stacks are counted in bytes */
+        p.stack_size = s ? s->stack_size : 0;
         p.stack_psram = t.pxStackBase && esp_ptr_external_ram(t.pxStackBase);
         p.runtime_us = t.ulRunTimeCounter;
         p.handle = (uintptr_t)t.xHandle;

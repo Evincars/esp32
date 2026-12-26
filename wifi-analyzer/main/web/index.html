@@ -33,6 +33,13 @@ section.wide{grid-column:1/-1}
 .halfrow{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .halfrow > section{min-width:0}
 @media (max-width:700px){.halfrow{grid-template-columns:1fr}}
+/* several server/info cards side by side on one full-width row, wrapping as needed */
+.servers{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;align-items:start}
+.servers > section{min-width:0}
+.ctlrow{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center;font-size:12px}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:var(--surface);border:1px solid var(--accent);color:var(--text);padding:10px 16px;border-radius:6px;font-size:13px;opacity:0;pointer-events:none;transition:.2s;z-index:50;max-width:90vw;box-shadow:0 6px 24px rgba(0,0,0,.4)}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+#toast.bad{border-color:var(--bad)}
 @media (max-width:560px){.tab{padding:6px 10px;font-size:12px}}
 
 /* ---- header mini-vitals: always on screen, even scrolled into a tab ---- */
@@ -238,6 +245,7 @@ a.iconbtn{text-decoration:none}
     <button class="tab" data-tab="system">System</button>
     <button class="tab" data-tab="network">Network</button>
     <button class="tab" data-tab="capture">Capture</button>
+    <button class="tab" data-tab="tools">Tools</button>
     <button class="tab" data-tab="files">Files &amp; SD</button>
   </nav>
 
@@ -265,24 +273,37 @@ a.iconbtn{text-decoration:none}
   </section>
   </div><!-- /halfrow -->
 
-  <section class="wide">
+  <div class="servers">
+  <section>
     <h2>Wi-Fi <span class="aside" id="wstate"></span></h2>
     <dl class="kv" id="wifi"></dl>
+    <div class="ctlrow">
+      <button id="wifireconnect" title="connect to a different access point">Connect to…</button>
+      <span class="dim">or pick one on the Network tab</span>
+    </div>
   </section>
 
-  <section class="wide" id="sshsec">
+  <section id="sshsec">
     <h2>SSH server <span class="aside" id="sshstate"></span></h2>
     <dl class="kv" id="ssh"></dl>
+    <div class="ctlrow"><button id="sshtoggle"></button></div>
   </section>
 
-  <section class="wide" id="ftpsec">
+  <section id="ftpsec">
     <h2>FTP server <span class="aside" id="ftpstate"></span></h2>
     <dl class="kv" id="ftp"></dl>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center;font-size:12px">
+    <div class="ctlrow">
       <button id="ftptoggle"></button>
       <span class="dim">credentials on the Files &amp; SD tab</span>
     </div>
   </section>
+
+  <section id="httpsec">
+    <h2>HTTP server <span class="aside" id="httpstate"></span></h2>
+    <dl class="kv" id="http"></dl>
+    <div class="ctlrow"><span class="dim">this dashboard; stopping it from here would close the page</span></div>
+  </section>
+  </div><!-- /servers -->
   </div><!-- /system tab -->
 
   <!-- ============ NETWORK tab ============ -->
@@ -296,16 +317,16 @@ a.iconbtn{text-decoration:none}
 
   <section class="wide">
     <h2>Access points <span class="aside"><span id="apcount" class="dim"></span> <button id="rescan">Rescan</button></span></h2>
-    <div class="table"><table id="aps"><thead><tr><th>SSID</th><th>BSSID</th><th>Vendor</th><th>Ch</th><th>Width</th><th>RSSI</th><th>Security</th></tr></thead><tbody></tbody></table></div>
+    <div class="table"><table id="aps"><thead><tr><th>SSID</th><th>BSSID</th><th>Vendor</th><th>Ch</th><th>Width</th><th>RSSI</th><th>Security</th><th></th></tr></thead><tbody></tbody></table></div>
   </section>
 
   <section class="wide">
-    <h2>LAN hosts <span class="aside dim" id="hoststate"></span></h2>
+    <h2>LAN hosts <span class="aside"><span class="dim" id="hoststate"></span> <button id="lanstart">Discover</button></span></h2>
     <div class="table"><table id="hosts"><thead><tr><th>IP</th><th>MAC</th><th>Vendor</th><th></th><th></th></tr></thead><tbody></tbody></table></div>
   </section>
 
   <section class="wide">
-    <h2>Port scan <span class="aside dim" id="psstate"></span></h2>
+    <h2>Port scan <span class="aside"><span class="dim" id="psstate"></span> <select id="psprofile" title="ports to scan"><option value="0">Top ~90</option><option value="1">1–1024</option><option value="2">All 65535</option></select> <button id="psstart">Scan LAN</button></span></h2>
     <div class="table"><table id="ports"><thead><tr><th>Host</th><th>Port</th><th>Service</th><th>RTT</th><th>Banner</th></tr></thead><tbody></tbody></table></div>
   </section>
 
@@ -332,6 +353,7 @@ a.iconbtn{text-decoration:none}
   <section class="wide">
     <h2>Packet capture <span class="aside">
       <span class="dim" id="pkstate"></span>
+      <button id="pktoggle">Start capture</button>
       <span class="seg" id="pkview" title="show only..."><button data-v="all">All</button><button data-v="http">HTTP</button><button data-v="body">HTTP + body</button><button data-v="json">JSON</button></span>
       <label class="chk" title="hide TCP segments without payload (bare ACK / SYN / FIN)"><input type="checkbox" id="pknoack"> hide empty TCP</label>
       <input id="pkfilter" placeholder="filter: proto, ip, path, text">
@@ -377,6 +399,46 @@ a.iconbtn{text-decoration:none}
   </section>
 
   </div><!-- /capture tab -->
+
+  <!-- ============ TOOLS tab ============ -->
+  <div class="tabpanel" data-tab="tools">
+  <section class="wide">
+    <h2>Tools</h2>
+    <p class="dim" style="font-size:12px;margin:0 0 4px">Start or stop a feature from here. Attacks and fake APs (Beacon spam, Rogue AP) and the Repeater change the radio mode and <b>will drop this browser's Wi-Fi link</b>, so you may lose the dashboard until you reconnect.</p>
+  </section>
+  <div class="servers" id="toolgrid">
+    <section>
+      <h2>Repeater <span class="aside" id="t-repstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Re-broadcasts your Wi-Fi as a second network and routes clients through the board.</p>
+      <div class="ctlrow"><button id="t-rep" data-f="repeater">Start</button></div>
+    </section>
+    <section>
+      <h2>MAC identity <span class="aside" id="t-nidstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Randomize the board's three MAC addresses (HP OUI) or restore the factory ones. Reconnects Wi-Fi.</p>
+      <div class="ctlrow"><button id="t-nidspoof" data-f="netid">Spoof</button><button id="t-nidrestore">Restore factory</button></div>
+    </section>
+    <section>
+      <h2>Beacon spam <span class="aside" id="t-bcnstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Floods the air with fake network names on channels 1/6/11. They appear in Wi-Fi lists but nothing is behind them.</p>
+      <div class="ctlrow"><input id="t-bcnname" placeholder="SSID prefix (FreeWiFi)" style="width:160px"><button id="t-bcn" data-f="beacon">Start</button></div>
+    </section>
+    <section>
+      <h2>Rogue AP <span class="aside" id="t-rogstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Opens a fake open network with a captive portal that logs what is typed. Authorized testing only.</p>
+      <div class="ctlrow"><input id="t-rogname" placeholder="SSID (Free WiFi)" style="width:150px"><button id="t-rog" data-f="rogue">Start</button></div>
+    </section>
+    <section>
+      <h2>Bluetooth LE <span class="aside" id="t-btstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Scan for nearby BLE devices, advertise a Nordic UART peripheral, or broadcast test adverts.</p>
+      <div class="ctlrow">
+        <button id="t-btscan" data-m="scan">Scan</button>
+        <button id="t-btperiph" data-m="periph">Advertise</button>
+        <button id="t-btbcast" data-m="broadcast">Broadcast</button>
+        <button id="t-btstop">Stop all</button>
+      </div>
+    </section>
+  </div>
+  </div><!-- /tools tab -->
 
   <!-- ============ FILES & SD tab ============ -->
   <div class="tabpanel" data-tab="files">
@@ -473,6 +535,21 @@ let tkSort = store.get('tkSort', {k: 'cpu', d: -1});
 
 async function get(url) { const r = await fetch(url, {cache: 'no-store'}); if (!r.ok) throw new Error(r.status); return r.json(); }
 async function post(url) { const r = await fetch(url, {method: 'POST'}); let j = {}; try { j = await r.json(); } catch (e) {} if (!r.ok || j.ok === false) throw new Error(j.error || r.status); return j; }
+/* unified feature control: ctl('sniffer','start'), ctl('wifi','connect',{ssid,pass}) ... */
+function ctl(f, op, args) {
+  let q = `/api/ctl?f=${encodeURIComponent(f)}&op=${encodeURIComponent(op)}`;
+  for (const k in (args || {})) q += `&${k}=${encodeURIComponent(args[k])}`;
+  return post(q);
+}
+let toastT;
+function toast(msg, bad) {
+  let t = document.getElementById('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+  t.textContent = msg;
+  t.className = 'show' + (bad ? ' bad' : '');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => { t.className = ''; }, 3500);
+}
 function rssiClass(r) { return r >= -60 ? 'good' : r >= -75 ? 'acc' : 'bad'; }
 function loadClass(p) { return p >= 80 ? 'bad' : p >= 40 ? 'acc' : 'good'; }
 function dur(s) { const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60; return (d ? d + 'd ' : '') + h + 'h ' + String(m).padStart(2, '0') + 'm'; }
@@ -499,13 +576,15 @@ function drawChart(h) {
 }
 
 /* small line / bar chart for one series; null = gap */
-function spark(canvas, vals, n, color, bars) {
+function spark(canvas, vals, n, color, bars, unit) {
   const g = canvas.getContext('2d'), W = canvas.width, H = canvas.height;
   g.clearRect(0, 0, W, H);
   const max = Math.max(10, ...vals.filter(v => v != null)) * 1.15;
   g.strokeStyle = cssVar('--border'); g.lineWidth = 1;
   for (let i = 1; i < 3; i++) { g.beginPath(); g.moveTo(0, H * i / 3); g.lineTo(W, H * i / 3); g.stroke(); }
-  g.fillStyle = cssVar('--dim'); g.font = '18px system-ui'; g.fillText(Math.round(max), 4, 18);
+  /* y-axis top label: the scale maximum, with its unit so it doesn't read as a stray number */
+  g.fillStyle = cssVar('--dim'); g.font = '11px system-ui';
+  g.fillText('max ' + Math.round(max) + (unit || ''), 4, 13);
   const off = n - vals.length, step = W / n;
   if (bars) {
     vals.forEach((v, i) => {
@@ -571,6 +650,19 @@ async function status() {
       ['Port', sh.port], ['User', esc(sh.user)], ['Clients', sh.clients],
       ['Connect', `<span class="acc" style="font-family:ui-monospace,monospace">ssh ${esc(sh.user)}@${host} -p ${sh.port}</span>`]]
       .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+    $('#sshtoggle').textContent = sh.running ? 'Stop SSH' : 'Start SSH';
+    $('#sshtoggle').classList.toggle('danger', sh.running);
+    $('#sshtoggle').classList.toggle('primary', !sh.running);
+  }
+
+  const wb = s.web;
+  if (wb) {
+    const host = w.ip || '&lt;board-ip&gt;';
+    $('#httpstate').innerHTML = '<span class="good">running on :' + wb.port + '</span>';
+    $('#http').innerHTML = [['State', '<span class="good">running</span>'], ['Port', wb.port],
+      ['Requests served', wb.requests],
+      ['URL', `<span class="acc" style="font-family:ui-monospace,monospace">http://${host}/</span>`]]
+      .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
   }
 
   const ft = s.ftp;
@@ -604,6 +696,40 @@ async function status() {
       '<tr><td colspan="4" class="empty">No clients connected</td></tr>';
   } else {
     $('#repsec').style.display = 'none';
+  }
+
+  renderTools(s);
+}
+
+/* ---------- tools tab (feature start/stop tiles) ---------- */
+function toolBtn(id, running, startText) {
+  const b = $(id);
+  if (!b) return;
+  b.textContent = running ? 'Stop' : startText;
+  b.classList.toggle('danger', running);
+  b.classList.toggle('primary', !running);
+  b.dataset.on = running ? '1' : '';
+}
+const chip = (on, onText, cls) => on ? `<span class="${cls || 'good'}">${onText}</span>` : '<span class="dim">off</span>';
+function renderTools(s) {
+  const rep = s.repeater || {}, nid = s.netid || {}, bcn = s.beacon || {}, rog = s.rogue || {}, bt = s.bt || {};
+  $('#t-repstate').innerHTML = chip(rep.running, `on · ${rep.clients || 0} client(s)`);
+  toolBtn('#t-rep', rep.running, 'Start');
+  $('#t-nidstate').innerHTML = nid.spoofed ? '<span class="acc">HP (spoofed)</span>' : '<span class="dim">factory</span>';
+  $('#t-bcnstate').innerHTML = chip(bcn.running, `broadcasting · ${bcn.pps || 0}/s`, 'acc');
+  toolBtn('#t-bcn', bcn.running, 'Start');
+  $('#t-rogstate').innerHTML = chip(rog.running, `on · ${rog.clients || 0} cli · ${rog.creds || 0} creds`, 'bad');
+  toolBtn('#t-rog', rog.running, 'Start');
+  const btOn = bt.scanning || bt.periph || bt.broadcast;
+  $('#t-btstate').innerHTML = btOn
+    ? `<span class="good">${[bt.scanning ? 'scanning (' + bt.scan + ')' : '', bt.periph ? 'advertising' : '', bt.broadcast ? 'broadcast' : '', bt.connected ? 'connected' : ''].filter(Boolean).join(' · ')}</span>`
+    : '<span class="dim">idle</span>';
+  /* capture toggle (Capture tab) tracks the live sniffer state */
+  const sn = s.sniffer;
+  if (sn && $('#pktoggle')) {
+    $('#pktoggle').textContent = sn.running ? 'Stop capture' : 'Start capture';
+    $('#pktoggle').classList.toggle('danger', sn.running);
+    $('#pktoggle').classList.toggle('primary', !sn.running);
   }
 }
 
@@ -644,7 +770,7 @@ function renderTasks() {
     <td>${coreHtml(x.core)}</td>
     <td class="num dim hide-sm">${x.prio}</td>
     <td class="num ${stackClass(x.stack)}">${x.stack}</td>
-    <td class="hide-sm"><span class="tag" title="${x.psram ? 'task stack is in PSRAM (external RAM)' : 'task stack is in internal DRAM'}">${x.psram ? 'PSRAM' : 'int'}</span></td>
+    <td class="hide-sm">${x.ssz ? fsize(x.ssz) + ' ' : ''}<span class="tag" title="${x.psram ? 'task stack is in PSRAM (external RAM)' : 'task stack is in internal DRAM'}">${x.psram ? 'PSRAM' : 'int'}</span></td>
     <td class="${ST_CLASS[x.st] || ''}">${x.st}</td></tr>`).join('') ||
     '<tr><td colspan="8" class="empty">No data yet</td></tr>';
 }
@@ -665,7 +791,9 @@ function renderTaskModal() {
   const rows = [['PID', p.id], ['State', `<span class="${ST_CLASS[p.st] || ''}">${p.st}</span> <span class="dim">(${p.stat})</span>`],
     ['Core', p.core < 0 ? 'either (not pinned)' : coreHtml(p.core) + ' (pinned)'],
     ['Priority', p.prio + (p.prio !== p.base ? ` <span class="dim">(base ${p.base}, inherited)</span>` : '')],
-    ['Stack (lowest free)', `<span class="${stackClass(p.stack)}">${p.stack} B</span>`],
+    ['Stack size', p.ssz ? fsize(p.ssz) : '<span class="dim">unknown (static stack)</span>'],
+    ['Stack used (peak)', p.ssz ? `${fsize(p.ssz - p.stack)} of ${fsize(p.ssz)}` : '<span class="dim">-</span>'],
+    ['Stack free (min)', `<span class="${stackClass(p.stack)}">${p.stack} B</span>`],
     ['Stack memory', p.psram ? 'PSRAM (external RAM)' : 'internal DRAM'],
     ['CPU time', hms(p.rt)], ['Average since boot', (p.rt * 100 / up).toFixed(2) + '% of one core'],
     ['Handle', `<code>${tkData.handle}</code>`], ['Stack base', `<code>${tkData.stack_base}</code>`]];
@@ -684,7 +812,7 @@ function renderTaskModal() {
       <span class="dim" style="font-size:12px">${p.sys ? 'Protected system task: it cannot be stopped or killed.' : 'Stop = kill -STOP (suspend), Continue resumes. Kill = kill -9 (delete the task).'}</span>
     </div>
     <div class="bad" style="font-size:12px;margin-top:6px">${esc(tkErr)}</div>`;
-  spark($('#tkchart'), tkData.hist, 30, cssVar('--accent'), false);
+  spark($('#tkchart'), tkData.hist, 30, cssVar('--accent'), false, '%');
 }
 
 async function openTask(id) {
@@ -726,7 +854,7 @@ async function ping() {
   $('#pg-recv').textContent = p.target ? p.received : '-';
   $('#pg-loss').innerHTML = loss == null ? '-' : `<span class="${loss === 0 ? 'good' : loss < 50 ? 'acc' : 'bad'}">${loss}%</span>`;
   $('#pg-avg').textContent = p.received ? p.avg + ' ms' : '-';
-  spark($('#pingchart'), p.hist.map(v => v < 0 ? null : v), 20, cssVar('--good'), true);
+  spark($('#pingchart'), p.hist.map(v => v < 0 ? null : v), 20, cssVar('--good'), true, ' ms');
   const log = $('#pinglog'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
   log.textContent = p.lines.join('\n') || 'Enter an address (the gateway is pre-filled) and press Ping.';
   if (atEnd) log.scrollTop = log.scrollHeight;
@@ -745,13 +873,21 @@ async function aps() {
   const a = await get('/api/aps');
   a.aps.sort((x, y) => y.rssi - x.rssi);
   $('#apcount').textContent = a.scanning ? 'scanning...' : a.aps.length + ' networks';
-  $('#aps tbody').innerHTML = a.aps.map(p => `<tr><td>${p.ssid ? esc(p.ssid) : '<span class="dim">(hidden)</span>'}</td><td>${p.bssid}</td><td class="dim">${esc(p.vendor)}</td><td>${p.ch}</td><td>${p.bw} MHz</td><td class="${rssiClass(p.rssi)}">${p.rssi}</td><td>${p.auth}${p.wps ? ' <span class="tag">WPS</span>' : ''}</td></tr>`).join('') ||
-    '<tr><td colspan="7" class="empty">No scan results yet</td></tr>';
+  $('#aps tbody').innerHTML = a.aps.map(p => `<tr><td>${p.ssid ? esc(p.ssid) : '<span class="dim">(hidden)</span>'}</td><td>${p.bssid}</td><td class="dim">${esc(p.vendor)}</td><td>${p.ch}</td><td>${p.bw} MHz</td><td class="${rssiClass(p.rssi)}">${p.rssi}</td><td>${p.auth}${p.wps ? ' <span class="tag">WPS</span>' : ''}</td><td>${p.ssid ? `<button class="mini" data-conn="${esc(p.ssid)}" data-sec="${/open/i.test(p.auth) ? 0 : 1}">Connect</button>` : ''}</td></tr>`).join('') ||
+    '<tr><td colspan="8" class="empty">No scan results yet</td></tr>';
+}
+$('#aps tbody').addEventListener('click', e => { const b = e.target.closest('button[data-conn]'); if (b) connectAP(b.dataset.conn, b.dataset.sec === '1'); });
+async function connectAP(ssid, secured) {
+  let pass = '';
+  if (secured) { pass = prompt(`Password for "${ssid}":`, ''); if (pass === null) return; }
+  try { await ctl('wifi', 'connect', {ssid, pass}); toast(`Connecting to ${ssid}… the dashboard may drop briefly.`); }
+  catch (e) { alert(e.message); }
 }
 
 async function hosts() {
   const h = await get('/api/hosts');
   $('#hoststate').textContent = h.scanning ? `sweeping ${h.progress}%` : h.hosts.length ? h.hosts.length + ' hosts' : '';
+  if ($('#lanstart')) { $('#lanstart').textContent = h.scanning ? 'Discovering…' : 'Discover'; $('#lanstart').disabled = h.scanning; }
   $('#hosts tbody').innerHTML = h.hosts.map(x => `<tr><td>${x.ip}</td><td>${x.mac}</td><td class="dim">${esc(x.vendor)}</td><td>${x.self ? '<span class="tag">this device</span>' : x.gw ? '<span class="tag">gateway</span>' : ''}</td><td>${x.self ? '' : `<button class="mini" data-ping="${x.ip}">Ping</button>`}</td></tr>`).join('') ||
     '<tr><td colspan="5" class="empty">Open Network → LAN hosts on the device (discovery starts by itself)</td></tr>';
 }
@@ -774,6 +910,8 @@ async function ports() {
   if (p.running && done > 200 && total > done) { const left = p.elapsed_ms * (total - done) / done / 1000; eta = left >= 60 ? ` · ~${Math.ceil(left / 60)} min left` : ` · ~${Math.round(left)} s left`; }
   $('#psstate').textContent = p.waiting_lan ? 'waiting for LAN discovery…' : p.running ? `${p.profile} · host ${p.hosts_done + 1}/${p.hosts_total} · ${p.ports_done}/${p.ports_total} ports${eta}` :
     p.hosts_total ? `${p.open.length} open on ${p.hosts_total} host(s) (${p.profile}) in ${(p.elapsed_ms / 1000).toFixed(1)} s` : '';
+  const busy = p.running || p.waiting_lan;
+  if ($('#psstart')) { $('#psstart').textContent = busy ? 'Stop' : 'Scan LAN'; $('#psstart').classList.toggle('danger', busy); }
   $('#ports tbody').innerHTML = p.open.map(o => `<tr><td>${o.ip}</td><td class="acc">${o.port}/tcp</td><td>${o.service}</td><td>${o.rtt} ms</td><td class="wrap dim" title="${esc(o.banner)}">${esc(o.banner)}</td></tr>`).join('') ||
     '<tr><td colspan="5" class="empty">No open ports found yet (start a scan on the device)</td></tr>';
 }
@@ -1406,6 +1544,69 @@ $('#sdfsave').addEventListener('click', async () => {
   try { await post(`/api/ftp?op=creds&user=${u}&pass=${p}&port=${port}&autostart=${$('#sdfboot').checked ? 1 : 0}`); await sdPollStatus(); }
   catch (e) { alert(e.message); }
 });
+
+/* ---- System tab: SSH start/stop, Wi-Fi reconnect ---- */
+$('#sshtoggle').addEventListener('click', async () => {
+  const stop = $('#sshtoggle').textContent.includes('Stop');
+  try { await ctl('ssh', stop ? 'stop' : 'start'); await status(); } catch (e) { alert(e.message); }
+});
+$('#wifireconnect').addEventListener('click', async () => {
+  const ssid = prompt('Network name (SSID) to connect to:', ''); if (!ssid) return;
+  const pass = prompt(`Password for "${ssid}" (blank for open):`, ''); if (pass === null) return;
+  try { await ctl('wifi', 'connect', {ssid, pass}); toast(`Connecting to ${ssid}… the dashboard may drop briefly.`); }
+  catch (e) { alert(e.message); }
+});
+
+/* ---- Network tab: LAN discovery, port scan ---- */
+$('#lanstart').addEventListener('click', async () => {
+  try { await ctl('lan', 'start'); $('#lanstart').textContent = 'Discovering…'; setTimeout(hosts, 500); }
+  catch (e) { alert(e.message); }
+});
+$('#psstart').addEventListener('click', async () => {
+  const stop = $('#psstart').textContent.includes('Stop');
+  try { if (stop) await ctl('ports', 'stop'); else await ctl('ports', 'start', {profile: $('#psprofile').value}); setTimeout(ports, 400); }
+  catch (e) { alert(e.message); }
+});
+
+/* ---- Capture tab: start/stop the sniffer ---- */
+$('#pktoggle').addEventListener('click', async () => {
+  const stop = $('#pktoggle').textContent.includes('Stop');
+  try { await ctl('sniffer', stop ? 'stop' : 'start'); await status(); }
+  catch (e) { if (!stop) lowMemDialog('packet capture', () => ctl('sniffer', 'start').then(status).catch(() => {})); else alert(e.message); }
+});
+
+/* ---- Tools tab ---- */
+$('#t-rep').addEventListener('click', async e => {
+  if (e.target.textContent === 'Stop') { try { await ctl('repeater', 'stop'); await status(); } catch (err) { alert(err.message); } return; }
+  const ssid = prompt('SSID for the repeater network:', 'ESP32-Repeater'); if (!ssid) return;
+  const pass = prompt('Password (blank = open network):', ''); if (pass === null) return;
+  if (!confirm('Starting the repeater changes the Wi-Fi mode and may drop this browser\'s link. Continue?')) return;
+  try { await ctl('repeater', 'start', {ssid, pass}); await status(); } catch (err) { alert(err.message); }
+});
+$('#t-bcn').addEventListener('click', async e => {
+  const stop = e.target.textContent === 'Stop';
+  if (!stop && !confirm('Beacon spam floods the air and will drop this browser\'s Wi-Fi link. Continue?')) return;
+  try { await (stop ? ctl('beacon', 'stop') : ctl('beacon', 'start', {prefix: $('#t-bcnname').value})); await status(); }
+  catch (err) { alert(err.message); }
+});
+$('#t-rog').addEventListener('click', async e => {
+  const stop = e.target.textContent === 'Stop';
+  if (!stop && !confirm('Rogue AP opens a fake open network with a captive portal. Authorized testing only. Continue?')) return;
+  try { await (stop ? ctl('rogue', 'stop') : ctl('rogue', 'start', {ssid: $('#t-rogname').value})); await status(); }
+  catch (err) { alert(err.message); }
+});
+$('#t-nidspoof').addEventListener('click', async () => {
+  if (!confirm('Randomize the board\'s MAC addresses (HP OUI)? Wi-Fi will reconnect.')) return;
+  try { await ctl('netid', 'spoof'); toast('New identity applied; reconnecting…'); } catch (e) { alert(e.message); }
+});
+$('#t-nidrestore').addEventListener('click', async () => {
+  if (!confirm('Restore the factory MAC addresses? Wi-Fi will reconnect.')) return;
+  try { await ctl('netid', 'restore'); toast('Factory identity restored; reconnecting…'); } catch (e) { alert(e.message); }
+});
+$('#t-btscan').addEventListener('click', async () => { try { await ctl('bt', 'start', {mode: 'scan'}); await status(); } catch (e) { alert(e.message); } });
+$('#t-btperiph').addEventListener('click', async () => { try { await ctl('bt', 'start', {mode: 'periph'}); await status(); } catch (e) { alert(e.message); } });
+$('#t-btbcast').addEventListener('click', async () => { try { await ctl('bt', 'start', {mode: 'broadcast'}); await status(); } catch (e) { alert(e.message); } });
+$('#t-btstop').addEventListener('click', async () => { try { await ctl('bt', 'stop'); await status(); } catch (e) { alert(e.message); } });
 
 /* FTP log poller — cumulative in the DOM so the user sees everything since
    they loaded the page, not just the last 32. Each line gets a color hint

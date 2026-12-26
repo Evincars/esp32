@@ -209,8 +209,12 @@ static void detail_update(void)
         lv_label_set_text_fmt(S.det_kv[3], "%u (base %u, inherited)", p.prio, p.base_prio);
     else
         lv_label_set_text_fmt(S.det_kv[3], "%u", p.prio);
-    lv_label_set_text_fmt(S.det_kv[4], "%lu B free (min) - %s", (unsigned long)p.stack_free,
-                          p.stack_psram ? "PSRAM" : "internal");
+    if (p.stack_size)
+        lv_label_set_text_fmt(S.det_kv[4], "%lu / %lu B used - %s", (unsigned long)(p.stack_size - p.stack_free),
+                              (unsigned long)p.stack_size, p.stack_psram ? "PSRAM" : "internal");
+    else
+        lv_label_set_text_fmt(S.det_kv[4], "%lu B free (min) - %s", (unsigned long)p.stack_free,
+                              p.stack_psram ? "PSRAM" : "internal");
     lv_obj_set_style_text_color(S.det_kv[4], p.stack_free < 1024 ? stack_color(p.stack_free) : UI_COL_TEXT, 0);
     fmt_runtime(buf, sizeof(buf), p.runtime_us);
     lv_label_set_text(S.det_kv[5], buf);

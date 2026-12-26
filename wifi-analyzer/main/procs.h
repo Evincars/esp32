@@ -33,6 +33,7 @@ typedef struct {
     bool system;    /* protected: cannot be stopped or killed from the UI */
     bool stopped;   /* suspended from here, can be continued */
     uint32_t stack_free; /* lowest free stack ever seen (high-water mark), bytes */
+    uint32_t stack_size; /* total stack bytes (0 = unknown, e.g. a static-stack task) */
     bool stack_psram;    /* true: task stack lives in PSRAM, false: internal DRAM */
     uint64_t runtime_us; /* CPU time since boot */
     uintptr_t handle, stack_base;
