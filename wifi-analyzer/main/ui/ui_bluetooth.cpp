@@ -5,6 +5,7 @@
 #include "bt_mgr.h"
 #include "esp_timer.h"
 #include "ui.h"
+#include "esp_attr.h"
 
 #define SEND_MAX 120
 
@@ -20,7 +21,7 @@ static struct {
     lv_obj_t *bc_state, *bc_btn, *bc_count;
 } S;
 
-static bt_dev_t s_devs[BT_MAX_DEVS];
+static EXT_RAM_BSS_ATTR bt_dev_t s_devs[BT_MAX_DEVS];
 
 /* ---------------- scan tab ---------------- */
 

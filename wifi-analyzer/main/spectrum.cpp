@@ -13,6 +13,7 @@
 #include "rogue_ap.h"
 #include "sniffer.h"
 #include "wifi_mgr.h"
+#include "esp_attr.h"
 
 static const char *TAG = "spectrum";
 
@@ -168,7 +169,7 @@ static void publish(const spec_ch_t *chs, uint32_t sweep_ms, bool scan_mode, int
    even where the scan let no other frames through to the callback) */
 static void merge_scan_results(spec_ch_t *chs)
 {
-    static wifi_ap_record_t aps[WIFI_MAX_APS];
+    static EXT_RAM_BSS_ATTR wifi_ap_record_t aps[WIFI_MAX_APS];
     int n = wifi_mgr_get_aps(aps, WIFI_MAX_APS);
     uint8_t cnt[SPEC_CH] = {};
     for (int i = 0; i < n; i++) {

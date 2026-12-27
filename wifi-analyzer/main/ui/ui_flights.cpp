@@ -11,6 +11,7 @@
 #include "maptiles.h"
 #include "resman.h"
 #include "ui.h"
+#include "esp_attr.h"
 
 #define MAP_W 320
 #define MAP_H UI_CONTENT_H
@@ -33,7 +34,7 @@ static struct {
     bool view_changed;
     uint32_t ticks;
     bool start_failed;
-} S;
+} S EXT_RAM_BSS_ATTR;
 
 /* ---------------- helpers ---------------- */
 

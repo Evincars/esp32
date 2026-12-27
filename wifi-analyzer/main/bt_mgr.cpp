@@ -20,6 +20,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "esp_attr.h"
 
 static const char *TAG = "bt";
 
@@ -36,7 +37,7 @@ static uint8_t s_own_addr_type;
 static SemaphoreHandle_t s_lock;
 
 /* scan */
-static bt_dev_t s_devs[BT_MAX_DEVS];
+static EXT_RAM_BSS_ATTR bt_dev_t s_devs[BT_MAX_DEVS];
 static int s_ndev;
 static volatile bool s_scanning;
 static volatile uint32_t s_scan_gen;
@@ -47,7 +48,7 @@ static volatile bool s_connected;
 static uint16_t s_conn_handle;
 static uint16_t s_tx_handle;
 static char s_name[32] = "esp32-s3-ble";
-static char s_rx[BT_RX_BUF];
+static EXT_RAM_BSS_ATTR char s_rx[BT_RX_BUF];
 static size_t s_rx_len;
 static volatile uint32_t s_rx_gen;
 

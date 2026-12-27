@@ -9,6 +9,7 @@
 #include "flashfs.h"
 #include "sdcard.h"
 #include "ui.h"
+#include "esp_attr.h"
 
 /* Device file browser for internal flash (/flash) and the SD card (/sdcard).
    Directories first, then files with their size. Tapping a directory descends;
@@ -141,7 +142,7 @@ static void open_dir(const char *path)
 
     lv_obj_clean(S.list);
 
-    static entry_t items[FILES_MAX];
+    static EXT_RAM_BSS_ATTR entry_t items[FILES_MAX];
     int n = 0;
     DIR *d = opendir(S.path);
     if (!d) {
@@ -201,7 +202,7 @@ static void open_dir(const char *path)
         lv_obj_align(nm, LV_ALIGN_LEFT_MID, 20, 0);
 
         if (it->dir) {
-            static char names[FILES_MAX][64];
+            static EXT_RAM_BSS_ATTR char names[FILES_MAX][64];
             strlcpy(names[i], it->name, sizeof(names[i]));
             lv_obj_add_event_cb(row, on_row, LV_EVENT_CLICKED, names[i]);
             lv_obj_t *ar = ui_label(row, &lv_font_montserrat_12, UI_COL_TEXT_DIM, LV_SYMBOL_RIGHT);

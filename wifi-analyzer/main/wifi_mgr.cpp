@@ -15,6 +15,7 @@
 #include "lwip/netif.h"
 #include "nvs.h"
 #include "time_sync.h"
+#include "esp_attr.h"
 
 static const char *TAG = "wifi_mgr";
 
@@ -36,7 +37,7 @@ static SemaphoreHandle_t s_mutex;
 static esp_netif_t *s_netif;
 static esp_netif_t *s_ap_netif;
 
-static wifi_ap_record_t s_aps[WIFI_MAX_APS];
+static EXT_RAM_BSS_ATTR wifi_ap_record_t s_aps[WIFI_MAX_APS];
 static int s_ap_count;
 static volatile bool s_scanning;
 static int64_t s_scan_started_us;
@@ -179,7 +180,7 @@ static void on_wifi_event(void *, esp_event_base_t, int32_t id, void *data)
     switch (id) {
     case WIFI_EVENT_SCAN_DONE: {
         uint16_t n = WIFI_MAX_APS;
-        static wifi_ap_record_t tmp[WIFI_MAX_APS];
+        static EXT_RAM_BSS_ATTR wifi_ap_record_t tmp[WIFI_MAX_APS];
         if (esp_wifi_scan_get_ap_records(&n, tmp) != ESP_OK) n = 0;
         {
             Lock l;

@@ -5,6 +5,7 @@
 #include "ui.h"
 #include "wifi_ftm.h"
 #include "wifi_mgr.h"
+#include "esp_attr.h"
 
 #define RADAR 150
 #define RCX 75
@@ -20,7 +21,7 @@ static struct {
     uint32_t seen_gen;
     float bearing;  /* degrees, heuristic relative heading */
     int last_rssi;
-} S;
+} S EXT_RAM_BSS_ATTR;
 
 static void fill_dropdown(void)
 {

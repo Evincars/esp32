@@ -19,6 +19,7 @@
 #include "repeater.h"
 #include "web_server.h"
 #include "wifi_mgr.h"
+#include "esp_attr.h"
 
 static const char *TAG = "rogue";
 
@@ -33,7 +34,7 @@ static TaskHandle_t s_dns_task;
 static volatile bool s_dns_run;
 static uint32_t s_dns_hits, s_http_hits;
 
-static rogue_cred_t s_creds[ROGUE_MAX_CREDS];
+static EXT_RAM_BSS_ATTR rogue_cred_t s_creds[ROGUE_MAX_CREDS];
 static int s_cred_count;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 

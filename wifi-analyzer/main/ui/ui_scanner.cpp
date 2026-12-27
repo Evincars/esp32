@@ -6,6 +6,7 @@
 #include "esp_timer.h"
 #include "ui.h"
 #include "wifi_mgr.h"
+#include "esp_attr.h"
 
 #define ROW_H 50
 #define TOOLBAR_H 28
@@ -28,7 +29,7 @@ static struct {
     uint32_t seen_gen;
     int64_t last_scan_us;
     bool first_build;
-} S;
+} S EXT_RAM_BSS_ATTR;
 
 static wifi_ap_record_t s_sel; /* AP shown in the detail sheet */
 

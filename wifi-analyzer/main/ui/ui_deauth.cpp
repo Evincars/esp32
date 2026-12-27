@@ -4,13 +4,14 @@
 #include "ui.h"
 #include "wifi_attack.h"
 #include "wifi_mgr.h"
+#include "esp_attr.h"
 
 static struct {
     lv_obj_t *dd, *state, *btn, *btn_lbl, *v_frames, *v_pps, *v_ch, *warn;
     wifi_ap_record_t aps[WIFI_MAX_APS];
     int ap_count;
     uint32_t seen_gen;
-} S;
+} S EXT_RAM_BSS_ATTR;
 
 static void fill_dropdown(void)
 {

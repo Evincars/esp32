@@ -24,6 +24,7 @@
 
 #include <dirent.h>
 #include <sys/stat.h>
+#include "esp_attr.h"
 
 /* ---------------- output helpers ---------------- */
 
@@ -109,7 +110,7 @@ static void cmd_scan(cli_out_fn out, void *ctx)
     for (int i = 0; i < 80 && (wifi_mgr_scanning() || wifi_mgr_scan_gen() == gen); i++)
         vTaskDelay(pdMS_TO_TICKS(100));
 
-    static wifi_ap_record_t aps[32];
+    static EXT_RAM_BSS_ATTR wifi_ap_record_t aps[32];
     int n = wifi_mgr_get_aps(aps, 32);
     pf(out, ctx, "%d access points:\r\n", n);
     for (int i = 0; i < n; i++) {
@@ -168,7 +169,7 @@ static void cmd_ports(cli_out_fn out, void *ctx, const char *ipstr, bool full)
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 
-    static ps_open_t open[PS_MAX_OPEN];
+    static EXT_RAM_BSS_ATTR ps_open_t open[PS_MAX_OPEN];
     int no = portscan_results(open, PS_MAX_OPEN);
     int shown = 0;
     for (int i = 0; i < no; i++) {

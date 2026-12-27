@@ -6,6 +6,7 @@
 #include "esp_timer.h"
 #include "ui.h"
 #include "wifi_mgr.h"
+#include "esp_attr.h"
 
 #define CH_MIN 1
 #define CH_MAX 13
@@ -42,7 +43,7 @@ static struct {
     int64_t last_scan_us;
     uint8_t highlight[6];
     bool has_highlight;
-} S;
+} S EXT_RAM_BSS_ATTR;
 
 /* Curves get tones mixed from the palette's accent and good colors, so the graph
    stays within the active theme while neighbours remain distinguishable. */
@@ -446,7 +447,7 @@ static void t_exec(void *, int32_t v)
 
 static void load_new_scan(void)
 {
-    static wifi_ap_record_t fresh[WIFI_MAX_APS]; /* too big for the LVGL task stack */
+    static EXT_RAM_BSS_ATTR wifi_ap_record_t fresh[WIFI_MAX_APS]; /* too big for the LVGL task stack */
     int n = wifi_mgr_get_aps(fresh, WIFI_MAX_APS);
 
     /* start each hill from where it is currently drawn, new ones grow from the floor */

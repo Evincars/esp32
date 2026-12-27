@@ -17,6 +17,7 @@
 #include "lwip/sockets.h"
 #include "ping/ping_sock.h"
 #include "wifi_mgr.h"
+#include "esp_attr.h"
 
 static const char *TAG = "ping";
 
@@ -25,7 +26,7 @@ static const char *TAG = "ping";
 /* State is shared by the ping thread (callbacks), the resolver task and the
    callers; every access is inside this spinlock and none of it blocks. */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static netping_status_t s_st;
+static EXT_RAM_BSS_ATTR netping_status_t s_st;
 static esp_ping_handle_t s_hdl; /* live session (IPv6 path only), null once ended */
 static volatile uint32_t s_gen; /* bumped per start/cancel; stale tasks compare it */
 static volatile bool s_stop;    /* asks the IPv4 ping loop to end early (Stop) */

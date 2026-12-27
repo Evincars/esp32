@@ -1,6 +1,7 @@
 #include "flights.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -8,6 +9,7 @@
 #include <cstring>
 
 #include "app_settings.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -32,12 +34,16 @@ static const char *TAG = "flights";
 
 /* ---------------- state ---------------- */
 
+/* Static mutex: the menu tile asks for the status while the boot is at its
+   lowest internal RAM, so creating it must not need the heap. */
+static StaticSemaphore_t s_lock_buf;
 static SemaphoreHandle_t s_lock;
+static std::atomic<uint8_t> s_init; /* 0 not yet, 1 in progress, 2 done */
 static TaskHandle_t s_task;
 static volatile bool s_stop;
 static volatile bool s_running;
 
-static flights_status_t s_st;    /* guarded by s_lock */
+static EXT_RAM_BSS_ATTR flights_status_t s_st; /* guarded by s_lock */
 static flight_t *s_list;         /* FL_MAX, PSRAM, guarded by s_lock */
 static int s_count;
 static int64_t s_fetched_us;
@@ -754,8 +760,14 @@ static void worker(void *)
 
 static void init_once(void)
 {
-    if (s_lock) return;
-    s_lock = xSemaphoreCreateMutex();
+    if (s_init.load(std::memory_order_acquire) == 2) return;
+    uint8_t idle = 0;
+    if (!s_init.compare_exchange_strong(idle, 1)) {
+        /* another task (LVGL vs httpd) is initialising right now */
+        while (s_init.load(std::memory_order_acquire) != 2) vTaskDelay(1);
+        return;
+    }
+    s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
     s_st.quota_left = -1;
     s_st.quota_reset_s = -1;
     s_st.interval_s = g_settings.fl_interval_s;
@@ -767,6 +779,7 @@ static void init_once(void)
         s_st.src = g_settings.fl_loc_src;
         strlcpy(s_st.city, g_settings.fl_city, sizeof(s_st.city));
     }
+    s_init.store(2, std::memory_order_release);
 }
 
 fl_start_t flights_start(void)

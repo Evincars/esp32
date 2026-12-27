@@ -24,6 +24,7 @@
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
 #include "sdcard.h"
+#include "esp_attr.h"
 
 static const char *TAG = "ftp";
 
@@ -51,7 +52,7 @@ static char s_last_client[16];
 /* ---------- log ring ---------- */
 
 static portMUX_TYPE s_log_mux = portMUX_INITIALIZER_UNLOCKED;
-static char s_log[FTP_LOG_MAX][FTP_LOG_LINE];
+static EXT_RAM_BSS_ATTR char s_log[FTP_LOG_MAX][FTP_LOG_LINE];
 static uint32_t s_log_ids[FTP_LOG_MAX];
 static uint32_t s_log_next = 1;
 
