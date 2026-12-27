@@ -101,6 +101,7 @@ static lv_obj_t *create_screen(ui_screen_id_t id)
     case UI_SCR_FTP: return ui_ftp_create();
     case UI_SCR_FILES: return ui_files_create();
     case UI_SCR_PING: return ui_ping_create();
+    case UI_SCR_FLIGHTS: return ui_flights_create();
     case UI_SCR_WEB: return ui_web_create();
     case UI_SCR_SYSTEM: return ui_system_create();
     case UI_SCR_CLOCK: return ui_clock_create();
@@ -636,6 +637,11 @@ bool ui_lowmem(unsigned need)
 
 void ui_lowmem_dialog(const char *trying, int exclude)
 {
+    ui_lowmem_dialog_msg(trying, exclude, nullptr);
+}
+
+void ui_lowmem_dialog_msg(const char *trying, int exclude, const char *why)
+{
     res_item_t running[RES_COUNT];
     int n = resman_running(running, RES_COUNT, (res_id_t)exclude);
 
@@ -648,10 +654,13 @@ void ui_lowmem_dialog(const char *trying, int exclude)
     lv_obj_set_style_radius(mb, UI_RADIUS, 0);
     lv_msgbox_add_title(mb, "Not enough free memory");
 
-    char text[200];
+    char text[240];
     unsigned freek = (unsigned)(resman_free_internal() / 1024);
     unsigned blockk = (unsigned)(resman_largest_internal() / 1024);
-    if (n > 0)
+    if (why)
+        snprintf(text, sizeof(text), "%s%s", why,
+                 n > 0 ? " Stop one of the features below and try again." : " Nothing else is running to stop.");
+    else if (n > 0)
         snprintf(text, sizeof(text),
                  "Can't start %s: only %uK internal RAM free (%uK block). Stop one of the features below and try again.",
                  trying, freek, blockk);

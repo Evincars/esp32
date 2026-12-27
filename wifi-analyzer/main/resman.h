@@ -15,6 +15,7 @@ typedef enum {
     RES_REPEATER,
     RES_SPECTRUM,
     RES_CSI,
+    RES_FLIGHTS,
     RES_COUNT,
 } res_id_t;
 

@@ -22,6 +22,17 @@ app_settings_t g_settings = {
     .ftp_port = 21,
     .capture_target = CAPTURE_TO_SD,
     .rogue_portal_dir = "",
+    .fl_lat = 0,
+    .fl_lon = 0,
+    .fl_acc_m = 0,
+    .fl_loc_src = 0,
+    .fl_zoom = 8,
+    .fl_style = 0,
+    .fl_interval_s = 15,
+    .fl_labels = true,
+    .fl_city = "",
+    .fl_loc_ssid = "",
+    .fl_key = "",
 };
 
 void app_settings_load(void)

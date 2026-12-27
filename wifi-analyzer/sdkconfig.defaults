@@ -77,6 +77,9 @@ CONFIG_LV_USE_SWITCH=y
 CONFIG_LV_USE_DROPDOWN=y
 CONFIG_LV_USE_BAR=y
 CONFIG_LV_USE_ARC=y
+# PNG decoder (lodepng): the flight radar decodes 256 px OSM/CARTO map tiles with
+# it in its own task; buffers come from malloc, i.e. PSRAM.
+CONFIG_LV_USE_LODEPNG=y
 
 # Wi-Fi repeater: route client traffic from the SoftAP out through the station
 # link with Network Address/Port Translation (custom NAT).
@@ -109,3 +112,8 @@ CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 # Verbose wolfSSH handshake logging on the serial console, to debug SSH key
 # exchange / algorithm negotiation against modern OpenSSH clients.
 CONFIG_ESP_WOLFSSL_DEBUG_WOLFSSH=y
+
+# HTTPS client (flight radar: adsb.lol, beaconDB, map tiles). A TLS session needs
+# ~30-40 KB for record buffers + handshake state; internal DRAM idles at ~12 KB
+# free, so mbedTLS must allocate from PSRAM or no handshake can ever complete.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y

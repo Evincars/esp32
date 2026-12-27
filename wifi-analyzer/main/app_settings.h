@@ -28,6 +28,18 @@ typedef struct {
        (index.html + assets), e.g. "/flash/portal" or "/sdcard/portal". Empty =
        serve the built-in login page. Appended to the NVS blob (size-tolerant). */
     char rogue_portal_dir[160];
+    /* Flight radar (appended, size-tolerant like the rest). The location is
+       written by flights_persist() from the UI/httpd task. */
+    double fl_lat, fl_lon;
+    float fl_acc_m;
+    uint8_t fl_loc_src;     /* fl_loc_src_t, 0 = not located yet */
+    uint8_t fl_zoom;        /* device map zoom level */
+    uint8_t fl_style;       /* map_style_t */
+    uint8_t fl_interval_s;  /* adsb.lol poll period while someone watches */
+    bool fl_labels;         /* callsign labels on the device map */
+    char fl_city[32];
+    char fl_loc_ssid[33];   /* network the automatic location was estimated on */
+    char fl_key[65];        /* optional adsb.lol API key, sent as x-api-key */
 } app_settings_t;
 
 /* capture_target values */

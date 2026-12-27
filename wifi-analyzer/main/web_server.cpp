@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -19,9 +20,12 @@
 #include "esp_chip_info.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "esp_http_server.h"
 #include "esp_partition.h"
 #include "flashfs.h"
+#include "flights.h"
+#include "maptiles.h"
 #include "ftp_server.h"
 #include "netid.h"
 #include "sdcard.h"
@@ -68,6 +72,7 @@ typedef struct {
     sniff_msg_t msg;
     spec_status_t spec;
     csi_status_t csi;
+    flight_t flights[FL_MAX];
 } scratch_t;
 
 static scratch_t *W;
@@ -1705,6 +1710,145 @@ static esp_err_t h_ctl(httpd_req_t *req)
     return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"unknown feature/op\"}");
 }
 
+/* ---------------- flight radar ---------------- */
+
+static const char *loc_src_key(int src)
+{
+    switch (src) {
+    case FL_LOC_WIFI: return "wifi";
+    case FL_LOC_IP: return "ip";
+    case FL_LOC_MANUAL: return "manual";
+    default: return "none";
+    }
+}
+
+/* Starts the radar worker on demand; answers 503 with "need" when memory is short. */
+static bool flights_ensure(httpd_req_t *req)
+{
+    fl_start_t r = flights_start();
+    if (r == FL_START_OK) return true;
+    char body[200];
+    if (r == FL_START_NO_INTERNAL)
+        snprintf(body, sizeof(body), "{\"ok\":false,\"need\":\"internal\",\"error\":\"not enough internal RAM (%u KB free)\"}",
+                 (unsigned)(resman_free_internal() / 1024));
+    else if (r == FL_START_NO_PSRAM)
+        snprintf(body, sizeof(body), "{\"ok\":false,\"need\":\"psram\",\"error\":\"not enough PSRAM (%u KB free, ~2 MB needed)\"}",
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    else
+        snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"could not start the radar task\"}");
+    send_json(req, "503 Service Unavailable", body);
+    return false;
+}
+
+/* GET /api/flights?r=<radius nm the browser view needs>
+   Status, location and the aircraft list (nearest first) with the predicted
+   closest approach. Polling this keeps the board querying adsb.lol. */
+static esp_err_t h_flights(httpd_req_t *req)
+{
+    note_client(req);
+    if (!flights_ensure(req)) return ESP_OK;
+    char rq[8] = "";
+    int r = query_str(req, "r", rq, sizeof(rq)) ? atoi(rq) : 0;
+    flights_web_touch(r);
+    flights_persist();
+
+    flights_status_t st;
+    flights_status(&st);
+    int64_t fetched = 0;
+    int n = flights_get(W->flights, FL_MAX, &fetched);
+    int64_t now = esp_timer_get_time();
+    /* seconds since the data was received: the page dead-reckons from there */
+    double since = fetched ? (now - fetched) / 1e6 : 0;
+
+    Json j(req);
+    j.fmt("{\"ok\":true,\"running\":%s,\"online\":%s,\"locating\":%s,\"fetching\":%s,",
+          st.running ? "true" : "false", st.online ? "true" : "false", st.locating ? "true" : "false",
+          st.fetching ? "true" : "false");
+    if (st.have_loc) {
+        j.fmt("\"loc\":{\"lat\":%.5f,\"lon\":%.5f,\"acc\":%.0f,\"src\":\"%s\",", st.lat, st.lon, st.acc_m,
+              loc_src_key(st.src));
+        j.kv_str("city", st.city);
+        j.raw("},");
+    } else {
+        j.raw("\"loc\":null,");
+    }
+    /* (Json::fmt formats into 160 bytes: keep each call short) */
+    j.fmt("\"count\":%d,\"total\":%d,\"radius\":%d,\"age\":%.1f,\"quota\":%d,\"reset\":%d,", st.count, st.total,
+          st.radius_nm, st.updated_us ? (now - st.updated_us) / 1e6 : -1.0, st.quota_left, st.quota_reset_s);
+    j.fmt("\"next\":%d,\"interval\":%d,\"style\":%d,\"key\":%s,\"bad\":%s,", st.next_fetch_s, st.interval_s,
+          g_settings.fl_style, g_settings.fl_key[0] ? "true" : "false", st.msg_bad ? "true" : "false");
+    j.kv_str("msg", st.msg);
+    j.fmt(",\"since\":%.1f,\"ac\":[", since);
+    for (int i = 0; i < n; i++) {
+        const flight_t &f = W->flights[i];
+        j.fmt("%s{\"hex\":\"%06lx\",", i ? "," : "", (unsigned long)f.icao);
+        j.kv_str("fl", f.flight);
+        j.raw(",");
+        j.kv_str("r", f.reg);
+        j.raw(",");
+        j.kv_str("t", f.type);
+        j.raw(",");
+        j.kv_str("sq", f.squawk);
+        j.fmt(",\"cat\":\"%s\",\"lat\":%.5f,\"lon\":%.5f,", f.cat, f.lat, f.lon);
+        if (f.alt_ft == FL_ALT_NONE) j.raw("\"alt\":null,");
+        else j.fmt("\"alt\":%ld,", (long)f.alt_ft);
+        j.fmt("\"gnd\":%s,\"gs\":%.0f,", f.ground ? "true" : "false", f.gs_kt);
+        if (f.has_track) j.fmt("\"trk\":%.1f,", f.track);
+        else j.raw("\"trk\":null,");
+        j.fmt("\"vr\":%.0f,\"age\":%.1f,\"d\":%.2f,\"b\":%.0f,\"em\":%s,\"mlat\":%s,", f.vrate_fpm, f.age_s,
+              f.dist_km, f.brg, f.emergency ? "true" : "false", f.mlat ? "true" : "false");
+        if (f.cpa_s > 0) j.fmt("\"cpa\":{\"d\":%.2f,\"t\":%.0f,\"b\":%.0f}}", f.cpa_km, f.cpa_s, f.cpa_brg);
+        else j.raw("\"cpa\":null}");
+    }
+    j.raw("]}");
+    return j.finish();
+}
+
+/* POST /api/flights?op=locate | set&lat=&lon= | refresh | key&key= | interval&s= | style&s= */
+static esp_err_t h_flights_op(httpd_req_t *req)
+{
+    note_client(req);
+    char op[12] = "";
+    query_str(req, "op", op, sizeof(op));
+    if (!flights_ensure(req)) return ESP_OK;
+    if (!strcmp(op, "locate")) {
+        flights_locate();
+    } else if (!strcmp(op, "refresh")) {
+        flights_refresh_now();
+    } else if (!strcmp(op, "set")) {
+        char la[20] = "", lo[20] = "";
+        query_str(req, "lat", la, sizeof(la));
+        query_str(req, "lon", lo, sizeof(lo));
+        char *e1 = nullptr, *e2 = nullptr;
+        double lat = strtod(la, &e1), lon = strtod(lo, &e2);
+        if (e1 == la || e2 == lo || fabs(lat) > 85 || fabs(lon) > 180)
+            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"lat/lon out of range\"}");
+        flights_set_manual(lat, lon);
+        flights_persist();
+    } else if (!strcmp(op, "key")) {
+        char k[sizeof(g_settings.fl_key)] = "";
+        query_str(req, "key", k, sizeof(k));
+        strlcpy(g_settings.fl_key, k, sizeof(g_settings.fl_key));
+        app_settings_save();
+        flights_refresh_now();
+    } else if (!strcmp(op, "interval") || !strcmp(op, "style")) {
+        char v[8] = "";
+        query_str(req, "s", v, sizeof(v));
+        int x = atoi(v);
+        if (op[0] == 'i') {
+            if (x < 5 || x > 255) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"5-255 s\"}");
+            g_settings.fl_interval_s = (uint8_t)x;
+        } else {
+            if (x < 0 || x >= MAP_STYLE_COUNT) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"bad style\"}");
+            g_settings.fl_style = (uint8_t)x;
+        }
+        app_settings_save();
+    } else {
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"unknown op\"}");
+    }
+    return send_json(req, nullptr, "{\"ok\":true}");
+}
+
 /* ---------------- lifecycle ---------------- */
 
 bool web_server_start(void)
@@ -1763,6 +1907,8 @@ bool web_server_start(void)
         {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},
         {"/api/ftp/log", HTTP_GET, h_ftp_log, nullptr},
         {"/api/ctl", HTTP_POST, h_ctl, nullptr},
+        {"/api/flights", HTTP_GET, h_flights, nullptr},
+        {"/api/flights", HTTP_POST, h_flights_op, nullptr},
     };
     for (const httpd_uri_t &u : uris) httpd_register_uri_handler(s_server, &u);
     ESP_LOGI(TAG, "dashboard listening on port %d", cfg.server_port);

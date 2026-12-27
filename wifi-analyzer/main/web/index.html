@@ -224,6 +224,28 @@ a.iconbtn{text-decoration:none}
 .fview{display:grid;grid-template-columns:1fr;gap:10px}
 .fview pre{background:color-mix(in srgb,var(--border) 25%,transparent);border:1px solid var(--border);border-radius:3px;padding:8px 10px;max-height:60vh;overflow:auto;white-space:pre;margin:0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--text)}
 .fview .meta{font-size:12px;color:var(--dim);display:flex;gap:10px;flex-wrap:wrap}
+/* ---------- flight radar ---------- */
+.frwrap{position:relative;border:1px solid var(--border);border-radius:4px;overflow:hidden;background:#0b0e13}
+canvas#frmap{position:relative;width:100%;height:min(64vh,580px);display:block;cursor:grab;touch-action:none}
+canvas#frtiles{position:absolute;inset:0;width:100%;height:100%;display:block}
+canvas#frmap.drag{cursor:grabbing}
+.frzoom{position:absolute;right:8px;bottom:22px;display:flex;flex-direction:column;gap:4px}
+.frzoom button{width:30px;height:30px;padding:0;font-size:16px;background:color-mix(in srgb,var(--surface) 85%,transparent)}
+.frcredit{position:absolute;left:0;bottom:0;font-size:10px;color:#c8ccd2;background:rgba(0,0,0,.55);padding:1px 6px;border-top-right-radius:4px}
+.frcredit a{color:inherit}
+.frmsg{position:absolute;left:50%;top:12px;transform:translateX(-50%);max-width:86%;background:color-mix(in srgb,var(--surface) 92%,transparent);
+  border:1px solid var(--border);border-radius:6px;padding:7px 12px;font-size:13px;text-align:center;display:none}
+.frmsg.bad{border-color:var(--bad)}
+.frcard{position:absolute;right:8px;top:8px;width:250px;max-width:calc(100% - 16px);background:color-mix(in srgb,var(--surface) 94%,transparent);
+  border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:12px;display:none}
+.frcard .h{font-size:15px;font-weight:600;color:var(--accent);display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.frcard .h .x{margin-left:auto;cursor:pointer;color:var(--dim);font-size:12px;font-weight:400;border:1px solid var(--border);border-radius:4px;padding:0 6px}
+.frcard .kv{font-size:12px;margin-bottom:8px}
+.frlegend{display:inline-block;width:120px;height:7px;border-radius:2px;vertical-align:middle;
+  background:linear-gradient(90deg,#ffb000,#3ccb8b 25%,#4cc3ff 62%,#c58bff)}
+#frtbl tbody tr,#frpred tbody tr{cursor:pointer}
+#frtbl tbody tr:hover td,#frpred tbody tr:hover td{background:color-mix(in srgb,var(--text) 4%,transparent)}
+.frover{font-size:10px;font-weight:700;border-radius:3px;padding:0 4px;background:var(--bad);color:var(--bg);margin-left:4px}
 </style>
 </head>
 <body>
@@ -247,6 +269,7 @@ a.iconbtn{text-decoration:none}
     <button class="tab" data-tab="capture">Capture</button>
     <button class="tab" data-tab="tools">Tools</button>
     <button class="tab" data-tab="files">Files &amp; SD</button>
+    <button class="tab" data-tab="flights">Flights</button>
   </nav>
 
   <!-- ============ SYSTEM tab ============ -->
@@ -534,6 +557,62 @@ a.iconbtn{text-decoration:none}
     </div>
   </section>
   </div><!-- /files tab -->
+  <!-- ============ FLIGHTS tab ============ -->
+  <div class="tabpanel" data-tab="flights">
+  <section class="wide">
+    <h2>Flight radar <span class="aside" id="frsum"></span></h2>
+    <div class="ctlrow" style="margin:0 0 8px">
+      <button id="frlocate">Locate (Wi-Fi)</button>
+      <button id="frset">Set location…</button>
+      <button id="frcenter">Recenter</button>
+      <button id="frrefresh">Refresh now</button>
+      <label class="chk">Map
+        <select id="frstyle"><option value="0">Dark</option><option value="1">Light</option><option value="2">OpenStreetMap</option><option value="3">None</option></select>
+      </label>
+      <label class="chk"><input type="checkbox" id="frlabels"> Labels</label>
+      <label class="chk"><input type="checkbox" id="frtrails"> Trails (5 min)</label>
+      <span class="dim" style="margin-left:auto">ground <span class="frlegend"></span> FL400</span>
+    </div>
+    <div class="frwrap">
+      <canvas id="frtiles"></canvas>
+      <canvas id="frmap"></canvas>
+      <div class="frzoom"><button id="frzin" title="Zoom in">+</button><button id="frzout" title="Zoom out">−</button></div>
+      <div class="frmsg" id="frmsg"></div>
+      <div class="frcard" id="frcard"></div>
+      <div class="frcredit" id="frcredit"></div>
+    </div>
+    <div class="note" id="frinfo"></div>
+  </section>
+  <section>
+    <h2>Overflight prediction <span class="aside dim" id="frpredsum"></span></h2>
+    <div class="table"><table id="frpred"><thead><tr>
+      <th>Flight</th><th>Type</th><th class="num">In</th><th class="num">Closest</th><th>Where</th><th class="num">Altitude</th><th class="num">Elev.</th>
+    </tr></thead><tbody></tbody></table></div>
+    <p class="note">Aircraft whose straight-line course passes within 15 km of you in the next 30 minutes, soonest first.
+      “Elev.” is how high above the horizon to look at the closest point. Turns, climbs and descents are not predicted.</p>
+  </section>
+  <section>
+    <h2>Feed <span class="aside" id="frfeedstate"></span></h2>
+    <dl class="kv" id="frkv"></dl>
+    <div class="ctlrow">
+      <label class="chk">Ask adsb.lol every
+        <select id="frint"><option value="10">10 s</option><option value="15">15 s</option><option value="30">30 s</option><option value="60">60 s</option></select>
+      </label>
+      <button id="frkey">API key…</button>
+    </div>
+    <p class="note">The board asks <a href="https://adsb.lol" target="_blank" rel="noopener" style="color:inherit">adsb.lol</a> only while this tab or the radar screen on the display is open.
+      Without an API key the limit is 500 requests a day per IP; the board slows down by itself when it gets low.
+      Position comes from nearby Wi-Fi access points (BSSIDs only, never network names) via beaconDB, or from your IP address as a fallback; it is rounded to ~1 km before it goes to adsb.lol.
+      Map tiles in this browser load straight from OpenStreetMap (the dark and light looks are just colour filters).</p>
+  </section>
+  <section class="wide">
+    <h2>Aircraft <span class="aside" id="frcount"></span></h2>
+    <div class="table" style="max-height:440px;overflow:auto"><table id="frtbl"><thead><tr>
+      <th>Flight</th><th>Type</th><th class="hide-sm">Reg</th><th class="num">Altitude</th><th class="num">V/S</th><th class="num">Speed</th><th class="num">Track</th>
+      <th class="num">Distance</th><th>Dir</th><th class="hide-sm">Squawk</th><th class="num hide-sm">Seen</th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+  </div><!-- /flights tab -->
 </main>
 <div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div class="sheet"><h3><span id="mtitle"></span><span class="x" onclick="closeModal()">✕ close</span></h3><div id="mbody"></div></div></div>
 <script>
@@ -558,6 +637,7 @@ function showTab(name, fromClick) {
      instant (guarded by fromClick: during the initial call the SD helpers
      further down the script aren't defined yet) */
   if (fromClick && name === 'files') { sdLoad(); flashLoad(); }
+  if (fromClick && name === 'flights') { frMemShown = false; frRedraw(); frPoll().catch(() => {}); }
 }
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab, true)));
 showTab(activeTab, false);
@@ -1049,8 +1129,9 @@ function closeModal() { $('#modal').classList.remove('show'); modalKind = ''; tk
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
 /* "not enough internal RAM" dialog: lists running features with Stop buttons so
-   the user can free memory and retry. onStopped() runs after a feature stops. */
-async function lowMemDialog(trying, onStopped) {
+   the user can free memory and retry. onStopped() runs after a feature stops.
+   why (optional) replaces the internal-RAM explanation, e.g. for PSRAM. */
+async function lowMemDialog(trying, onStopped, why) {
   let r; try { r = await get('/api/resman'); } catch (e) { alert('Low on memory starting ' + trying); return; }
   const running = r.features.filter(f => f.running);
   const freek = Math.round(r.free / 1024), blockk = Math.round(r.block / 1024);
@@ -1058,9 +1139,10 @@ async function lowMemDialog(trying, onStopped) {
     ? running.map(f => `<button class="danger" data-stop="${f.key}" style="margin:3px 6px 3px 0">■ Stop ${esc(f.name)}</button>`).join('')
     : '<span class="dim">Nothing else is running to stop.</span>';
   openModal(`Not enough free memory`,
-    `<p style="margin:0 0 10px">Can't start <b>${esc(trying)}</b>: only <b>${freek}K</b> internal RAM free (<b>${blockk}K</b> contiguous block).
-     Internal RAM — not PSRAM — is what task stacks and DMA need. Stop a feature to free some and try again.</p>
-     <div id="lmlist">${list}</div>`, 'lowmem');
+    (why ? `<p style="margin:0 0 10px">Can't start <b>${esc(trying)}</b>: ${esc(why)} Stop a feature to free some and try again.</p>`
+    : `<p style="margin:0 0 10px">Can't start <b>${esc(trying)}</b>: only <b>${freek}K</b> internal RAM free (<b>${blockk}K</b> contiguous block).
+     Internal RAM — not PSRAM — is what task stacks and DMA need. Stop a feature to free some and try again.</p>`)
+    + `<div id="lmlist">${list}</div>`, 'lowmem');
   $('#lmlist').querySelectorAll('button[data-stop]').forEach(b => b.addEventListener('click', async () => {
     try { await post('/api/resman?stop=' + b.dataset.stop); } catch (e) { alert(e.message); return; }
     closeModal();
@@ -1835,6 +1917,431 @@ async function sdLoadIfActive() { if (activeTab === 'files' || sdUploading) { if
 async function sdLogIfActive() { if (activeTab === 'files' || sdUploading) return sdPollLog(); }
 every(sdLoadIfActive, () => sdUploading ? 4000 : 6000);
 every(sdLogIfActive, 2000);
+/* ---------- Flight radar ----------
+   The board queries adsb.lol and predicts the closest approach; this tab
+   draws the map itself on two <canvas> layers (Web Mercator tiles straight
+   from OpenStreetMap underneath, aircraft on top) and dead-reckons aircraft
+   between polls. Dark / light are CSS filters on the tile layer, the same
+   idea as the colour curves the board applies on its display. */
+const FR_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const FR_CREDIT = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
+const FR_FILTER = ['grayscale(.5) brightness(.4) contrast(1.25)', 'grayscale(.6) brightness(1.05) contrast(.85)', 'none', 'none'];
+const FR_BG = ['#f2efe9', '#f2efe9', '#f2efe9', '#0f1115'];    /* OSM land colour, filtered like the tiles */
+const FR_STYLE_NAME = ['Dark', 'Light', 'OSM', 'None'];
+const FR_ZMIN = 3, FR_ZMAX = 16;
+let fr = null, frAt = 0, frSel = '', frErr = '', frMemShown = false, frIntSet = false;
+let frZ = store.get('frZoom', 9), frCtr = null, frFollow = true;
+let frStyle = store.get('frStyle', -1);           /* -1: follow the board's setting */
+let frLabels = store.get('frLabels', true), frTrailsOn = store.get('frTrails', true);
+const frTrail = new Map();                         /* hex -> [[lat, lon, ms], ...] */
+const frTiles = new Map();                         /* "s/z/x/y" -> Image, oldest first */
+const frCv = $('#frmap'), frG = frCv.getContext('2d'), frTv = $('#frtiles'), frTg = frTv.getContext('2d');
+let frW = 0, frH = 0, frHits = [], frRaf = 0;
+
+const frWorld = z => 256 * 2 ** z;
+function frProj(lat, lon, z) {
+  const s = Math.sin(Math.max(-85.05, Math.min(85.05, lat)) * Math.PI / 180), W = frWorld(z);
+  return [(lon + 180) / 360 * W, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * W];
+}
+function frUnproj(x, y, z) {
+  const W = frWorld(z), n = Math.PI - 2 * Math.PI * y / W;
+  return [Math.atan(Math.sinh(n)) * 180 / Math.PI, x / W * 360 - 180];
+}
+const frMpp = (lat, z) => 156543.034 * Math.cos(lat * Math.PI / 180) / 2 ** z;
+const frEff = () => frStyle >= 0 ? frStyle : (fr ? fr.style : 0);
+const frName = a => a.fl || a.r || a.hex.toUpperCase();
+const frAlt = a => a.gnd ? 'ground' : a.alt === null ? '—' : a.alt >= 10000 ? 'FL' + String(Math.round(a.alt / 100)).padStart(3, '0') : a.alt.toLocaleString('en') + ' ft';
+const frEta = s => { s = Math.max(0, Math.round(s)); return s >= 3600 ? Math.floor(s / 3600) + 'h' + String(Math.floor(s / 60) % 60).padStart(2, '0') : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const frCompass = d => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(d / 45) & 7];
+const frMoving = a => !a.gnd && a.trk !== null && a.gs >= 30;
+
+/* seconds from the report a position belongs to until now */
+const frNow = a => a.age + (fr.since || 0) + (performance.now() - frAt) / 1000;
+/* report position moved forward by t seconds along the track */
+function frAdv(a, t) {
+  const d = a.gs * 0.514444 * t, tr = a.trk * Math.PI / 180;
+  return [a.lat + d * Math.cos(tr) / 111320, a.lon + d * Math.sin(tr) / (111320 * Math.cos(a.lat * Math.PI / 180))];
+}
+/* where it is now (straight line, at most 2 minutes ahead of the report) */
+const frPos = (a, extra = 0) => frMoving(a) ? frAdv(a, Math.min(frNow(a), 120) + extra) : [a.lat, a.lon];
+/* seconds until the predicted closest point, counted from now */
+const frCpaIn = a => a.cpa ? a.cpa.t - (frNow(a) - a.age) : -1;
+
+/* altitude ramp, same as the display: amber (low) - green - cyan - violet (cruise) */
+const FR_RAMP = [[0, [255, 176, 0]], [10000, [60, 203, 139]], [25000, [76, 195, 255]], [40000, [197, 139, 255]]];
+function frCol(a) {
+  if (a.em) return '#e5534b';
+  if (a.gnd) return '#9aa0a6';
+  if (a.alt === null) return '#d0d4da';
+  const h = Math.max(0, a.alt);
+  for (let i = 1; i < FR_RAMP.length; i++) {
+    if (h > FR_RAMP[i][0]) continue;
+    const [h0, c0] = FR_RAMP[i - 1], [h1, c1] = FR_RAMP[i], k = (h - h0) / (h1 - h0);
+    return `rgb(${c0.map((c, j) => Math.round(c + (c1[j] - c) * k)).join(',')})`;
+  }
+  return 'rgb(197,139,255)';
+}
+
+function frRadiusNm() {
+  if (!frW || !frCtr) return 0;                      /* 0: the board keeps its own */
+  const m = Math.hypot(frW, frH) / 2 * frMpp(frCtr[0], frZ);
+  return Math.max(5, Math.min(250, Math.ceil(m / 1852 / 5) * 5));
+}
+
+function frSize() {
+  const dpr = window.devicePixelRatio || 1, r = frCv.getBoundingClientRect();
+  if (!r.width || !r.height) return false;
+  frW = r.width; frH = r.height;
+  const w = Math.round(frW * dpr), h = Math.round(frH * dpr);
+  for (const c of [frCv, frTv]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  frG.setTransform(dpr, 0, 0, dpr, 0, 0);
+  frTg.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return true;
+}
+
+function frTile(z, x, y) {
+  const k = `${z}/${x}/${y}`;
+  let im = frTiles.get(k);
+  if (im) { frTiles.delete(k); frTiles.set(k, im); return im; }
+  im = new Image();
+  im.onload = frRedraw;
+  im.src = FR_URL.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+  frTiles.set(k, im);
+  if (frTiles.size > 300) frTiles.delete(frTiles.keys().next().value);
+  return im;
+}
+
+function frRedraw() { if (!frRaf) frRaf = requestAnimationFrame(() => { frRaf = 0; frDraw(); }); }
+
+function frText(g, t, x, y, ink, halo) {
+  g.lineWidth = 3; g.strokeStyle = halo; g.strokeText(t, x, y);
+  g.fillStyle = ink; g.fillText(t, x, y);
+}
+
+function frPlane(g, a, x, y, label, ink, halo, P) {
+  const c = frCol(a);
+  if (frMoving(a)) {                                  /* where it will be in 60 s */
+    const [vx, vy] = P(...frPos(a, 60));
+    g.globalAlpha = .65; g.strokeStyle = c; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(vx, vy); g.stroke(); g.globalAlpha = 1;
+  }
+  g.save(); g.translate(x, y);
+  g.fillStyle = c; g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1;
+  g.beginPath();
+  if (a.trk === null) g.arc(0, 0, 4, 0, 2 * Math.PI);
+  else { g.rotate(a.trk * Math.PI / 180); g.moveTo(0, -9); g.lineTo(6, 7); g.lineTo(0, 3.5); g.lineTo(-6, 7); g.closePath(); }
+  g.fill(); g.stroke();
+  g.restore();
+  if (label) frText(g, `${frName(a)}  ${frAlt(a)}`, x + 10, y - 9, ink, halo);
+}
+
+function frDraw() {
+  if (activeTab !== 'flights' || !frSize()) return;
+  const g = frG, W = frW, H = frH, s = frEff(), z = frZ;
+  const home = fr && fr.loc ? [fr.loc.lat, fr.loc.lon] : null;
+  if (!frCtr || (frFollow && home)) frCtr = home || frCtr || [50, 15];
+  const [cx, cy] = frProj(frCtr[0], frCtr[1], z), ox = cx - W / 2, oy = cy - H / 2;
+  const P = (lat, lon) => { const p = frProj(lat, lon, z); return [p[0] - ox, p[1] - oy]; };
+
+  const tg = frTg;
+  if (frTv.style.filter !== FR_FILTER[s]) frTv.style.filter = FR_FILTER[s];
+  tg.fillStyle = FR_BG[s]; tg.fillRect(0, 0, W, H);
+  if (s !== 3) {
+    const n = 2 ** z;
+    for (let ty = Math.floor(oy / 256); ty <= Math.floor((oy + H) / 256); ty++) {
+      if (ty < 0 || ty >= n) continue;
+      for (let tx = Math.floor(ox / 256); tx <= Math.floor((ox + W) / 256); tx++) {
+        const im = frTile(z, ((tx % n) + n) % n, ty);      /* wrap the antimeridian */
+        if (im.complete && im.naturalWidth) tg.drawImage(im, Math.round(tx * 256 - ox), Math.round(ty * 256 - oy), 256, 256);
+      }
+    }
+  }
+  g.clearRect(0, 0, W, H);
+  const dark = s === 0 || s === 3;
+  const ink = dark ? '#e6e8ec' : '#15181d', halo = dark ? 'rgba(0,0,0,.75)' : 'rgba(255,255,255,.85)';
+  const faint = dark ? 'rgba(230,232,236,.32)' : 'rgba(21,24,29,.38)';
+  g.font = '11px system-ui, -apple-system, "Segoe UI", sans-serif'; g.textBaseline = 'middle';
+  frHits = [];
+
+  if (home) {
+    const [hx, hy] = P(home[0], home[1]), mpp = frMpp(home[0], z);
+    const step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find(k => k * 1000 / mpp >= 70) || 500;
+    g.setLineDash([4, 5]); g.lineWidth = 1; g.strokeStyle = faint;
+    for (let i = 1; i <= 10; i++) {
+      const rr = i * step * 1000 / mpp;
+      if (rr > Math.hypot(W, H)) break;
+      g.beginPath(); g.arc(hx, hy, rr, 0, 2 * Math.PI); g.stroke();
+      frText(g, i * step + ' km', hx + rr * 0.7071 + 3, hy - rr * 0.7071, faint, 'rgba(0,0,0,0)');
+    }
+    g.setLineDash([]);
+    g.strokeStyle = cssVar('--accent'); g.lineWidth = 2;
+    g.beginPath(); g.moveTo(hx - 9, hy); g.lineTo(hx - 3, hy); g.moveTo(hx + 3, hy); g.lineTo(hx + 9, hy);
+    g.moveTo(hx, hy - 9); g.lineTo(hx, hy - 3); g.moveTo(hx, hy + 3); g.lineTo(hx, hy + 9); g.stroke();
+  }
+  if (!fr || !fr.ac) return;
+
+  const list = fr.ac, labels = frLabels && list.length <= 60;
+  if (frTrailsOn) {
+    g.lineWidth = 1.5; g.globalAlpha = .5;
+    for (const a of list) {
+      const t = frTrail.get(a.hex);
+      if (!t || t.length < 2) continue;
+      g.strokeStyle = frCol(a); g.beginPath();
+      t.forEach((p, i) => { const [x, y] = P(p[0], p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+      const [x, y] = P(...frPos(a)); g.lineTo(x, y); g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+  let sel = null;
+  for (const a of list) {
+    const [x, y] = P(...frPos(a));
+    if (x < -30 || y < -30 || x > W + 30 || y > H + 30) continue;
+    frHits.push([x, y, a.hex]);
+    if (a.hex === frSel) sel = [a, x, y];
+    else frPlane(g, a, x, y, labels, ink, halo, P);
+  }
+  if (sel) {                                          /* on top, with its closest approach */
+    const [a, x, y] = sel, rem = frCpaIn(a);
+    if (rem > 0 && frMoving(a)) {
+      const [px, py] = P(...frAdv(a, a.age + a.cpa.t));
+      g.setLineDash([5, 4]); g.strokeStyle = frCol(a); g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(px, py); g.stroke(); g.setLineDash([]);
+      g.beginPath(); g.arc(px, py, 4, 0, 2 * Math.PI); g.stroke();
+      frText(g, `closest ${a.cpa.d.toFixed(1)} km in ${frEta(rem)}`, px + 8, py, ink, halo);
+    }
+    g.strokeStyle = cssVar('--accent'); g.lineWidth = 2;
+    g.beginPath(); g.arc(x, y, 14, 0, 2 * Math.PI); g.stroke();
+    frPlane(g, a, x, y, true, ink, halo, P);
+  }
+}
+
+function frSelect(hex) {
+  frSel = hex || '';
+  frCard(); frTables(); frRedraw();
+}
+
+function frCard() {
+  const el = $('#frcard'), a = fr && fr.ac ? fr.ac.find(x => x.hex === frSel) : null;
+  if (!a) { el.style.display = 'none'; return; }
+  const rem = frCpaIn(a);
+  const cpa = rem > 0 ? `${a.cpa.d.toFixed(1)} km ${frCompass(a.cpa.b)} in ${frEta(rem)}` : '<span class="dim">moving away</span>';
+  el.innerHTML = `<div class="h">${esc(frName(a))}${a.t ? ` <span class="tag">${esc(a.t)}</span>` : ''}<span class="x" onclick="frSelect('')">✕</span></div>
+    <dl class="kv">
+      <dt>Altitude</dt><dd>${frAlt(a)}${a.vr && !a.gnd ? ` <span class="dim">${a.vr > 0 ? '↑' : '↓'}${Math.abs(a.vr)} fpm</span>` : ''}</dd>
+      <dt>Speed · track</dt><dd>${a.gs} kt · ${a.trk === null ? '—' : Math.round(a.trk) + '°'}</dd>
+      <dt>Distance</dt><dd>${a.d.toFixed(1)} km ${frCompass(a.b)}</dd>
+      <dt>Closest</dt><dd>${cpa}</dd>
+      <dt>Reg · hex</dt><dd>${esc(a.r || '—')} · ${a.hex.toUpperCase()}</dd>
+      ${a.sq ? `<dt>Squawk</dt><dd${a.em ? ' class="bad"' : ''}>${esc(a.sq)}</dd>` : ''}
+      <dt>Last seen</dt><dd>${Math.round(a.age + (fr.since || 0))} s ago${a.mlat ? ' · MLAT' : ''}</dd>
+    </dl>
+    <a class="iconbtn" href="https://globe.adsb.lol/?icao=${encodeURIComponent(a.hex)}" target="_blank" rel="noopener">Open on adsb.lol ↗</a>`;
+  el.style.display = 'block';
+}
+
+function frTables() {
+  if (!fr || !fr.ac) return;
+  const rowCls = a => a.hex === frSel ? ' class="sel"' : '';
+  /* overflights: straight-line course within 15 km in the next 30 min */
+  const pred = fr.ac.filter(a => { const t = frCpaIn(a); return t > 0 && t < 1800 && a.cpa.d < 15; })
+                    .sort((p, q) => frCpaIn(p) - frCpaIn(q)).slice(0, 25);
+  $('#frpred tbody').innerHTML = pred.length ? pred.map(a => {
+    const elev = a.alt !== null && !a.gnd ? Math.round(Math.atan2(a.alt * 0.3048, Math.max(a.cpa.d, 0.05) * 1000) * 180 / Math.PI) + '°' : '—';
+    return `<tr data-hex="${a.hex}"${rowCls(a)}><td><b style="color:${frCol(a)}">●</b> ${esc(frName(a))}${a.cpa.d < 2 ? '<span class="frover">OVERHEAD</span>' : ''}</td>
+      <td>${esc(a.t || '')}</td><td class="num">${frEta(frCpaIn(a))}</td><td class="num">${a.cpa.d.toFixed(1)} km</td>
+      <td>${frCompass(a.cpa.b)} <span class="dim">${Math.round(a.cpa.b)}°</span></td><td class="num">${frAlt(a)}</td><td class="num">${elev}</td></tr>`;
+  }).join('') : `<tr><td colspan="7" class="empty">${fr.loc ? 'Nothing heading your way in the next 30 minutes.' : 'Waiting for a location.'}</td></tr>`;
+  $('#frpredsum').textContent = pred.length ? pred.length + ' expected' : '';
+
+  const rows = fr.ac.slice(0, 120);
+  $('#frtbl tbody').innerHTML = rows.length ? rows.map(a => `<tr data-hex="${a.hex}"${rowCls(a)}>
+      <td><b style="color:${frCol(a)}">●</b> ${esc(frName(a))}</td><td>${esc(a.t || '')}</td><td class="hide-sm">${esc(a.r || '')}</td>
+      <td class="num">${frAlt(a)}</td><td class="num">${a.gnd || !a.vr ? '' : (a.vr > 0 ? '+' : '') + a.vr}</td>
+      <td class="num">${a.gs ? a.gs + ' kt' : ''}</td><td class="num">${a.trk === null ? '' : Math.round(a.trk) + '°'}</td>
+      <td class="num">${a.d.toFixed(1)} km</td><td>${frCompass(a.b)}</td>
+      <td class="hide-sm${a.em ? ' bad' : ''}">${esc(a.sq || '')}</td><td class="num hide-sm">${Math.round(a.age)} s</td></tr>`).join('')
+    : `<tr><td colspan="11" class="empty">${fr.loc ? 'No aircraft in range right now.' : 'Waiting for a location.'}</td></tr>`;
+  $('#frcount').textContent = fr.count ? `${fr.count} nearest${fr.total > fr.count ? ' of ' + fr.total : ''} · ${fr.radius} nm` : '';
+}
+
+function frMsg(html, bad) {
+  const el = $('#frmsg');
+  el.innerHTML = html || '';
+  el.style.display = html ? 'block' : 'none';
+  el.classList.toggle('bad', !!bad);
+}
+
+function frInfo() {
+  const s = frEff();
+  $('#frcredit').innerHTML = (s !== 3 ? FR_CREDIT + ' · ' : '') + 'Aircraft: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL)';
+  if (frErr) return;
+  if (!fr) { frMsg('Starting the radar…'); return; }
+  const L = fr.loc, src = {wifi: 'nearby Wi-Fi (beaconDB)', ip: 'IP address', manual: 'set by hand'};
+  if (!L) frMsg(fr.locating ? 'Finding the position from nearby Wi-Fi networks…'
+             : !fr.online ? 'The board is not online. Connect it to Wi-Fi first.'
+             : 'No position yet. Press <b>Locate (Wi-Fi)</b> or <b>Set location…</b>', !fr.online && !fr.locating);
+  else if (!fr.online) frMsg('The board is offline. Showing the last data.', true);
+  else if (fr.bad && fr.msg) frMsg(esc(fr.msg), true);
+  else frMsg('');
+
+  const chips = [];
+  chips.push(`<span class="chip"><span class="k">state</span><b class="${fr.online ? 'good' : 'bad'}">${fr.locating ? 'locating' : fr.fetching ? 'fetching' : fr.online ? 'online' : 'offline'}</b></span>`);
+  chips.push(`<span class="chip c0"><span class="k">aircraft</span><b>${fr.count}</b></span>`);
+  if (fr.age >= 0) chips.push(`<span class="chip"><span class="k">updated</span><b>${Math.round(fr.age)} s ago</b></span>`);
+  if (fr.quota >= 0) chips.push(`<span class="chip"><span class="k">quota</span><b class="${fr.quota < 60 ? 'bad' : ''}">${fr.quota}</b></span>`);
+  $('#frsum').innerHTML = chips.join('');
+  $('#frinfo').innerHTML = L
+    ? `Position ${L.lat.toFixed(4)}, ${L.lon.toFixed(4)}${L.acc ? ` (±${L.acc >= 1000 ? (L.acc / 1000).toFixed(1) + ' km' : Math.round(L.acc) + ' m'})` : ''}
+       from ${src[L.src] || L.src}${L.city ? ' · ' + esc(L.city) : ''}${fr.msg && !fr.bad ? ' · ' + esc(fr.msg) : ''}. Drag to pan, scroll or double-click to zoom, click an aircraft for details.`
+    : 'Drag to pan, scroll or double-click to zoom, click an aircraft for details.';
+
+  const kv = [['Source', 'adsb.lol · ' + (fr.radius || '?') + ' nm radius'],
+              ['Next query', fr.fetching ? 'now' : fr.next > 0 ? 'in ' + fr.next + ' s' : '—'],
+              ['Interval', fr.interval ? fr.interval + ' s' : '—'],
+              ['Quota left', fr.quota >= 0 ? `${fr.quota}${fr.reset > 0 ? ' · resets in ' + dur(fr.reset) : ''}` : 'unknown yet'],
+              ['API key', fr.key ? 'set' : 'none (500 / day)'],
+              ['Display map', FR_STYLE_NAME[fr.style] || '?']];
+  $('#frkv').innerHTML = kv.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  $('#frfeedstate').innerHTML = fr.bad ? '<span class="bad">error</span>' : '';
+  if (!frIntSet && fr.interval && document.activeElement !== $('#frint')) {
+    const o = [...$('#frint').options].find(o => +o.value === fr.interval);
+    if (o) $('#frint').value = o.value;
+    frIntSet = true;
+  }
+}
+
+/* remember each aircraft's reported positions for the trails */
+function frTrack() {
+  const now = Date.now(), seen = new Set();
+  for (const a of fr.ac) {
+    seen.add(a.hex);
+    let t = frTrail.get(a.hex);
+    if (!t) frTrail.set(a.hex, t = []);
+    const last = t[t.length - 1];
+    if (!last || last[0] !== a.lat || last[1] !== a.lon) t.push([a.lat, a.lon, now]);
+    while (t.length && now - t[0][2] > 300000) t.shift();
+  }
+  for (const [k, t] of frTrail) if (!seen.has(k) && (!t.length || now - t[t.length - 1][2] > 120000)) frTrail.delete(k);
+}
+
+function frNoMem(j) {
+  fr = null;
+  const why = j.need === 'psram' ? 'Not enough PSRAM for the radar (it needs about 2 MB).'
+            : j.need === 'internal' ? 'Not enough internal RAM to start the radar.' : (j.error || 'The radar could not start.');
+  frErr = why;
+  frMsg(`${esc(why)} ${j.need ? '<button id="frfree">Stop other features…</button>' : ''}`, true);
+  const openDlg = () => lowMemDialog('Flight radar', () => { frErr = ''; frMemShown = false; frPoll().catch(() => {}); },
+    j.need === 'psram' ? `${j.error || 'not enough PSRAM'}. The radar keeps two map frames, a tile cache and the adsb.lol answer in PSRAM.` : '');
+  const b = $('#frfree');
+  if (b) b.addEventListener('click', openDlg);
+  if (!frMemShown && j.need) { frMemShown = true; openDlg(); }
+  frRedraw();
+}
+
+async function frPoll() {
+  if (activeTab !== 'flights') return;
+  const r = await fetch('/api/flights?r=' + frRadiusNm(), {cache: 'no-store'});
+  let j = {};
+  try { j = await r.json(); } catch (e) {}
+  if (r.status === 503) return frNoMem(j);
+  if (!r.ok || j.ok === false) throw new Error(j.error || r.status);
+  frErr = ''; frMemShown = false;
+  fr = j; frAt = performance.now();
+  if (frStyle < 0) $('#frstyle').value = j.style;
+  frTrack(); frInfo(); frTables(); frCard(); frRedraw();
+}
+
+function frZoom(dz, mx, my) {
+  const z2 = Math.max(FR_ZMIN, Math.min(FR_ZMAX, frZ + dz));
+  if (z2 === frZ || !frCtr) return;
+  if (mx !== undefined) {                             /* keep the point under the cursor still */
+    const [cx, cy] = frProj(frCtr[0], frCtr[1], frZ);
+    const ll = frUnproj(cx + mx - frW / 2, cy + my - frH / 2, frZ), p = frProj(ll[0], ll[1], z2);
+    frCtr = frUnproj(p[0] - (mx - frW / 2), p[1] - (my - frH / 2), z2);
+    frFollow = false;
+  }
+  frZ = z2; store.set('frZoom', z2);
+  frRedraw();
+}
+
+let frDrag = null, frWheel = 0, frWheelT = 0;
+frCv.addEventListener('pointerdown', e => {
+  if (!frCtr) return;
+  frCv.setPointerCapture(e.pointerId);
+  frDrag = {x: e.clientX, y: e.clientY, moved: false, c: frProj(frCtr[0], frCtr[1], frZ)};
+});
+frCv.addEventListener('pointermove', e => {
+  if (!frDrag) return;
+  const dx = e.clientX - frDrag.x, dy = e.clientY - frDrag.y;
+  if (!frDrag.moved && Math.hypot(dx, dy) < 5) return;
+  frDrag.moved = true; frFollow = false; frCv.classList.add('drag');
+  frCtr = frUnproj(frDrag.c[0] - dx, frDrag.c[1] - dy, frZ);
+  frRedraw();
+});
+frCv.addEventListener('pointerup', e => {
+  const d = frDrag;
+  frDrag = null; frCv.classList.remove('drag');
+  if (!d || d.moved) return;
+  const r = frCv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  let best = '', bd = 18;
+  for (const [x, y, hex] of frHits) { const dd = Math.hypot(x - mx, y - my); if (dd < bd) { bd = dd; best = hex; } }
+  frSelect(best);
+});
+frCv.addEventListener('pointercancel', () => { frDrag = null; frCv.classList.remove('drag'); });
+frCv.addEventListener('wheel', e => {
+  e.preventDefault();
+  frWheel += e.deltaMode ? e.deltaY * 40 : e.deltaY;  /* trackpads send many small steps */
+  const now = performance.now();
+  if (Math.abs(frWheel) < 60 || now - frWheelT < 180) return;
+  const r = frCv.getBoundingClientRect();
+  frZoom(frWheel < 0 ? 1 : -1, e.clientX - r.left, e.clientY - r.top);
+  frWheel = 0; frWheelT = now;
+}, {passive: false});
+frCv.addEventListener('dblclick', e => { const r = frCv.getBoundingClientRect(); frZoom(1, e.clientX - r.left, e.clientY - r.top); });
+$('#frzin').addEventListener('click', () => frZoom(1));
+$('#frzout').addEventListener('click', () => frZoom(-1));
+$('#frcenter').addEventListener('click', () => { frFollow = true; frRedraw(); });
+['#frtbl', '#frpred'].forEach(id => $(id).addEventListener('click', e => {
+  const tr = e.target.closest('tr[data-hex]');
+  if (!tr) return;
+  frSelect(tr.dataset.hex === frSel ? '' : tr.dataset.hex);
+  if (frSel) { const a = fr.ac.find(x => x.hex === frSel); if (a) { frCtr = frPos(a); frFollow = false; frRedraw(); } }
+}));
+
+$('#frstyle').addEventListener('change', e => { frStyle = +e.target.value; store.set('frStyle', frStyle); frInfo(); frRedraw(); });
+$('#frlabels').checked = frLabels;
+$('#frlabels').addEventListener('change', e => { frLabels = e.target.checked; store.set('frLabels', frLabels); frRedraw(); });
+$('#frtrails').checked = frTrailsOn;
+$('#frtrails').addEventListener('change', e => { frTrailsOn = e.target.checked; store.set('frTrails', frTrailsOn); frRedraw(); });
+$('#frlocate').addEventListener('click', async () => {
+  try { await post('/api/flights?op=locate'); toast('Finding the position from nearby Wi-Fi networks…'); frFollow = true; }
+  catch (e) { toast('Locate failed: ' + e.message, true); }
+  frPoll().catch(() => {});
+});
+$('#frset').addEventListener('click', async () => {
+  const L = fr && fr.loc;
+  const v = prompt('Your position as "latitude, longitude" (e.g. 50.0875, 14.4213):', L ? `${L.lat.toFixed(4)}, ${L.lon.toFixed(4)}` : '');
+  if (v === null) return;
+  const m = v.match(/(-?\d+(?:[.]\d+)?)\s*[,; ]\s*(-?\d+(?:[.]\d+)?)/);
+  if (!m) { toast('Could not read that. Use e.g. 50.0875, 14.4213', true); return; }
+  try { await post(`/api/flights?op=set&lat=${m[1]}&lon=${m[2]}`); frFollow = true; toast('Position saved'); }
+  catch (e) { toast('Could not set the position: ' + e.message, true); }
+  frPoll().catch(() => {});
+});
+$('#frrefresh').addEventListener('click', () => post('/api/flights?op=refresh').then(() => frPoll()).catch(e => toast(e.message, true)));
+$('#frint').addEventListener('change', e => post('/api/flights?op=interval&s=' + e.target.value).then(() => toast('Interval saved')).catch(er => toast(er.message, true)));
+$('#frkey').addEventListener('click', async () => {
+  const k = prompt('adsb.lol API key (leave empty for none).\nWithout a key the limit is 500 requests a day per IP address.', '');
+  if (k === null) return;
+  try { await post('/api/flights?op=key&key=' + encodeURIComponent(k.trim())); toast(k.trim() ? 'API key saved' : 'API key removed'); }
+  catch (e) { toast(e.message, true); }
+  frPoll().catch(() => {});
+});
+window.addEventListener('resize', frRedraw);
+/* polls only while the tab is open (that is also what keeps the board querying adsb.lol);
+   between polls the aircraft keep moving along their tracks */
+every(frPoll, () => activeTab === 'flights' ? 3000 : 1000);
+setInterval(() => { if (activeTab === 'flights' && fr) frDraw(); }, 1000);
 </script>
 </body>
 </html>

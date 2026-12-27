@@ -60,6 +60,21 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   APPE, MKD, RMD, DELE, RNFR/RNTO, SIZE, MDTM, REST). Credentials and port are editable on the **Web server**
   tile and on the dashboard's **SD card files** card; the same username/password unlock the browser file
   manager.
+- **Flight radar** - live aircraft around you from [adsb.lol](https://adsb.lol) (community ADS-B/MLAT feed,
+  ODbL) on a slippy map. The position comes from the connected Wi-Fi: the BSSIDs and signal levels of nearby
+  access points (never SSIDs; hidden and `_nomap` networks are skipped) go to [beaconDB](https://beacondb.net),
+  with IP geolocation (ipwho.is) as a fallback, or set it by hand. It is re-done automatically when you join a
+  different network. The display shows OpenStreetMap tiles (Dark / Light are colour filters over the same tiles,
+  so each tile is downloaded once), decoded with LVGL's lodepng and cached in PSRAM and under `/sdcard/tiles/`,
+  plus range rings, aircraft arrows coloured by altitude, 60 s vectors, a list sheet and an **overflight
+  prediction** (closest point of approach of each straight-line track: when, how close, which direction, how high
+  to look). The web dashboard's **Flights** tab draws the same map on a `<canvas>` with pan/zoom, trails, aircraft
+  details, the prediction table and the aircraft list. adsb.lol is asked only while the radar screen or the
+  Flights tab is open; anonymous use is limited to 500 requests a day per IP, so the board slows itself down when
+  the quota gets low, and an optional API key can be set. The position sent to adsb.lol is rounded to ~1 km.
+  Needs about 2 MB of free PSRAM and a few KB of internal RAM; if either is short, the screen and the web tab say
+  so and offer to stop the features that are using it. Map tile and TLS ideas from
+  [OWLOS-FLIGHT-RADAR](https://github.com/KirinDenis/OWLOS-FLIGHT-RADAR) (MIT).
 - **Browser file manager** - the HTTP dashboard's **SD card files** section lists the card at `/sdcard` with
   a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads use a plain `POST` body so
   very large files (gigabytes on a 256 GB card) stream through without ever living in RAM.
@@ -125,6 +140,11 @@ LVGL, esp-dsp and wolfSSL/wolfSSH are fetched automatically by the component man
 `CMakeLists.txt` forces those two components to C17 and all-software crypto - see the
 comment there if you change the dependency versions.
 
+mbedTLS allocates in PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC` in `sdkconfig.defaults`): one HTTPS session
+needs 30-40 KB, far more than the internal RAM left at idle. An existing `sdkconfig` keeps its old value, so
+run `idf.py menuconfig` (Component config -> mbedTLS -> Memory allocation strategy -> External SPIRAM) or delete
+`sdkconfig` to pick the defaults up.
+
 ## First boot
 
 The touch panel has to be calibrated once: tap the three targets, then the last one to verify.
@@ -165,6 +185,10 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 | `main/wifi_ftm.*` | 802.11mc Fine Timing Measurement distance sessions |
 | `main/pkt_decode.*` | protocol dissectors: summary line and per-OSI-layer fields |
 | `main/oui.*` | small MAC vendor table |
+| `main/flights.*` | flight radar worker: geolocation, adsb.lol queries, closest-approach prediction, map frames |
+| `main/maptiles.*` | OSM tile download, PSRAM/SD cache, PNG decode, style filters, Web Mercator helpers |
+| `main/net_https.*` | small keep-alive HTTPS client (certificate bundle, body into PSRAM, rate-limit headers) |
+| `main/ui/ui_flights.cpp` | Flight radar screen (map, list, overflights, settings) |
 | `main/web_server.*`, `main/web/index.html` | HTTP dashboard and JSON API |
 | `main/ui/` | one file per screen, shared widgets and the palettes in `ui_common.cpp` |
 
@@ -172,3 +196,6 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 
 All `GET`, served by the dashboard: `/api/status`, `/api/aps`, `/api/hosts`, `/api/ports`,
 `/api/packets?since=<seq>`, `/api/packet?seq=<seq>`. `POST /api/scan` starts a Wi-Fi scan.
+`GET /api/flights?r=<nm>` returns the radar status, location and aircraft (nearest first, with the predicted
+closest approach); `POST /api/flights?op=locate|refresh|set&lat=&lon=|key&key=|interval&s=|style&s=`
+controls it. Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.

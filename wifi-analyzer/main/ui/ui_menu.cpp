@@ -9,6 +9,7 @@
 #include "netping.h"
 #include "portscan.h"
 #include "repeater.h"
+#include "flights.h"
 #include "rogue_ap.h"
 #include "sdcard.h"
 #include "sniffer.h"
@@ -46,7 +47,7 @@ static const tile_def_t TILES[] = {
 
     {"Repeater", UI_SCR_REPEATER, "NETWORK TOOLS"}, {"MAC identity", UI_SCR_IDENTITY, nullptr},
     {"SSH", UI_SCR_SSH, nullptr},                   {"Web server", UI_SCR_WEB, nullptr},
-    {"FTP server", UI_SCR_FTP, nullptr},
+    {"FTP server", UI_SCR_FTP, nullptr},          {"Flight radar", UI_SCR_FLIGHTS, nullptr},
 
     {"Bluetooth", UI_SCR_BLUETOOTH, "DEVICES"}, {"TV cast", UI_SCR_TVCAST, nullptr},
     {"SD card", UI_SCR_SDCARD, nullptr},        {"Files", UI_SCR_FILES, nullptr},
@@ -262,6 +263,15 @@ static void update(lv_timer_t *)
             ui_tvcast_selected_name(tv, sizeof(tv));
             if (tv[0]) set_value(i, UI_COL_GOOD, "%s", tv);
             else set_value(i, dim, "DIAL");
+            break;
+        }
+        case UI_SCR_FLIGHTS: {
+            flights_status_t st;
+            flights_status(&st);
+            if (!st.running) set_value(i, dim, "%s", st.have_loc ? "off" : "adsb.lol");
+            else if (st.updated_us) set_value(i, UI_COL_GOOD, "%d aircraft", st.count);
+            else if (st.locating) set_value(i, UI_COL_ACCENT, "locating");
+            else set_value(i, dim, "idle");
             break;
         }
         case UI_SCR_SDCARD: {

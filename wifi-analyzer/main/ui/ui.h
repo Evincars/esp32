@@ -68,6 +68,7 @@ typedef enum {
     UI_SCR_FTP,
     UI_SCR_FILES,
     UI_SCR_PING,
+    UI_SCR_FLIGHTS,
 } ui_screen_id_t;
 
 /* Entry point: shows the splash (normal boots), then calibration if needed, then `start`. */
@@ -134,6 +135,8 @@ lv_obj_t *ui_info_btn(lv_obj_t *parent, const char *title, const char *body);
    and try again. `exclude` is the feature being started (RES_COUNT for none).
    Takes a plain int to avoid pulling resman.h into every UI translation unit. */
 void ui_lowmem_dialog(const char *trying, int exclude);
+/* Same dialog with a custom explanation `why` (e.g. "not enough PSRAM ..."). */
+void ui_lowmem_dialog_msg(const char *trying, int exclude, const char *why);
 /* true if starting a feature that needs ~`need` bytes is likely to fail now. */
 bool ui_lowmem(unsigned need);
 
@@ -165,6 +168,7 @@ lv_obj_t *ui_sdcard_create(void);
 lv_obj_t *ui_ftp_create(void);
 lv_obj_t *ui_files_create(void);
 lv_obj_t *ui_ping_create(void);
+lv_obj_t *ui_flights_create(void);
 lv_obj_t *ui_clock_create(void);
 lv_obj_t *ui_settings_create(void);
 lv_obj_t *ui_about_create(void);

@@ -2,6 +2,7 @@
 
 #include "esp_heap_caps.h"
 
+#include "flights.h"
 #include "ftp_server.h"
 #include "repeater.h"
 #include "rogue_ap.h"
@@ -28,6 +29,7 @@ static const entry_t TABLE[RES_COUNT] = {
     {{RES_REPEATER, "Repeater", "repeater"}, repeater_running, repeater_stop},
     {{RES_SPECTRUM, "Spectrum", "spectrum"}, spectrum_running, spectrum_stop},
     {{RES_CSI, "CSI radar", "csi"}, csi_running, wifi_csi_stop},
+    {{RES_FLIGHTS, "Flight radar", "flights"}, flights_running, flights_stop},
 };
 
 const res_item_t *resman_item(res_id_t id)

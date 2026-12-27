@@ -14,6 +14,9 @@ idf_component_register(
         "procs.cpp"
         "repeater.cpp"
         "sdcard.cpp"
+        "net_https.cpp"
+        "maptiles.cpp"
+        "flights.cpp"
         "sniffer.cpp"
         "spectrum.cpp"
         "sysmon.cpp"
@@ -57,6 +60,7 @@ idf_component_register(
         "ui/ui_tasks.cpp"
         "ui/ui_spectrum.cpp"
         "ui/ui_sdcard.cpp"
+        "ui/ui_flights.cpp"
         "ui/ui_ftp.cpp"
         "ui/ui_files.cpp"
         "ui/ui_ping.cpp"
@@ -76,6 +80,7 @@ idf_component_register(
         esp_driver_spi
         esp_driver_tsens
         esp_event
+        esp_http_client
         esp_http_server
         esp_hw_support
         esp_lcd
@@ -91,6 +96,7 @@ idf_component_register(
         wolfssl__wolfssl
         wolfssl__wolfssh
         lwip
+        mbedtls
         nvs_flash
         sdmmc
         spi_flash
