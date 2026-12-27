@@ -33,6 +33,7 @@ typedef struct {
     bool ground, has_track, emergency, mlat;
     float gs_kt;        /* ground speed, knots (0 if unknown) */
     float track;        /* degrees true */
+    float trk_rate;     /* turn rate, degrees/s (+ = right), 0 if unknown */
     float vrate_fpm;    /* climb (+) / descent (-) */
     float age_s;        /* age of the position when it was fetched */
     float dist_km, brg; /* from you, at fetch time */
@@ -108,6 +109,19 @@ void flights_map_request(int z, int style, int w, int h, uint16_t bg);
 /* Latest finished frame; also tells the worker the screen switched to it, so the
    other buffer may be reused. Returns false while no frame exists. */
 bool flights_map_frame(const uint16_t **buf, fl_frame_t *meta);
+
+/* Where the aircraft is `t_s` seconds after its report (age_s + time since the
+   fetch): along the track, bending with the reported turn rate for up to 45 s,
+   at most 2 minutes ahead. *trk gets the track at that moment (may be nullptr).
+   For drawing only; the CPA prediction stays straight-line. */
+void fl_position_at(const flight_t &f, float t_s, double *lat, double *lon, float *trk);
+
+/* Airline name from an ICAO-style callsign ("RYR4TK" -> "Ryanair"), or "". */
+const char *fl_airline(const char *callsign);
+/* True when the aircraft matches the comma-separated watch list: each entry is
+   a prefix of the callsign or registration (case and dashes ignored), or a hex
+   address written as "#4b1814" / "4B1814". */
+bool fl_watch_match(const flight_t &f, const char *list);
 
 /* Great-circle helpers shared with the UI. */
 float fl_distance_km(double lat1, double lon1, double lat2, double lon2);

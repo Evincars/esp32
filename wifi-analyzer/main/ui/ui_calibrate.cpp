@@ -7,18 +7,21 @@
 
 #define SKIP_SAMPLES 3 /* first readings after contact are unreliable */
 #define MIN_SAMPLES 5
-#define VERIFY_TOLERANCE_PX 16
+#define VERIFY_TOLERANCE_PX 12
 
-/* Spread out and non-collinear, a bit inside the edges where resistive panels are worst. */
-static const int TARGET_X[4] = {32, 288, 160, 160};
-static const int TARGET_Y[4] = {28, 120, 214, 120}; /* [3] = verification point */
+/* Four corners and the centre, close to the edges: buttons live there, and a
+   resistive panel is least linear there, so the fit has to see it. The last
+   one only verifies (top right, where the map tools sit). */
+#define N_CAL 5
+static const int TARGET_X[N_CAL + 1] = {22, 298, 298, 22, 160, 270};
+static const int TARGET_Y[N_CAL + 1] = {22, 22, 218, 218, 120, 64};
 
 static struct {
     lv_obj_t *target;
     lv_obj_t *title;
     lv_obj_t *hint;
-    int step; /* 0..2 collect, 3 verify */
-    touch_raw_t raw[3];
+    int step; /* 0..N_CAL-1 collect, N_CAL verify */
+    touch_raw_t raw[N_CAL];
     touch_calib_t cal;
 
     /* written from the raw touch hook (same LVGL task) */
@@ -62,19 +65,19 @@ static void pulse_exec(void *obj, int32_t v)
 static void show_target(void)
 {
     lv_obj_set_pos(S.target, TARGET_X[S.step] - 15, TARGET_Y[S.step] - 15);
-    lv_color_t col = S.step == 3 ? UI_COL_GOOD : UI_COL_ACCENT;
+    lv_color_t col = S.step == N_CAL ? UI_COL_GOOD : UI_COL_ACCENT;
     lv_obj_set_style_border_color(S.target, col, 0);
     lv_obj_set_style_shadow_color(S.target, col, 0);
     lv_obj_set_style_bg_color(S.target, col, 0);
     for (int i = 0; i < 2; i++) lv_obj_set_style_bg_color(lv_obj_get_child(S.target, i), col, 0);
 
-    if (S.step < 3) {
-        lv_label_set_text_fmt(S.hint, "Tap the center of the target  (%d / 3)", S.step + 1);
+    if (S.step < N_CAL) {
+        lv_label_set_text_fmt(S.hint, "Tap the center of the target  (%d / %d)", S.step + 1, N_CAL);
     } else {
         lv_label_set_text(S.hint, "Now tap the green target to verify");
     }
     /* keep the instructions away from the active target */
-    lv_obj_align(S.title, LV_ALIGN_CENTER, 0, S.step == 1 || S.step == 3 ? -60 : -16);
+    lv_obj_align(S.title, LV_ALIGN_CENTER, 0, S.step == N_CAL - 1 ? -60 : -16);
     lv_obj_align_to(S.hint, S.title, LV_ALIGN_OUT_BOTTOM_MID, 0, 6);
 }
 
@@ -90,11 +93,11 @@ static void poll(lv_timer_t *)
     if (!S.sample_ready) return;
     S.sample_ready = false;
 
-    if (S.step < 3) {
+    if (S.step < N_CAL) {
         S.raw[S.step] = S.sample;
         S.step++;
-        if (S.step == 3) {
-            if (!touch_calib_compute(TARGET_X, TARGET_Y, S.raw, &S.cal)) {
+        if (S.step == N_CAL) {
+            if (!touch_calib_compute(TARGET_X, TARGET_Y, S.raw, N_CAL, &S.cal)) {
                 S.step = 0;
                 lv_label_set_text(S.title, "Hmm, that didn't work - again");
             } else {
@@ -107,12 +110,12 @@ static void poll(lv_timer_t *)
 
     int x, y;
     touch_map(&S.sample, &x, &y);
-    if (abs(x - TARGET_X[3]) <= VERIFY_TOLERANCE_PX && abs(y - TARGET_Y[3]) <= VERIFY_TOLERANCE_PX) {
+    if (abs(x - TARGET_X[N_CAL]) <= VERIFY_TOLERANCE_PX && abs(y - TARGET_Y[N_CAL]) <= VERIFY_TOLERANCE_PX) {
         touch_calib_set(&S.cal, true);
         finish();
     } else {
         S.step = 0;
-        lv_label_set_text_fmt(S.title, "Off by %d px - let's retry", abs(x - TARGET_X[3]) + abs(y - TARGET_Y[3]));
+        lv_label_set_text_fmt(S.title, "Off by %d px - let's retry", abs(x - TARGET_X[N_CAL]) + abs(y - TARGET_Y[N_CAL]));
         show_target();
     }
 }

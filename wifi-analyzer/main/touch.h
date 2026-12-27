@@ -31,5 +31,6 @@ bool touch_calib_valid(void);
 bool touch_calib_load(void);
 void touch_calib_set(const touch_calib_t *cal, bool persist);
 
-/* Solves the affine transform from three screen points and their raw readings. */
-bool touch_calib_compute(const int sx[3], const int sy[3], const touch_raw_t raw[3], touch_calib_t *out);
+/* Fits the affine transform to n >= 3 screen points and their raw readings
+   (least squares, so extra points average out the panel's edge non-linearity). */
+bool touch_calib_compute(const int *sx, const int *sy, const touch_raw_t *raw, int n, touch_calib_t *out);

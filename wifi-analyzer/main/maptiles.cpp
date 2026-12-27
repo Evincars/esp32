@@ -417,18 +417,29 @@ int maptiles_render(https_conn_t *conn, uint16_t *dst, int w, int h, double ox, 
                 missing++;
                 continue;
             }
-            unsigned char *rgb = nullptr;
+            /* LVGL's copy of lodepng is patched: the "image" it hands back is an
+               lv_draw_buf_t (allocated with LVGL's image handlers), and the pixels
+               are its ->data, packed RGB888 here (3 bytes a pixel, no row padding) */
+            unsigned char *out = nullptr;
             unsigned tw = 0, th = 0;
-            unsigned err = lodepng_decode24(&rgb, &tw, &th, e->png, e->len);
-            if (err || tw != MAP_TILE || th != MAP_TILE) {
-                ESP_LOGW(TAG, "decode %d/%d/%d: %s", z, wx, ty, err ? lodepng_error_text(err) : "bad size");
-                lv_free(rgb);
-                /* corrupt bytes: forget them so the next pass downloads again */
-                for (auto &c : T->cache)
-                    if (&c == e) cache_drop(c);
+            unsigned err = lodepng_decode24(&out, &tw, &th, e->png, e->len);
+            auto *db = (lv_draw_buf_t *)out;
+            if (err || !db || !db->data || tw != MAP_TILE || th != MAP_TILE ||
+                db->data_size < (uint32_t)MAP_TILE * MAP_TILE * 3) {
+                /* lodepng's small blocks (< 512 B) come from internal RAM, the big ones from PSRAM */
+                ESP_LOGW(TAG, "decode %d/%d/%d: %s (internal %u KB free, PSRAM %u KB free)", z, wx, ty,
+                         err ? lodepng_error_text(err) : "bad size",
+                         (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                         (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+                if (db) lv_draw_buf_destroy(db);
+                /* an allocation failure says nothing about the bytes: keep them */
+                if (err && err != 83)
+                    for (auto &c : T->cache)
+                        if (&c == e) cache_drop(c);
                 missing++;
                 continue;
             }
+            const unsigned char *rgb = db->data;
             /* tile's top-left in frame coordinates */
             int fx = tx * MAP_TILE - ix0, fy = ty * MAP_TILE - iy0;
             int sx0 = fx < 0 ? -fx : 0, sy0 = fy < 0 ? -fy : 0;
@@ -439,7 +450,7 @@ int maptiles_render(https_conn_t *conn, uint16_t *dst, int w, int h, double ox, 
                 uint16_t *d = dst + (size_t)(fy + sy) * w + fx + sx0;
                 for (int sx = sx0; sx < sx1; sx++, s += 3) *d++ = styled(style, s[0], s[1], s[2]);
             }
-            lv_free(rgb);
+            lv_draw_buf_destroy(db);
         }
     }
     return missing;

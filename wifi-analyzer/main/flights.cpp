@@ -294,6 +294,8 @@ static bool parse_aircraft(Js &j, flight_t &f, bool *has_pos)
                 f.track = (float)v;
                 f.has_track = true;
             }
+        } else if (!strcmp(key, "track_rate")) {
+            if (jnum(j, &v)) f.trk_rate = (float)v;
         } else if (!strcmp(key, "true_heading")) {
             if (jnum(j, &v)) heading = v;
         } else if (!strcmp(key, "baro_rate") || !strcmp(key, "geom_rate")) {
@@ -404,6 +406,20 @@ static bool find_str(const char *body, const char *key, char *out, size_t n)
     return jstr(j, out, n);
 }
 
+/* true when "key": is followed by the literal true (any spacing) */
+static bool find_true(const char *body, const char *key)
+{
+    char pat[32];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(body, pat);
+    if (!p) return false;
+    p = strchr(p + strlen(pat), ':');
+    if (!p) return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return !strncmp(p, "true", 4);
+}
+
 static void set_location(double lat, double lon, float acc, int src, const char *city, const char *ssid)
 {
     lock();
@@ -466,6 +482,10 @@ static bool locate(https_conn_t *conn)
     free(aps);
 
     bool ok = false;
+    /* beaconDB's own IP guess (sent when none of the access points is in its
+       database yet): coarse, kept only as the last resort */
+    bool have_ipf = false;
+    double ipf_lat = 0, ipf_lon = 0, ipf_acc = 0;
     https_resp_t r = {};
     if (req && https_request(conn, "https://api.beacondb.net/v1/geolocate", req, nullptr, nullptr, 4096, &r) &&
         r.status == 200 && r.body) {
@@ -474,11 +494,18 @@ static bool locate(https_conn_t *conn)
         if (find_num(r.body, "lat", &lat) && find_num(r.body, "lng", &lon)) {
             find_num(r.body, "accuracy", &acc);
             find_str(r.body, "fallback", fb, sizeof(fb));
-            bool by_ip = fb[0] != 0 || used < 2;
-            set_location(lat, lon, (float)acc, by_ip ? FL_LOC_IP : FL_LOC_WIFI, "", ci.ssid);
-            set_msg(false, "Located by %s (+/-%.0f %s)", by_ip ? "IP address" : "Wi-Fi",
-                    acc >= 2000 ? acc / 1000 : acc, acc >= 2000 ? "km" : "m");
-            ok = true;
+            if (fb[0] == 0 && used >= 2) {
+                set_location(lat, lon, (float)acc, FL_LOC_WIFI, "", ci.ssid);
+                set_msg(false, "Located by Wi-Fi (+/-%.0f %s)", acc >= 2000 ? acc / 1000 : acc,
+                        acc >= 2000 ? "km" : "m");
+                ok = true;
+            } else {
+                have_ipf = true;
+                ipf_lat = lat;
+                ipf_lon = lon;
+                ipf_acc = acc;
+                ESP_LOGI(TAG, "beaconDB knows none of the %d access points, trying IP geolocation", used);
+            }
         }
     } else {
         ESP_LOGW(TAG, "beaconDB: status %d", r.status);
@@ -487,20 +514,29 @@ static bool locate(https_conn_t *conn)
     free(req);
 
     if (!ok) {
-        /* IP fallback: city-level */
+        /* IP geolocation: city level, usually the ISP's city */
         https_resp_t q = {};
-        if (https_request(conn, "https://ipwho.is/", nullptr, nullptr, nullptr, 4096, &q) && q.status == 200 &&
-            q.body && strstr(q.body, "\"success\":true")) {
+        if (https_request(conn, "https://ipwho.is/?fields=success,latitude,longitude,city", nullptr, nullptr, nullptr,
+                          4096, &q) &&
+            q.status == 200 && q.body && find_true(q.body, "success")) {
             double lat, lon;
             char city[32] = "";
             if (find_num(q.body, "latitude", &lat) && find_num(q.body, "longitude", &lon)) {
                 find_str(q.body, "city", city, sizeof(city));
                 set_location(lat, lon, 10000, FL_LOC_IP, city, ci.ssid);
-                set_msg(false, "Located by IP address (%s) - set it by hand for accuracy", city[0] ? city : "city level");
+                set_msg(false, "Wi-Fi not in beaconDB yet, located by IP (%s) - set it by hand for accuracy",
+                        city[0] ? city : "city level");
                 ok = true;
             }
+        } else {
+            ESP_LOGW(TAG, "ipwho.is: status %d", q.status);
         }
         free(q.body);
+    }
+    if (!ok && have_ipf) {
+        set_location(ipf_lat, ipf_lon, (float)ipf_acc, FL_LOC_IP, "", ci.ssid);
+        set_msg(false, "Rough position by IP (+/-%.0f km) - set it by hand for accuracy", ipf_acc / 1000);
+        ok = true;
     }
     if (!ok) set_msg(true, "Could not estimate the location - set it by hand in Settings");
     lock();
@@ -686,6 +722,7 @@ static void worker(void *)
     https_conn_t *api = https_conn_new();   /* adsb.lol + geolocation */
     https_conn_t *tiles = https_conn_new(); /* tile server */
     int64_t next_fetch = 0, last_api_use = 0, last_tile_use = 0, last_render_try = 0;
+    bool upgrade_tried = false; /* a saved IP-level position is re-tried once per run */
 
     while (!s_stop && api && tiles) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
@@ -711,8 +748,10 @@ static void worker(void *)
         /* auto location: first run, on request, or after moving to another network */
         bool moved = have_loc && src != FL_LOC_MANUAL && ssid[0] && g_settings.fl_loc_ssid[0] &&
                      strcmp(ssid, g_settings.fl_loc_ssid) != 0;
-        if (watching && (s_locate_req || !have_loc || moved)) {
+        bool upgrade = have_loc && src == FL_LOC_IP && !upgrade_tried;
+        if (watching && (s_locate_req || !have_loc || moved || upgrade)) {
             s_locate_req = false;
+            upgrade_tried = true;
             locate(api);
             last_api_use = esp_timer_get_time();
             lock();

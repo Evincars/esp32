@@ -1,5 +1,7 @@
 #include "app_settings.h"
 
+#include <cstddef>
+
 #include "nvs.h"
 
 #define NVS_NS "settings"
@@ -33,6 +35,10 @@ app_settings_t g_settings = {
     .fl_city = "",
     .fl_loc_ssid = "",
     .fl_key = "",
+    .fl_zone_km = 20,
+    .fl_hide_gnd = false,
+    .fl_alerts = true,
+    .fl_watch = "",
 };
 
 void app_settings_load(void)
@@ -42,7 +48,14 @@ void app_settings_load(void)
     /* fields are only ever appended, so an older, shorter blob keeps the new defaults */
     app_settings_t s = g_settings;
     size_t len = sizeof(s);
-    if (nvs_get_blob(h, NVS_KEY, &s, &len) == ESP_OK && len <= sizeof(s)) g_settings = s;
+    if (nvs_get_blob(h, NVS_KEY, &s, &len) == ESP_OK && len <= sizeof(s)) {
+        /* first boot after the watch zone came in: the radar zoom of older
+           builds was easy to leave far out while the map did not draw yet, so
+           start once from the default view again (20 km rings) */
+        if (len > offsetof(app_settings_t, fl_zoom) && len <= offsetof(app_settings_t, fl_zone_km))
+            s.fl_zoom = g_settings.fl_zoom;
+        g_settings = s;
+    }
     nvs_close(h);
 }
 

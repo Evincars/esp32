@@ -14,6 +14,7 @@ static const char *TAG = "lvgl_port";
 #define LVGL_TASK_STACK (12 * 1024)
 #define LVGL_TASK_PRIO 4
 #define LVGL_TASK_CORE 1
+#define TOUCH_SETTLE_SAMPLES 1 /* readings dropped at the start of each contact */
 #define TOUCH_MISS_TOLERANCE 3 /* noisy samples tolerated before reporting a release */
 
 static SemaphoreHandle_t s_lock;
@@ -33,7 +34,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 
 static void touch_read_cb(lv_indev_t *, lv_indev_data_t *data)
 {
-    static int last_x, last_y, misses;
+    static int last_x, last_y, misses, settle;
     static bool was_pressed;
 
     touch_raw_t raw;
@@ -45,6 +46,15 @@ static void touch_read_cb(lv_indev_t *, lv_indev_data_t *data)
         data->state = LV_INDEV_STATE_RELEASED;
         was_pressed = false;
         return;
+    }
+
+    /* the first reading of a fresh contact is the least reliable one (pressure
+       still building up; the calibration screen drops its first ones too), and
+       it alone decides which object gets pressed: skip it (one read period) */
+    if (!pressed && !touch_is_down()) settle = 0;
+    if (pressed && !was_pressed && settle < TOUCH_SETTLE_SAMPLES) {
+        settle++;
+        pressed = false;
     }
 
     if (pressed && touch_calib_valid()) {

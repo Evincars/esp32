@@ -40,6 +40,11 @@ typedef struct {
     char fl_city[32];
     char fl_loc_ssid[33];   /* network the automatic location was estimated on */
     char fl_key[65];        /* optional adsb.lol API key, sent as x-api-key */
+    /* (appended later) */
+    uint8_t fl_zone_km;     /* watch zone radius: overflight list, zone ring, alerts */
+    bool fl_hide_gnd;       /* hide aircraft on the ground */
+    bool fl_alerts;         /* toasts for emergencies, watched aircraft, zone entries */
+    char fl_watch[64];      /* watch list: callsign / registration / hex prefixes, comma separated */
 } app_settings_t;
 
 /* capture_target values */

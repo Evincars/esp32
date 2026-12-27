@@ -19,6 +19,14 @@
 #define HIT_PX 20       /* tap radius for picking an aircraft */
 #define LABEL_MAX 30    /* above this many aircraft only the selected one is labelled */
 #define VECTOR_S 60     /* velocity vector length: where it will be in a minute */
+#define GLIDE_S 4.0f    /* a new report slides an aircraft over this long instead of jumping */
+#define ZOOM_SAVE_TICKS 12 /* zoom written to NVS ~3 s after the last change */
+#define ALERT_N 64
+
+/* one glide offset per aircraft of the current list (same order) */
+typedef struct {
+    float dlat, dlon;
+} glide_t;
 
 static struct {
     lv_obj_t *content, *img, *overlay, *status, *credit, *center, *card, *card_l1, *card_l2, *card_l3;
@@ -27,14 +35,26 @@ static struct {
     fl_frame_t frame;
     bool have_frame;
     flight_t *list; /* FL_MAX, PSRAM */
+    flight_t *next; /* FL_MAX, PSRAM: the fetch being compared with `list` */
+    glide_t *glide; /* FL_MAX, PSRAM */
     int n;
     int64_t fetched_us;
     uint32_t sel;   /* selected ICAO, 0 = none */
     int zoom, style;
     bool view_changed;
+    uint32_t zoom_tick; /* tick of the last zoom change, 0 = saved */
     uint32_t ticks;
     bool start_failed;
 } S EXT_RAM_BSS_ATTR;
+
+/* aircraft already announced (kept across visits of the screen, so leaving and
+   coming back does not repeat them; an aircraft that leaves the list is
+   forgotten and announced again when it returns) */
+enum { AL_EMERG = 1, AL_WATCH = 2, AL_ZONE = 4 };
+static struct {
+    uint32_t icao;
+    uint8_t kinds;
+} s_alerted[ALERT_N] EXT_RAM_BSS_ATTR;
 
 /* ---------------- helpers ---------------- */
 
@@ -137,23 +157,29 @@ static bool view_origin(double *ox, double *oy, int *z)
     return true;
 }
 
-/* position moved forward from the report time to now (straight line) */
-static void dead_reckon(const flight_t &f, float extra_s, double *lat, double *lon)
-{
-    *lat = f.lat;
-    *lon = f.lon;
-    if (f.ground || !f.has_track || f.gs_kt < 30) return;
-    float t = std::min(f.age_s + extra_s, 120.0f);
-    double d = f.gs_kt * 0.514444 * t;
-    double tr = f.track * M_PI / 180.0;
-    *lat += d * cos(tr) / 111320.0;
-    *lon += d * sin(tr) / (111320.0 * cos(f.lat * M_PI / 180.0));
-}
-
 static float since_fetch_s(void)
 {
     if (!S.fetched_us) return 0;
     return (float)((esp_timer_get_time() - S.fetched_us) / 1000000.0);
+}
+
+/* Where list entry i is drawn `extra_s` seconds after the fetch: moved on from
+   its report (bending with a reported turn), plus what is left of the glide
+   from where it was drawn before this report came in. */
+static void dead_reckon(int i, float extra_s, double *lat, double *lon, float *trk = nullptr)
+{
+    const flight_t &f = S.list[i];
+    fl_position_at(f, f.age_s + extra_s, lat, lon, trk);
+    float k = 1.0f - since_fetch_s() / GLIDE_S;
+    if (k > 0 && S.glide) {
+        *lat += S.glide[i].dlat * k;
+        *lon += S.glide[i].dlon * k;
+    }
+}
+
+static bool hidden(const flight_t &f)
+{
+    return g_settings.fl_hide_gnd && f.ground;
 }
 
 static const flight_t *find_sel(void)
@@ -260,6 +286,17 @@ static void on_overlay_draw(lv_event_t *e)
         snprintf(b, sizeof(b), "%d km", k * step);
         draw_text(layer, hx + 3, hy - r - 12, b, ringc);
     }
+    /* your watch zone: the overflight list and the zone alerts use it */
+    if (g_settings.fl_zone_km) {
+        int32_t r = (int32_t)(g_settings.fl_zone_km * px_per_km);
+        if (r >= 6 && r < 600) {
+            lv_color_t zc = lv_color_hex(0xffb000);
+            draw_ring(layer, hx, hy, r, zc, LV_OPA_70, 2);
+            char b[16];
+            snprintf(b, sizeof(b), "zone %d km", g_settings.fl_zone_km);
+            draw_text(layer, hx - r * 7 / 10 - 30, hy + r * 7 / 10 + 2, b, zc);
+        }
+    }
     /* you: crosshair */
     lv_draw_line_dsc_t ld;
     lv_draw_line_dsc_init(&ld);
@@ -278,22 +315,20 @@ static void on_overlay_draw(lv_event_t *e)
         for (int i = 0; i < S.n; i++) {
             const flight_t &f = S.list[i];
             bool sel = f.icao == S.sel;
-            if ((pass == 1) != sel) continue;
+            if ((pass == 1) != sel || hidden(f)) continue;
             double lat, lon;
-            dead_reckon(f, dt, &lat, &lon);
+            float trk;
+            dead_reckon(i, dt, &lat, &lon, &trk);
             int32_t x, y;
             project(lat, lon, &x, &y);
             if (x < area.x1 - 20 || x > area.x2 + 20 || y < area.y1 - 20 || y > area.y2 + 20) continue;
             lv_color_t col = alt_color(f);
+            bool watched = fl_watch_match(f, g_settings.fl_watch);
 
             if (f.has_track && !f.ground && f.gs_kt >= 30) {
-                /* where it will be in a minute */
+                /* where it will be in a minute (same path, glide included) */
                 double la2, lo2;
-                flight_t g = f;
-                g.age_s = 0;
-                dead_reckon(g, VECTOR_S, &la2, &lo2);
-                la2 += lat - f.lat;
-                lo2 += lon - f.lon;
+                dead_reckon(i, dt + VECTOR_S, &la2, &lo2);
                 int32_t x2, y2;
                 project(la2, lo2, &x2, &y2);
                 lv_draw_line_dsc_t v;
@@ -304,6 +339,7 @@ static void on_overlay_draw(lv_event_t *e)
                 v.p1.x = x; v.p1.y = y; v.p2.x = x2; v.p2.y = y2;
                 lv_draw_line(layer, &v);
             }
+            if (watched && !sel) draw_ring(layer, x, y, 11, lv_color_hex(0xffb000), LV_OPA_COVER, 2);
             if (sel) {
                 draw_ring(layer, x, y, 12, UI_COL_ACCENT, LV_OPA_COVER, 2);
                 if (f.cpa_s > 0) {
@@ -311,9 +347,7 @@ static void on_overlay_draw(lv_event_t *e)
                     double t = f.cpa_s - dt;
                     if (t > 0) {
                         double la2, lo2;
-                        flight_t g = f;
-                        g.age_s = 0;
-                        double d = g.gs_kt * 0.514444 * std::min(t, 3600.0);
+                        double d = f.gs_kt * 0.514444 * std::min(t, 3600.0);
                         double tr = f.track * M_PI / 180.0;
                         la2 = lat + d * cos(tr) / 111320.0;
                         lo2 = lon + d * sin(tr) / (111320.0 * cos(lat * M_PI / 180.0));
@@ -332,7 +366,7 @@ static void on_overlay_draw(lv_event_t *e)
                 }
             }
             if (f.has_track && !f.ground) {
-                draw_plane(layer, x, y, f.track, col, sel);
+                draw_plane(layer, x, y, trk, col, sel);
             } else {
                 lv_draw_rect_dsc_t r;
                 lv_draw_rect_dsc_init(&r);
@@ -341,7 +375,7 @@ static void on_overlay_draw(lv_event_t *e)
                 lv_area_t a = {x - 3, y - 3, x + 3, y + 3};
                 lv_draw_rect(layer, &r, &a);
             }
-            if (labels || sel) {
+            if (labels || sel || watched) {
                 char nb[10], ab[16], line[32];
                 fmt_alt(ab, sizeof(ab), f);
                 snprintf(line, sizeof(line), "%s %s", name_of(f, nb, sizeof(nb)), ab);
@@ -362,8 +396,10 @@ static void update_card(void)
     }
     lv_obj_remove_flag(S.card, LV_OBJ_FLAG_HIDDEN);
     char nb[10], ab[16];
-    lv_label_set_text_fmt(S.card_l1, "%s  %s  %s", name_of(*f, nb, sizeof(nb)), f->type[0] ? f->type : "?",
-                          f->reg[0] && strcmp(f->reg, f->flight) ? f->reg : "");
+    const char *al = fl_airline(f->flight);
+    lv_label_set_text_fmt(S.card_l1, "%s%s  %s  %s%s%s", fl_watch_match(*f, g_settings.fl_watch) ? "* " : "",
+                          name_of(*f, nb, sizeof(nb)), f->type[0] ? f->type : "?",
+                          f->reg[0] && strcmp(f->reg, f->flight) ? f->reg : "", al[0] ? "  " : "", al);
     fmt_alt(ab, sizeof(ab), *f);
     char vr[16] = "";
     if (!f->ground && fabsf(f->vrate_fpm) >= 300) snprintf(vr, sizeof(vr), "  %+d fpm", (int)f->vrate_fpm);
@@ -397,8 +433,9 @@ static void on_overlay_click(lv_event_t *e)
     int best = -1;
     int32_t best_d2 = HIT_PX * HIT_PX;
     for (int i = 0; i < S.n; i++) {
+        if (hidden(S.list[i])) continue;
         double lat, lon, x, y;
-        dead_reckon(S.list[i], dt, &lat, &lon);
+        dead_reckon(i, dt, &lat, &lon);
         map_world_px(lat, lon, z, &x, &y);
         int32_t dx = area.x1 + (int32_t)lround(x - ox) - p.x, dy = area.y1 + (int32_t)lround(y - oy) - p.y;
         int32_t d2 = dx * dx + dy * dy;
@@ -460,20 +497,29 @@ static void on_list(lv_event_t *)
         ui_label(body, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "No aircraft yet.");
         return;
     }
-    int shown = std::min(S.n, 60);
-    for (int i = 0; i < shown; i++) {
+    int shown = 0, left_out = 0;
+    for (int i = 0; i < S.n; i++) {
         const flight_t &f = S.list[i];
-        char nb[10], ab[16], left[32], right[40], sub[48];
+        if (hidden(f)) continue;
+        if (shown == 60) {
+            left_out++;
+            continue;
+        }
+        shown++;
+        char nb[10], ab[16], left[32], right[40], sub[64];
         fmt_alt(ab, sizeof(ab), f);
-        snprintf(left, sizeof(left), "%s  %s", name_of(f, nb, sizeof(nb)), f.type);
+        bool w = fl_watch_match(f, g_settings.fl_watch);
+        snprintf(left, sizeof(left), "%s%s  %s", w ? "* " : "", name_of(f, nb, sizeof(nb)), f.type);
         snprintf(right, sizeof(right), "%s  %.0f km %s", ab, f.dist_km, compass(f.brg));
-        snprintf(sub, sizeof(sub), "%s%s%d kt%s", f.reg, f.reg[0] ? "  " : "", (int)f.gs_kt,
-                 f.emergency ? "  EMERGENCY" : "");
+        const char *al = fl_airline(f.flight);
+        snprintf(sub, sizeof(sub), "%s%s%s%s%d kt%s", al, al[0] ? "  " : "", f.reg, f.reg[0] ? "  " : "",
+                 (int)f.gs_kt, f.emergency ? "  EMERGENCY" : "");
         list_row(body, f.icao, left, right, sub, alt_color(f));
     }
-    if (S.n > shown) {
+    if (shown == 0) ui_label(body, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "Only aircraft on the ground (hidden).");
+    if (left_out) {
         char b[48];
-        snprintf(b, sizeof(b), "+ %d more (zoom in)", S.n - shown);
+        snprintf(b, sizeof(b), "+ %d more (zoom in)", left_out);
         ui_label(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM, b);
     }
 }
@@ -488,9 +534,12 @@ static void on_passes(lv_event_t *)
 {
     lv_obj_t *body = ui_sheet(S.content, "Overflight prediction");
     lv_obj_set_style_pad_row(body, 4, 0);
-    lv_obj_t *intro = ui_label(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
-                               "Aircraft whose current heading brings them within 15 km of you in the next 30 min, "
-                               "soonest first (straight-line estimate - turns and descents change it).");
+    char it[200];
+    snprintf(it, sizeof(it),
+             "Aircraft whose current heading brings them within your %d km zone in the next 30 min, soonest first "
+             "(straight-line estimate - turns and descents change it). Zone size: radar settings.",
+             g_settings.fl_zone_km);
+    lv_obj_t *intro = ui_label(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM, it);
     lv_label_set_long_mode(intro, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(intro, LV_PCT(100));
 
@@ -500,7 +549,7 @@ static void on_passes(lv_event_t *)
     int m = 0;
     for (int i = 0; i < S.n; i++) {
         const flight_t &f = S.list[i];
-        if (f.cpa_s > dt && f.cpa_s - dt < 1800 && f.cpa_km < 15) tmp[m++] = f;
+        if (!hidden(f) && f.cpa_s > dt && f.cpa_s - dt < 1800 && f.cpa_km < g_settings.fl_zone_km) tmp[m++] = f;
     }
     qsort(tmp, m, sizeof(flight_t), cmp_cpa);
     if (m == 0) ui_label(body, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "Nothing heading your way right now.");
@@ -594,6 +643,41 @@ static void on_labels(lv_event_t *e)
     lv_obj_invalidate(S.overlay);
 }
 
+static const uint8_t ZONES[] = {5, 10, 20, 30, 50, 100};
+
+static void on_zone(lv_event_t *e)
+{
+    unsigned i = lv_dropdown_get_selected((lv_obj_t *)lv_event_get_target(e));
+    if (i >= sizeof(ZONES)) return;
+    g_settings.fl_zone_km = ZONES[i];
+    app_settings_save();
+    lv_obj_invalidate(S.overlay);
+}
+
+static void on_switch(lv_event_t *e)
+{
+    bool *v = (bool *)lv_event_get_user_data(e);
+    *v = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED);
+    app_settings_save();
+    lv_obj_invalidate(S.overlay);
+}
+
+static void on_watch_done(const char *text, void *)
+{
+    if (text) {
+        strlcpy(g_settings.fl_watch, text, sizeof(g_settings.fl_watch));
+        app_settings_save();
+        ui_toast(text[0] ? "Watch list saved" : "Watch list cleared", UI_COL_GOOD);
+    }
+    ui_go(UI_SCR_FLIGHTS);
+}
+
+static void on_watch(lv_event_t *)
+{
+    ui_text_input("Watch list (comma separated)", "OK-TVS, CSA, RYR12, #4b1814", g_settings.fl_watch, false,
+                  on_watch_done, nullptr, UI_SCR_FLIGHTS);
+}
+
 static lv_obj_t *set_row(lv_obj_t *body, const char *title)
 {
     lv_obj_t *row = ui_card(body);
@@ -672,6 +756,33 @@ static void on_settings(lv_event_t *)
     if (g_settings.fl_labels) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, on_labels, LV_EVENT_VALUE_CHANGED, nullptr);
 
+    auto add_switch = [&](const char *title, bool *v) {
+        lv_obj_t *r = set_row(body, title);
+        lv_obj_t *w = lv_switch_create(r);
+        lv_obj_set_size(w, 40, 22);
+        lv_obj_align(w, LV_ALIGN_RIGHT_MID, 0, 0);
+        if (*v) lv_obj_add_state(w, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(w, on_switch, LV_EVENT_VALUE_CHANGED, v);
+    };
+    add_switch("Hide aircraft on the ground", &g_settings.fl_hide_gnd);
+
+    ui_caption(body, "ZONE AND ALERTS");
+    int zsel = 2;
+    for (int i = 0; i < (int)sizeof(ZONES); i++)
+        if (ZONES[i] == g_settings.fl_zone_km) zsel = i;
+    lv_obj_add_event_cb(set_dropdown(set_row(body, "Watch zone radius"), "5 km\n10 km\n20 km\n30 km\n50 km\n100 km",
+                                     zsel, 90),
+                        on_zone, LV_EVENT_VALUE_CHANGED, nullptr);
+    add_switch("Alerts (emergency, watched, zone)", &g_settings.fl_alerts);
+    char wt[48];
+    snprintf(wt, sizeof(wt), "Watch: %.24s%s", g_settings.fl_watch[0] ? g_settings.fl_watch : "none",
+             strlen(g_settings.fl_watch) > 24 ? "..." : "");
+    lv_obj_t *wr = set_row(body, wt);
+    lv_obj_t *wb = ui_button_outline(wr, "Edit");
+    lv_obj_set_size(wb, 70, 28);
+    lv_obj_align(wb, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_add_event_cb(wb, on_watch, LV_EVENT_CLICKED, nullptr);
+
     lv_obj_t *kr = set_row(body, g_settings.fl_key[0] ? "API key: set" : "API key: none");
     lv_obj_t *kb = ui_button_outline(kr, "Edit");
     lv_obj_set_size(kb, 70, 28);
@@ -707,6 +818,7 @@ static void apply_zoom(int dz)
     if (z == S.zoom) return;
     S.zoom = z;
     S.view_changed = true;
+    S.zoom_tick = S.ticks ? S.ticks : 1;
 }
 
 static void on_zoom_in(lv_event_t *) { apply_zoom(+1); }
@@ -723,10 +835,115 @@ static lv_obj_t *map_btn(lv_obj_t *parent, const char *sym, lv_event_cb_t cb)
     lv_obj_set_style_border_color(b, UI_COL_BORDER, 0);
     lv_obj_set_style_border_width(b, 1, 0);
     lv_obj_set_style_radius(b, UI_RADIUS, 0);
+    /* a resistive panel is least accurate near the edge, where these sit: let
+       a tap a few pixels off (up to the screen edge) still count */
+    lv_obj_set_ext_click_area(b, 4);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *l = ui_label(b, &lv_font_montserrat_14, UI_COL_TEXT, sym);
     lv_obj_center(l);
     return b;
+}
+
+/* ---------------- new data: glide and alerts ---------------- */
+
+/* S.next holds a fresh fetch: work out how far each aircraft jumps from where
+   it is drawn now, so it can slide there instead (only small jumps: a big one
+   is a different position source, better shown at once) */
+static glide_t *s_glide_old;
+
+static void compute_glide(int n_new)
+{
+    if (!S.glide) return;
+    if (s_glide_old) memcpy(s_glide_old, S.glide, sizeof(glide_t) * S.n);
+    float dt_old = since_fetch_s();
+    float k_old = 1.0f - dt_old / GLIDE_S;
+    for (int i = 0; i < n_new; i++) {
+        const flight_t &f = S.next[i];
+        S.glide[i] = {};
+        if (!S.fetched_us) continue;
+        for (int j = 0; j < S.n; j++) {
+            if (S.list[j].icao != f.icao) continue;
+            double la0, lo0, la1, lo1;
+            fl_position_at(S.list[j], S.list[j].age_s + dt_old, &la0, &lo0, nullptr);
+            if (k_old > 0 && s_glide_old) { /* it may still be gliding from the report before */
+                la0 += s_glide_old[j].dlat * k_old;
+                lo0 += s_glide_old[j].dlon * k_old;
+            }
+            fl_position_at(f, f.age_s, &la1, &lo1, nullptr);
+            float dla = (float)(la0 - la1), dlo = (float)(lo0 - lo1);
+            if (fabsf(dla) < 0.03f && fabsf(dlo) < 0.05f) S.glide[i] = {dla, dlo};
+            break;
+        }
+    }
+}
+
+static uint8_t *alerted_kinds(uint32_t icao, bool add)
+{
+    int free_i = -1;
+    for (int i = 0; i < ALERT_N; i++) {
+        if (s_alerted[i].icao == icao && icao) return &s_alerted[i].kinds;
+        if (!s_alerted[i].icao && free_i < 0) free_i = i;
+    }
+    if (!add) return nullptr;
+    if (free_i < 0) free_i = (int)(esp_timer_get_time() / 1000 % ALERT_N); /* full: overwrite one */
+    s_alerted[free_i] = {icao, 0};
+    return &s_alerted[free_i].kinds;
+}
+
+static void check_alerts(void)
+{
+    /* forget aircraft that left the list */
+    for (auto &a : s_alerted) {
+        if (!a.icao) continue;
+        bool there = false;
+        for (int i = 0; i < S.n && !there; i++) there = S.list[i].icao == a.icao;
+        if (!there) a = {};
+    }
+    if (!g_settings.fl_alerts) return;
+
+    /* one toast per fetch: the most important news wins (emergency > watched
+       > zone); several zone entries at once are summed up */
+    char msg[128] = "";
+    int prio = 0, nzone = 0;
+    lv_color_t col = UI_COL_ACCENT;
+    for (int i = 0; i < S.n; i++) {
+        const flight_t &f = S.list[i];
+        if (hidden(f)) continue;
+        int kinds = 0;
+        if (f.emergency) kinds |= AL_EMERG;
+        if (fl_watch_match(f, g_settings.fl_watch)) kinds |= AL_WATCH;
+        if (!f.ground && f.dist_km <= g_settings.fl_zone_km) kinds |= AL_ZONE;
+        if (!kinds) continue;
+        uint8_t *k = alerted_kinds(f.icao, true);
+        int fresh = kinds & ~*k;
+        *k |= (uint8_t)kinds;
+        if (!fresh) continue;
+        char nb[10], ab[16];
+        fmt_alt(ab, sizeof(ab), f);
+        const char *name = name_of(f, nb, sizeof(nb));
+        if (fresh & AL_EMERG) {
+            if (prio < 3)
+                snprintf(msg, sizeof(msg), "EMERGENCY %s squawk %s, %.0f km %s, %s", name,
+                         f.squawk[0] ? f.squawk : "?", f.dist_km, compass(f.brg), ab);
+            prio = 3;
+            col = UI_COL_BAD;
+        } else if (fresh & AL_WATCH) {
+            if (prio < 2) {
+                snprintf(msg, sizeof(msg), "Watched %s in range: %.0f km %s, %s", name, f.dist_km, compass(f.brg), ab);
+                col = lv_color_hex(0xffb000);
+                prio = 2;
+            }
+        } else if (++nzone && prio <= 1) {
+            const char *al = fl_airline(f.flight);
+            if (nzone == 1)
+                snprintf(msg, sizeof(msg), "%s%s%s%s in your zone: %.1f km %s, %s", name, al[0] ? " (" : "", al,
+                         al[0] ? ")" : "", f.dist_km, compass(f.brg), ab);
+            else
+                snprintf(msg, sizeof(msg), "%d aircraft entered your %d km zone", nzone, g_settings.fl_zone_km);
+            prio = 1;
+        }
+    }
+    if (msg[0]) ui_toast(msg, col);
 }
 
 /* ---------------- poll ---------------- */
@@ -782,18 +999,31 @@ static void poll(lv_timer_t *)
         lv_obj_invalidate(S.overlay);
     }
 
-    /* new aircraft data? */
+    /* new aircraft data? (fetched into the spare list, compared, then swapped) */
     int64_t fetched = 0;
-    int n = S.list ? flights_get(S.list, FL_MAX, &fetched) : 0;
-    if (fetched != S.fetched_us) {
+    int n = S.list && S.next ? flights_get(S.next, FL_MAX, &fetched) : 0;
+    if (S.list && S.next && fetched != S.fetched_us) {
+        compute_glide(n);
+        std::swap(S.list, S.next);
         S.n = n;
         S.fetched_us = fetched;
+        check_alerts();
         update_card();
         lv_obj_invalidate(S.overlay);
-    } else if (S.ticks % 4 == 0) {
-        /* dead reckoning: let them move between queries */
+    } else if (S.ticks % 4 == 0 || since_fetch_s() < GLIDE_S + 0.3f) {
+        /* dead reckoning: let them move between queries (4x as often while
+           they glide to a new report) */
         lv_obj_invalidate(S.overlay);
-        if (S.sel) update_card();
+        if (S.sel && S.ticks % 4 == 0) update_card();
+    }
+
+    /* zoom: remembered a few seconds after the last change (not on every tap) */
+    if (S.zoom_tick && S.ticks - S.zoom_tick >= ZOOM_SAVE_TICKS) {
+        S.zoom_tick = 0;
+        if (g_settings.fl_zoom != S.zoom) {
+            g_settings.fl_zoom = (uint8_t)S.zoom;
+            app_settings_save();
+        }
     }
 
     flights_status_t st;
@@ -814,7 +1044,11 @@ static void poll(lv_timer_t *)
     char line[96];
     if (st.updated_us) {
         int age = (int)((esp_timer_get_time() - st.updated_us) / 1000000);
+        int inzone = 0;
+        for (int i = 0; i < S.n; i++)
+            inzone += !S.list[i].ground && S.list[i].dist_km <= g_settings.fl_zone_km;
         int k = snprintf(line, sizeof(line), "%d aircraft  %d nm  %ds ago", st.count, st.radius_nm, age);
+        if (inzone) k += snprintf(line + k, sizeof(line) - k, "  %d in zone", inzone);
         if (st.quota_left >= 0) k += snprintf(line + k, sizeof(line) - k, "  Q%d", st.quota_left);
         if (st.fetching) snprintf(line + k, sizeof(line) - k, "  " LV_SYMBOL_REFRESH);
         else if (st.rendering) snprintf(line + k, sizeof(line) - k, "  " LV_SYMBOL_IMAGE);
@@ -847,7 +1081,11 @@ static void on_delete(lv_event_t *)
         app_settings_save();
     }
     free(S.list);
-    S.list = nullptr;
+    free(S.next);
+    free(S.glide);
+    free(s_glide_old);
+    S.list = S.next = nullptr;
+    S.glide = s_glide_old = nullptr;
 }
 
 lv_obj_t *ui_flights_create(void)
@@ -856,6 +1094,9 @@ lv_obj_t *ui_flights_create(void)
     S.zoom = std::clamp<int>(g_settings.fl_zoom, MAP_ZOOM_MIN, MAP_ZOOM_MAX);
     S.style = g_settings.fl_style < MAP_STYLE_COUNT ? (int)g_settings.fl_style : (int)MAP_STYLE_DARK;
     S.list = (flight_t *)heap_caps_calloc(FL_MAX, sizeof(flight_t), MALLOC_CAP_SPIRAM);
+    S.next = (flight_t *)heap_caps_calloc(FL_MAX, sizeof(flight_t), MALLOC_CAP_SPIRAM);
+    S.glide = (glide_t *)heap_caps_calloc(FL_MAX, sizeof(glide_t), MALLOC_CAP_SPIRAM);
+    s_glide_old = (glide_t *)heap_caps_calloc(FL_MAX, sizeof(glide_t), MALLOC_CAP_SPIRAM);
 
     lv_obj_t *content = ui_screen_create("Flight radar", true);
     S.content = content;

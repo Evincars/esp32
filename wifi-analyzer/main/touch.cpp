@@ -155,19 +155,43 @@ void touch_calib_set(const touch_calib_t *cal, bool persist)
     }
 }
 
-bool touch_calib_compute(const int sx[3], const int sy[3], const touch_raw_t raw[3], touch_calib_t *out)
+bool touch_calib_compute(const int *sx, const int *sy, const touch_raw_t *raw, int n, touch_calib_t *out)
 {
-    /* Cramer's rule on | rx ry 1 | * [a b c]^T = sx (and likewise for sy). */
-    float x0 = raw[0].x, y0 = raw[0].y;
-    float x1 = raw[1].x, y1 = raw[1].y;
-    float x2 = raw[2].x, y2 = raw[2].y;
-    float det = x0 * (y1 - y2) - y0 * (x1 - x2) + (x1 * y2 - x2 * y1);
-    if (fabsf(det) < 1000.0f) return false; /* points too close / collinear */
+    if (n < 3) return false;
+    /* Normal equations M * [a b c]^T = v with M = sum of [x y 1]^T [x y 1].
+       Raw values are centred first, which keeps the float sums well conditioned. */
+    double mx = 0, my = 0;
+    for (int i = 0; i < n; i++) {
+        mx += raw[i].x;
+        my += raw[i].y;
+    }
+    mx /= n;
+    my /= n;
+    double sxx = 0, sxy = 0, syy = 0;
+    for (int i = 0; i < n; i++) {
+        double x = raw[i].x - mx, y = raw[i].y - my;
+        sxx += x * x;
+        sxy += x * y;
+        syy += y * y;
+    }
+    /* centred: the sums of x and y are 0, so c decouples from a and b */
+    double det = sxx * syy - sxy * sxy;
+    if (fabs(det) < 1e3 * n * n) return false; /* points too close / collinear */
 
-    auto solve = [&](const int s[3], float *a, float *b, float *c) {
-        *a = (s[0] * (y1 - y2) - y0 * (s[1] - s[2]) + (s[1] * y2 - s[2] * y1)) / det;
-        *b = (x0 * (s[1] - s[2]) - s[0] * (x1 - x2) + (x1 * s[2] - x2 * s[1])) / det;
-        *c = (x0 * (y1 * s[2] - y2 * s[1]) - y0 * (x1 * s[2] - x2 * s[1]) + s[0] * (x1 * y2 - x2 * y1)) / det;
+    auto solve = [&](const int *s, float *a, float *b, float *c) {
+        double vx = 0, vy = 0, vs = 0;
+        for (int i = 0; i < n; i++) {
+            double x = raw[i].x - mx, y = raw[i].y - my;
+            vx += x * s[i];
+            vy += y * s[i];
+            vs += s[i];
+        }
+        double ka = (vx * syy - vy * sxy) / det;
+        double kb = (vy * sxx - vx * sxy) / det;
+        double kc = vs / n;
+        *a = (float)ka;
+        *b = (float)kb;
+        *c = (float)(kc - ka * mx - kb * my); /* back to uncentred raw values */
     };
     solve(sx, &out->a, &out->b, &out->c);
     solve(sy, &out->d, &out->e, &out->f);

@@ -245,6 +245,10 @@ canvas#frmap.drag{cursor:grabbing}
   background:linear-gradient(90deg,#ffb000,#3ccb8b 25%,#4cc3ff 62%,#c58bff)}
 #frtbl tbody tr,#frpred tbody tr{cursor:pointer}
 #frtbl tbody tr:hover td,#frpred tbody tr:hover td{background:color-mix(in srgb,var(--text) 4%,transparent)}
+.fralert{display:none;margin:0 0 8px;padding:6px 10px;border-radius:6px;border:1px solid var(--bad);background:color-mix(in srgb,var(--bad) 14%,var(--surface));font-size:13px}
+.fralert.warn{border-color:#ffb000;background:color-mix(in srgb,#ffb000 12%,var(--surface))}
+.frwatch{color:#ffb000;margin-right:3px}
+.fral{color:var(--dim);font-size:11px;margin-left:5px}
 .frover{font-size:10px;font-weight:700;border-radius:3px;padding:0 4px;background:var(--bad);color:var(--bg);margin-left:4px}
 </style>
 </head>
@@ -571,8 +575,10 @@ canvas#frmap.drag{cursor:grabbing}
       </label>
       <label class="chk"><input type="checkbox" id="frlabels"> Labels</label>
       <label class="chk"><input type="checkbox" id="frtrails"> Trails (5 min)</label>
+      <label class="chk" title="Shared with the display"><input type="checkbox" id="frgnd"> Hide on ground</label>
       <span class="dim" style="margin-left:auto">ground <span class="frlegend"></span> FL400</span>
     </div>
+    <div class="fralert" id="fralert"></div>
     <div class="frwrap">
       <canvas id="frtiles"></canvas>
       <canvas id="frmap"></canvas>
@@ -588,7 +594,7 @@ canvas#frmap.drag{cursor:grabbing}
     <div class="table"><table id="frpred"><thead><tr>
       <th>Flight</th><th>Type</th><th class="num">In</th><th class="num">Closest</th><th>Where</th><th class="num">Altitude</th><th class="num">Elev.</th>
     </tr></thead><tbody></tbody></table></div>
-    <p class="note">Aircraft whose straight-line course passes within 15 km of you in the next 30 minutes, soonest first.
+    <p class="note">Aircraft whose straight-line course passes within your <b id="frzonetxt">20</b> km watch zone (the amber ring) in the next 30 minutes, soonest first.
       “Elev.” is how high above the horizon to look at the closest point. Turns, climbs and descents are not predicted.</p>
   </section>
   <section>
@@ -600,6 +606,16 @@ canvas#frmap.drag{cursor:grabbing}
       </label>
       <button id="frkey">API key…</button>
     </div>
+    <div class="ctlrow">
+      <label class="chk">Watch zone
+        <select id="frzone"><option value="5">5 km</option><option value="10">10 km</option><option value="20">20 km</option><option value="30">30 km</option><option value="50">50 km</option><option value="100">100 km</option></select>
+      </label>
+      <label class="chk"><input type="checkbox" id="fralerts"> Alerts</label>
+      <button id="frwatch">Watch list…</button>
+      <span class="dim" id="frwatchtxt"></span>
+    </div>
+    <p class="note">Alerts (here and on the display): emergency squawks, aircraft from your watch list coming into range, and aircraft entering the watch zone.
+      The watch list takes callsign or registration prefixes and hex addresses, e.g. <code>OK-TVS, CSA, RYR12, #4b1814</code>.</p>
     <p class="note">The board asks <a href="https://adsb.lol" target="_blank" rel="noopener" style="color:inherit">adsb.lol</a> only while this tab or the radar screen on the display is open.
       Without an API key the limit is 500 requests a day per IP; the board slows down by itself when it gets low.
       Position comes from nearby Wi-Fi access points (BSSIDs only, never network names) via beaconDB, or from your IP address as a fallback; it is rounded to ~1 km before it goes to adsb.lol.
@@ -1934,6 +1950,9 @@ let frZ = store.get('frZoom', 9), frCtr = null, frFollow = true;
 let frStyle = store.get('frStyle', -1);           /* -1: follow the board's setting */
 let frLabels = store.get('frLabels', true), frTrailsOn = store.get('frTrails', true);
 const frTrail = new Map();                         /* hex -> [[lat, lon, ms], ...] */
+const FR_GLIDE_MS = 4000;                          /* a new report slides an aircraft instead of jumping */
+let frGlide = new Map(), frGlideAt = 0;            /* hex -> [dlat, dlon] at frGlideAt */
+const frAlerted = new Map();                       /* hex -> bits already announced (1 emergency, 2 watched, 4 zone) */
 const frTiles = new Map();                         /* "s/z/x/y" -> Image, oldest first */
 const frCv = $('#frmap'), frG = frCv.getContext('2d'), frTv = $('#frtiles'), frTg = frTv.getContext('2d');
 let frW = 0, frH = 0, frHits = [], frRaf = 0;
@@ -1957,13 +1976,31 @@ const frMoving = a => !a.gnd && a.trk !== null && a.gs >= 30;
 
 /* seconds from the report a position belongs to until now */
 const frNow = a => a.age + (fr.since || 0) + (performance.now() - frAt) / 1000;
-/* report position moved forward by t seconds along the track */
-function frAdv(a, t) {
+/* report position moved forward by t seconds along the track (straight: used for the closest approach) */
+function frAdvS(a, t) {
   const d = a.gs * 0.514444 * t, tr = a.trk * Math.PI / 180;
   return [a.lat + d * Math.cos(tr) / 111320, a.lon + d * Math.sin(tr) / (111320 * Math.cos(a.lat * Math.PI / 180))];
 }
-/* where it is now (straight line, at most 2 minutes ahead of the report) */
-const frPos = (a, extra = 0) => frMoving(a) ? frAdv(a, Math.min(frNow(a), 120) + extra) : [a.lat, a.lon];
+/* same, bending with a reported turn rate for up to 45 s (as the display does); [lat, lon, track] */
+function frAdv(a, t) {
+  const w = Math.abs(a.tr || 0) >= 0.1 ? a.tr * Math.PI / 180 : 0;
+  if (!w) return [...frAdvS(a, t), a.trk];
+  const v = a.gs * 0.514444, th0 = a.trk * Math.PI / 180, tt = Math.min(t, 45), th1 = th0 + w * tt;
+  const e = v / w * (Math.cos(th0) - Math.cos(th1)) + v * (t - tt) * Math.sin(th1);
+  const n = v / w * (Math.sin(th1) - Math.sin(th0)) + v * (t - tt) * Math.cos(th1);
+  return [a.lat + n / 111320, a.lon + e / (111320 * Math.cos(a.lat * Math.PI / 180)), ((th1 * 180 / Math.PI) % 360 + 360) % 360];
+}
+const frGlideK = () => Math.max(0, 1 - (performance.now() - frGlideAt) / FR_GLIDE_MS);
+/* where it is now (at most 2 minutes ahead of the report), still sliding from where it was drawn before
+   the latest report; [lat, lon, track] */
+function frPos(a, extra = 0, glide = true) {
+  const p = frMoving(a) ? frAdv(a, Math.min(frNow(a), 120) + extra) : [a.lat, a.lon, a.trk];
+  const g = glide && frGlide.get(a.hex), k = g ? frGlideK() : 0;
+  if (k > 0) { p[0] += g[0] * k; p[1] += g[1] * k; }
+  return p;
+}
+const frShown = a => !(fr && fr.hide_gnd && a.gnd);
+const frZone = () => (fr && fr.zone) || 20;
 /* seconds until the predicted closest point, counted from now */
 const frCpaIn = a => a.cpa ? a.cpa.t - (frNow(a) - a.age) : -1;
 
@@ -2018,10 +2055,11 @@ function frText(g, t, x, y, ink, halo) {
   g.fillStyle = ink; g.fillText(t, x, y);
 }
 
-function frPlane(g, a, x, y, label, ink, halo, P) {
+function frPlane(g, a, x, y, label, ink, halo, P, trk) {
   const c = frCol(a);
+  if (a.w) { g.strokeStyle = '#ffb000'; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 12, 0, 2 * Math.PI); g.stroke(); }
   if (frMoving(a)) {                                  /* where it will be in 60 s */
-    const [vx, vy] = P(...frPos(a, 60));
+    const q = frPos(a, 60), [vx, vy] = P(q[0], q[1]);
     g.globalAlpha = .65; g.strokeStyle = c; g.lineWidth = 1;
     g.beginPath(); g.moveTo(x, y); g.lineTo(vx, vy); g.stroke(); g.globalAlpha = 1;
   }
@@ -2029,10 +2067,10 @@ function frPlane(g, a, x, y, label, ink, halo, P) {
   g.fillStyle = c; g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1;
   g.beginPath();
   if (a.trk === null) g.arc(0, 0, 4, 0, 2 * Math.PI);
-  else { g.rotate(a.trk * Math.PI / 180); g.moveTo(0, -9); g.lineTo(6, 7); g.lineTo(0, 3.5); g.lineTo(-6, 7); g.closePath(); }
+  else { g.rotate((trk ?? a.trk) * Math.PI / 180); g.moveTo(0, -9); g.lineTo(6, 7); g.lineTo(0, 3.5); g.lineTo(-6, 7); g.closePath(); }
   g.fill(); g.stroke();
   g.restore();
-  if (label) frText(g, `${frName(a)}  ${frAlt(a)}`, x + 10, y - 9, ink, halo);
+  if (label || a.w) frText(g, `${frName(a)}  ${frAlt(a)}`, x + 10, y - 9, ink, halo);
 }
 
 function frDraw() {
@@ -2074,13 +2112,19 @@ function frDraw() {
       frText(g, i * step + ' km', hx + rr * 0.7071 + 3, hy - rr * 0.7071, faint, 'rgba(0,0,0,0)');
     }
     g.setLineDash([]);
+    const zr = frZone() * 1000 / mpp;                  /* the watch zone */
+    if (zr > 6) {
+      g.strokeStyle = 'rgba(255,176,0,.8)'; g.lineWidth = 2;
+      g.beginPath(); g.arc(hx, hy, zr, 0, 2 * Math.PI); g.stroke();
+      frText(g, `zone ${frZone()} km`, hx - zr * 0.7071 - 62, hy + zr * 0.7071 + 8, '#ffb000', halo);
+    }
     g.strokeStyle = cssVar('--accent'); g.lineWidth = 2;
     g.beginPath(); g.moveTo(hx - 9, hy); g.lineTo(hx - 3, hy); g.moveTo(hx + 3, hy); g.lineTo(hx + 9, hy);
     g.moveTo(hx, hy - 9); g.lineTo(hx, hy - 3); g.moveTo(hx, hy + 3); g.lineTo(hx, hy + 9); g.stroke();
   }
   if (!fr || !fr.ac) return;
 
-  const list = fr.ac, labels = frLabels && list.length <= 60;
+  const list = fr.ac.filter(frShown), labels = frLabels && list.length <= 60;
   if (frTrailsOn) {
     g.lineWidth = 1.5; g.globalAlpha = .5;
     for (const a of list) {
@@ -2088,22 +2132,22 @@ function frDraw() {
       if (!t || t.length < 2) continue;
       g.strokeStyle = frCol(a); g.beginPath();
       t.forEach((p, i) => { const [x, y] = P(p[0], p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); });
-      const [x, y] = P(...frPos(a)); g.lineTo(x, y); g.stroke();
+      const q = frPos(a), [x, y] = P(q[0], q[1]); g.lineTo(x, y); g.stroke();
     }
     g.globalAlpha = 1;
   }
   let sel = null;
   for (const a of list) {
-    const [x, y] = P(...frPos(a));
+    const q = frPos(a), [x, y] = P(q[0], q[1]);
     if (x < -30 || y < -30 || x > W + 30 || y > H + 30) continue;
     frHits.push([x, y, a.hex]);
-    if (a.hex === frSel) sel = [a, x, y];
-    else frPlane(g, a, x, y, labels, ink, halo, P);
+    if (a.hex === frSel) sel = [a, x, y, q[2]];
+    else frPlane(g, a, x, y, labels, ink, halo, P, q[2]);
   }
   if (sel) {                                          /* on top, with its closest approach */
-    const [a, x, y] = sel, rem = frCpaIn(a);
+    const [a, x, y, trk] = sel, rem = frCpaIn(a);
     if (rem > 0 && frMoving(a)) {
-      const [px, py] = P(...frAdv(a, a.age + a.cpa.t));
+      const [px, py] = P(...frAdvS(a, a.age + a.cpa.t));
       g.setLineDash([5, 4]); g.strokeStyle = frCol(a); g.lineWidth = 1.5;
       g.beginPath(); g.moveTo(x, y); g.lineTo(px, py); g.stroke(); g.setLineDash([]);
       g.beginPath(); g.arc(px, py, 4, 0, 2 * Math.PI); g.stroke();
@@ -2111,8 +2155,9 @@ function frDraw() {
     }
     g.strokeStyle = cssVar('--accent'); g.lineWidth = 2;
     g.beginPath(); g.arc(x, y, 14, 0, 2 * Math.PI); g.stroke();
-    frPlane(g, a, x, y, true, ink, halo, P);
+    frPlane(g, a, x, y, true, ink, halo, P, trk);
   }
+  if (frGlideK() > 0) frRedraw();                     /* animate the slide to the new reports */
 }
 
 function frSelect(hex) {
@@ -2125,8 +2170,9 @@ function frCard() {
   if (!a) { el.style.display = 'none'; return; }
   const rem = frCpaIn(a);
   const cpa = rem > 0 ? `${a.cpa.d.toFixed(1)} km ${frCompass(a.cpa.b)} in ${frEta(rem)}` : '<span class="dim">moving away</span>';
-  el.innerHTML = `<div class="h">${esc(frName(a))}${a.t ? ` <span class="tag">${esc(a.t)}</span>` : ''}<span class="x" onclick="frSelect('')">✕</span></div>
+  el.innerHTML = `<div class="h">${a.w ? '<span class="frwatch">★</span>' : ''}${esc(frName(a))}${a.t ? ` <span class="tag">${esc(a.t)}</span>` : ''}<span class="x" onclick="frSelect('')">✕</span></div>
     <dl class="kv">
+      ${a.al ? `<dt>Airline</dt><dd>${esc(a.al)}</dd>` : ''}
       <dt>Altitude</dt><dd>${frAlt(a)}${a.vr && !a.gnd ? ` <span class="dim">${a.vr > 0 ? '↑' : '↓'}${Math.abs(a.vr)} fpm</span>` : ''}</dd>
       <dt>Speed · track</dt><dd>${a.gs} kt · ${a.trk === null ? '—' : Math.round(a.trk) + '°'}</dd>
       <dt>Distance</dt><dd>${a.d.toFixed(1)} km ${frCompass(a.b)}</dd>
@@ -2142,20 +2188,21 @@ function frCard() {
 function frTables() {
   if (!fr || !fr.ac) return;
   const rowCls = a => a.hex === frSel ? ' class="sel"' : '';
-  /* overflights: straight-line course within 15 km in the next 30 min */
-  const pred = fr.ac.filter(a => { const t = frCpaIn(a); return t > 0 && t < 1800 && a.cpa.d < 15; })
+  /* overflights: straight-line course within the watch zone in the next 30 min */
+  $('#frzonetxt').textContent = frZone();
+  const pred = fr.ac.filter(a => { const t = frCpaIn(a); return frShown(a) && t > 0 && t < 1800 && a.cpa.d < frZone(); })
                     .sort((p, q) => frCpaIn(p) - frCpaIn(q)).slice(0, 25);
   $('#frpred tbody').innerHTML = pred.length ? pred.map(a => {
     const elev = a.alt !== null && !a.gnd ? Math.round(Math.atan2(a.alt * 0.3048, Math.max(a.cpa.d, 0.05) * 1000) * 180 / Math.PI) + '°' : '—';
-    return `<tr data-hex="${a.hex}"${rowCls(a)}><td><b style="color:${frCol(a)}">●</b> ${esc(frName(a))}${a.cpa.d < 2 ? '<span class="frover">OVERHEAD</span>' : ''}</td>
+    return `<tr data-hex="${a.hex}"${rowCls(a)}><td><b style="color:${frCol(a)}">●</b> ${a.w ? '<span class="frwatch">★</span>' : ''}${esc(frName(a))}${a.cpa.d < 2 ? '<span class="frover">OVERHEAD</span>' : ''}</td>
       <td>${esc(a.t || '')}</td><td class="num">${frEta(frCpaIn(a))}</td><td class="num">${a.cpa.d.toFixed(1)} km</td>
       <td>${frCompass(a.cpa.b)} <span class="dim">${Math.round(a.cpa.b)}°</span></td><td class="num">${frAlt(a)}</td><td class="num">${elev}</td></tr>`;
   }).join('') : `<tr><td colspan="7" class="empty">${fr.loc ? 'Nothing heading your way in the next 30 minutes.' : 'Waiting for a location.'}</td></tr>`;
   $('#frpredsum').textContent = pred.length ? pred.length + ' expected' : '';
 
-  const rows = fr.ac.slice(0, 120);
+  const rows = fr.ac.filter(frShown).slice(0, 120);
   $('#frtbl tbody').innerHTML = rows.length ? rows.map(a => `<tr data-hex="${a.hex}"${rowCls(a)}>
-      <td><b style="color:${frCol(a)}">●</b> ${esc(frName(a))}</td><td>${esc(a.t || '')}</td><td class="hide-sm">${esc(a.r || '')}</td>
+      <td><b style="color:${frCol(a)}">●</b> ${a.w ? '<span class="frwatch">★</span>' : ''}${esc(frName(a))}${a.al ? `<span class="fral">${esc(a.al)}</span>` : ''}</td><td>${esc(a.t || '')}</td><td class="hide-sm">${esc(a.r || '')}</td>
       <td class="num">${frAlt(a)}</td><td class="num">${a.gnd || !a.vr ? '' : (a.vr > 0 ? '+' : '') + a.vr}</td>
       <td class="num">${a.gs ? a.gs + ' kt' : ''}</td><td class="num">${a.trk === null ? '' : Math.round(a.trk) + '°'}</td>
       <td class="num">${a.d.toFixed(1)} km</td><td>${frCompass(a.b)}</td>
@@ -2203,6 +2250,13 @@ function frInfo() {
               ['Display map', FR_STYLE_NAME[fr.style] || '?']];
   $('#frkv').innerHTML = kv.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
   $('#frfeedstate').innerHTML = fr.bad ? '<span class="bad">error</span>' : '';
+  if (document.activeElement !== $('#frzone')) {
+    const o = [...$('#frzone').options].find(o => +o.value === frZone());
+    if (o) $('#frzone').value = o.value;
+  }
+  $('#frgnd').checked = !!fr.hide_gnd;
+  $('#fralerts').checked = fr.alerts !== false;
+  $('#frwatchtxt').textContent = fr.watch ? '★ ' + fr.watch : 'no watch list';
   if (!frIntSet && fr.interval && document.activeElement !== $('#frint')) {
     const o = [...$('#frint').options].find(o => +o.value === fr.interval);
     if (o) $('#frint').value = o.value;
@@ -2246,9 +2300,56 @@ async function frPoll() {
   if (r.status === 503) return frNoMem(j);
   if (!r.ok || j.ok === false) throw new Error(j.error || r.status);
   frErr = ''; frMemShown = false;
+  /* a new report from the board (its data got younger): remember where each aircraft is drawn now,
+     so it slides from there instead of jumping */
+  const prev = fr, fresh = prev && prev.ac && j.ac && j.age >= 0 && (prev.age < 0 || j.age < prev.age);
+  const before = fresh ? new Map(prev.ac.map(a => [a.hex, frPos(a)])) : null;
   fr = j; frAt = performance.now();
+  if (before) {
+    const g = new Map();
+    for (const a of j.ac) {
+      const o = before.get(a.hex);
+      if (!o) continue;
+      const n = frPos(a, 0, false), d = [o[0] - n[0], o[1] - n[1]];
+      if (Math.abs(d[0]) < 0.03 && Math.abs(d[1]) < 0.05) g.set(a.hex, d);
+    }
+    frGlide = g; frGlideAt = performance.now();
+  }
   if (frStyle < 0) $('#frstyle').value = j.style;
-  frTrack(); frInfo(); frTables(); frCard(); frRedraw();
+  frTrack(); frInfo(); frAlerts(); frTables(); frCard(); frRedraw();
+}
+
+/* banner while an emergency or a watched aircraft is in range; a toast for each new one and for
+   aircraft entering the watch zone (the display does the same on its own) */
+function frAlerts() {
+  const shown = fr.ac.filter(frShown), here = new Set(fr.ac.map(a => a.hex));
+  for (const k of [...frAlerted.keys()]) if (!here.has(k)) frAlerted.delete(k);
+  const el = $('#fralert'), em = shown.filter(a => a.em), w = shown.filter(a => a.w);
+  const link = a => `<a href="#" data-hex="${a.hex}" style="color:inherit"><b>${esc(frName(a))}</b></a>`;
+  if (em.length || w.length) {
+    el.innerHTML = [
+      em.length ? '⚠ Emergency: ' + em.map(a => `${link(a)} squawk ${esc(a.sq || '?')}, ${a.d.toFixed(0)} km ${frCompass(a.b)}, ${frAlt(a)}`).join(' · ') : '',
+      w.length ? '★ Watched in range: ' + w.map(a => `${link(a)} ${a.d.toFixed(0)} km ${frCompass(a.b)}`).join(' · ') : ''
+    ].filter(Boolean).join('<br>');
+    el.className = 'fralert' + (em.length ? '' : ' warn');
+    el.style.display = 'block';
+  } else el.style.display = 'none';
+  if (!fr.alerts) return;
+  let msg = '', prio = 0, nz = 0;
+  for (const a of shown) {
+    const kinds = (a.em ? 1 : 0) | (a.w ? 2 : 0) | (!a.gnd && a.d <= frZone() ? 4 : 0);
+    const old = frAlerted.get(a.hex) || 0, news = kinds & ~old;
+    if (kinds) frAlerted.set(a.hex, old | kinds);
+    if (!news) continue;
+    if (news & 1) { msg = `EMERGENCY ${frName(a)} squawk ${a.sq || '?'}, ${a.d.toFixed(0)} km ${frCompass(a.b)}`; prio = 3; }
+    else if (news & 2) { if (prio < 2) { msg = `Watched ${frName(a)} in range: ${a.d.toFixed(0)} km ${frCompass(a.b)}, ${frAlt(a)}`; prio = 2; } }
+    else if (++nz && prio <= 1) {
+      msg = nz === 1 ? `${frName(a)}${a.al ? ' (' + a.al + ')' : ''} in your zone: ${a.d.toFixed(1)} km ${frCompass(a.b)}, ${frAlt(a)}`
+                     : `${nz} aircraft entered your ${frZone()} km zone`;
+      prio = 1;
+    }
+  }
+  if (msg) toast(msg, prio === 3);
 }
 
 function frZoom(dz, mx, my) {
@@ -2305,7 +2406,7 @@ $('#frcenter').addEventListener('click', () => { frFollow = true; frRedraw(); })
   const tr = e.target.closest('tr[data-hex]');
   if (!tr) return;
   frSelect(tr.dataset.hex === frSel ? '' : tr.dataset.hex);
-  if (frSel) { const a = fr.ac.find(x => x.hex === frSel); if (a) { frCtr = frPos(a); frFollow = false; frRedraw(); } }
+  if (frSel) { const a = fr.ac.find(x => x.hex === frSel); if (a) { frCtr = frPos(a).slice(0, 2); frFollow = false; frRedraw(); } }
 }));
 
 $('#frstyle').addEventListener('change', e => { frStyle = +e.target.value; store.set('frStyle', frStyle); frInfo(); frRedraw(); });
@@ -2336,6 +2437,23 @@ $('#frkey').addEventListener('click', async () => {
   try { await post('/api/flights?op=key&key=' + encodeURIComponent(k.trim())); toast(k.trim() ? 'API key saved' : 'API key removed'); }
   catch (e) { toast(e.message, true); }
   frPoll().catch(() => {});
+});
+const frOp = (q, ok) => post('/api/flights?op=' + q).then(() => { if (ok) toast(ok); return frPoll(); }).catch(e => toast(e.message, true));
+$('#frgnd').addEventListener('change', e => { if (fr) fr.hide_gnd = e.target.checked; frTables(); frRedraw(); frOp('gnd&on=' + (e.target.checked ? 1 : 0)); });
+$('#fralerts').addEventListener('change', e => frOp('alerts&on=' + (e.target.checked ? 1 : 0), e.target.checked ? 'Alerts on' : 'Alerts off'));
+$('#frzone').addEventListener('change', e => { if (fr) fr.zone = +e.target.value; frTables(); frRedraw(); frOp('zone&km=' + e.target.value, 'Watch zone saved'); });
+$('#frwatch').addEventListener('click', () => {
+  const v = prompt('Watch list: callsign or registration prefixes and hex addresses, comma separated\n(e.g. OK-TVS, CSA, RYR12, #4b1814). Empty clears it.', (fr && fr.watch) || '');
+  if (v === null) return;
+  const t = v.trim().slice(0, 63);
+  frOp('watch&v=' + encodeURIComponent(t).replace(/%2C/gi, ','), t ? 'Watch list saved' : 'Watch list cleared');
+});
+$('#fralert').addEventListener('click', e => {
+  const l = e.target.closest('a[data-hex]');
+  if (!l) return;
+  e.preventDefault(); frSelect(l.dataset.hex);
+  const a = fr && fr.ac.find(x => x.hex === l.dataset.hex);
+  if (a) { frCtr = frPos(a).slice(0, 2); frFollow = false; frRedraw(); }
 });
 window.addEventListener('resize', frRedraw);
 /* polls only while the tab is open (that is also what keeps the board querying adsb.lol);

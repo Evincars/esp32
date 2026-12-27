@@ -69,11 +69,15 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   plus range rings, aircraft arrows coloured by altitude, 60 s vectors, a list sheet and an **overflight
   prediction** (closest point of approach of each straight-line track: when, how close, which direction, how high
   to look). The web dashboard's **Flights** tab draws the same map on a `<canvas>` with pan/zoom, trails, aircraft
-  details, the prediction table and the aircraft list. adsb.lol is asked only while the radar screen or the
+  details, the prediction table and the aircraft list. Both share a **watch zone** (amber ring, 20 km by default;
+  the overflight list uses it), **alerts** for emergency squawks, aircraft from a **watch list** (callsign /
+  registration prefixes or hex addresses) coming into range and aircraft entering the zone, a hide-on-ground
+  filter and airline names from the callsign. Between queries the aircraft move on along their tracks (bending
+  with a reported turn rate) and slide to each new report instead of jumping. adsb.lol is asked only while the radar screen or the
   Flights tab is open; anonymous use is limited to 500 requests a day per IP, so the board slows itself down when
   the quota gets low, and an optional API key can be set. The position sent to adsb.lol is rounded to ~1 km.
   Needs about 2 MB of free PSRAM and a few KB of internal RAM; if either is short, the screen and the web tab say
-  so and offer to stop the features that are using it. Map tile and TLS ideas from
+  so and offer to stop the features that are using it. Map tile, TLS, watch list and alert ideas from
   [OWLOS-FLIGHT-RADAR](https://github.com/KirinDenis/OWLOS-FLIGHT-RADAR) (MIT).
 - **Browser file manager** - the HTTP dashboard's **SD card files** section lists the card at `/sdcard` with
   a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads use a plain `POST` body so
@@ -147,7 +151,8 @@ run `idf.py menuconfig` (Component config -> mbedTLS -> Memory allocation strate
 
 ## First boot
 
-The touch panel has to be calibrated once: tap the three targets, then the last one to verify.
+The touch panel has to be calibrated once: tap the five targets (four corners and the centre), then the green one
+to verify. The fit is least squares, so the edges, where resistive panels are least linear, come out accurate too.
 The calibration is stored in NVS. To redo it, use **Settings -> Calibrate**, or hold the **BOOT** button
 while the splash screen is shown.
 
@@ -161,7 +166,7 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 | Path | What |
 | --- | --- |
 | `main/board.*` | pins, ST7789 over i80, backlight PWM, battery ADC, deep sleep |
-| `main/touch.*` | XPT2046 driver, 3-point affine calibration |
+| `main/touch.*` | XPT2046 driver, 5-point least-squares affine calibration |
 | `main/lvgl_port.*` | LVGL display/input glue and render task |
 | `main/wifi_mgr.*` | scanning, connecting, saved networks, LAN discovery |
 | `main/boot_mode.*` | RST shortcuts (boot view, double press to sleep) |
@@ -186,6 +191,7 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 | `main/pkt_decode.*` | protocol dissectors: summary line and per-OSI-layer fields |
 | `main/oui.*` | small MAC vendor table |
 | `main/flights.*` | flight radar worker: geolocation, adsb.lol queries, closest-approach prediction, map frames |
+| `main/fl_extra.cpp` | flight radar helpers: airline names, watch list match, drawn (turning) position |
 | `main/maptiles.*` | OSM tile download, PSRAM/SD cache, PNG decode, style filters, Web Mercator helpers |
 | `main/net_https.*` | small keep-alive HTTPS client (certificate bundle, body into PSRAM, rate-limit headers) |
 | `main/ui/ui_flights.cpp` | Flight radar screen (map, list, overflights, settings) |
@@ -197,5 +203,5 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 All `GET`, served by the dashboard: `/api/status`, `/api/aps`, `/api/hosts`, `/api/ports`,
 `/api/packets?since=<seq>`, `/api/packet?seq=<seq>`. `POST /api/scan` starts a Wi-Fi scan.
 `GET /api/flights?r=<nm>` returns the radar status, location and aircraft (nearest first, with the predicted
-closest approach); `POST /api/flights?op=locate|refresh|set&lat=&lon=|key&key=|interval&s=|style&s=`
-controls it. Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.
+closest approach, airline `al`, watch-list hit `w`, turn rate `tr`); `POST /api/flights?op=locate|refresh|
+set&lat=&lon=|key&key=|interval&s=|style&s=|zone&km=|gnd&on=|alerts&on=|watch&v=` controls it. Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.

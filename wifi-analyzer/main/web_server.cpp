@@ -1778,6 +1778,9 @@ static esp_err_t h_flights(httpd_req_t *req)
     j.fmt("\"next\":%d,\"interval\":%d,\"style\":%d,\"key\":%s,\"bad\":%s,", st.next_fetch_s, st.interval_s,
           g_settings.fl_style, g_settings.fl_key[0] ? "true" : "false", st.msg_bad ? "true" : "false");
     j.kv_str("msg", st.msg);
+    j.fmt(",\"zone\":%d,\"hide_gnd\":%s,\"alerts\":%s,", g_settings.fl_zone_km,
+          g_settings.fl_hide_gnd ? "true" : "false", g_settings.fl_alerts ? "true" : "false");
+    j.kv_str("watch", g_settings.fl_watch);
     j.fmt(",\"since\":%.1f,\"ac\":[", since);
     for (int i = 0; i < n; i++) {
         const flight_t &f = W->flights[i];
@@ -1789,6 +1792,10 @@ static esp_err_t h_flights(httpd_req_t *req)
         j.kv_str("t", f.type);
         j.raw(",");
         j.kv_str("sq", f.squawk);
+        j.raw(",");
+        j.kv_str("al", fl_airline(f.flight));
+        if (fl_watch_match(f, g_settings.fl_watch)) j.raw(",\"w\":true");
+        if (f.trk_rate != 0) j.fmt(",\"tr\":%.2f", f.trk_rate);
         j.fmt(",\"cat\":\"%s\",\"lat\":%.5f,\"lon\":%.5f,", f.cat, f.lat, f.lon);
         if (f.alt_ft == FL_ALT_NONE) j.raw("\"alt\":null,");
         else j.fmt("\"alt\":%ld,", (long)f.alt_ft);
@@ -1804,7 +1811,8 @@ static esp_err_t h_flights(httpd_req_t *req)
     return j.finish();
 }
 
-/* POST /api/flights?op=locate | set&lat=&lon= | refresh | key&key= | interval&s= | style&s= */
+/* POST /api/flights?op=locate | set&lat=&lon= | refresh | key&key= | interval&s= | style&s= |
+   zone&km= | gnd&on= | alerts&on= | watch&v= */
 static esp_err_t h_flights_op(httpd_req_t *req)
 {
     note_client(req);
@@ -1842,6 +1850,25 @@ static esp_err_t h_flights_op(httpd_req_t *req)
             if (x < 0 || x >= MAP_STYLE_COUNT) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"bad style\"}");
             g_settings.fl_style = (uint8_t)x;
         }
+        app_settings_save();
+    } else if (!strcmp(op, "zone")) {
+        char v[8] = "";
+        query_str(req, "km", v, sizeof(v));
+        int x = atoi(v);
+        if (x < 1 || x > 100) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"1-100 km\"}");
+        g_settings.fl_zone_km = (uint8_t)x;
+        app_settings_save();
+    } else if (!strcmp(op, "gnd") || !strcmp(op, "alerts")) {
+        char v[4] = "";
+        query_str(req, "on", v, sizeof(v));
+        bool on = v[0] == '1' || v[0] == 't';
+        if (op[0] == 'g') g_settings.fl_hide_gnd = on;
+        else g_settings.fl_alerts = on;
+        app_settings_save();
+    } else if (!strcmp(op, "watch")) {
+        char v[sizeof(g_settings.fl_watch)] = "";
+        query_str(req, "v", v, sizeof(v));
+        strlcpy(g_settings.fl_watch, v, sizeof(g_settings.fl_watch));
         app_settings_save();
     } else {
         return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"unknown op\"}");
