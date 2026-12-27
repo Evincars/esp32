@@ -9,6 +9,7 @@
 #include <ctime>
 
 #include <dirent.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -16,8 +17,11 @@
 #include "bt_mgr.h"
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
+#include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "esp_partition.h"
+#include "flashfs.h"
 #include "ftp_server.h"
 #include "netid.h"
 #include "sdcard.h"
@@ -361,8 +365,21 @@ static esp_err_t h_status(httpd_req_t *req)
           (unsigned long)bcn.pps, (unsigned long)bcn.frames);
     rogue_status_t rg;
     rogue_ap_status(&rg);
-    j.fmt("\"rogue\":{\"running\":%s,\"clients\":%d,\"creds\":%d},", rg.running ? "true" : "false", rg.clients,
-          rg.cred_count);
+    j.fmt("\"rogue\":{\"running\":%s,\"clients\":%d,\"creds\":%d,\"dns\":%lu,\"http\":%lu,",
+          rg.running ? "true" : "false", rg.clients, rg.cred_count,
+          (unsigned long)rg.dns_hits, (unsigned long)rg.http_hits);
+    j.raw("\"portal\":"); j.str(g_settings.rogue_portal_dir);          /* the configured source */
+    j.raw(",\"active\":"); j.str(rg.portal);                           /* what it actually serves */
+    j.raw(",\"items\":[");
+    rogue_cred_t creds[ROGUE_MAX_CREDS];
+    int ncreds = rogue_ap_creds(creds, ROGUE_MAX_CREDS);
+    for (int i = 0; i < ncreds; i++) {
+        if (i) j.raw(",");
+        j.raw("{"); j.kv_str("user", creds[i].user);
+        j.raw(","); j.kv_str("pass", creds[i].pass);
+        j.fmt(",\"t\":%lu}", (unsigned long)creds[i].t_ms);
+    }
+    j.raw("]},");
     j.fmt("\"bt\":{\"scanning\":%s,\"scan\":%d,\"periph\":%s,\"broadcast\":%s,\"connected\":%s},",
           bt_scanning() ? "true" : "false", bt_scan_count(), bt_peripheral_running() ? "true" : "false",
           bt_broadcast_running() ? "true" : "false", bt_connected() ? "true" : "false");
@@ -963,7 +980,7 @@ static esp_err_t h_scan(httpd_req_t *req)
 
 /* Normalize a user-supplied /virtual path and produce the absolute path under
    /sdcard. Rejects "../" escapes by resolving them inside the virtual root. */
-static bool sd_resolve(const char *virt, char *out, size_t outlen, char *virt_norm, size_t vlen)
+static bool vol_resolve(const char *mount, const char *virt, char *out, size_t outlen, char *virt_norm, size_t vlen)
 {
     char tmp[256];
     strlcpy(tmp, virt && *virt ? virt : "/", sizeof(tmp));
@@ -990,9 +1007,14 @@ static bool sd_resolve(const char *virt, char *out, size_t outlen, char *virt_no
             for (int i = 0; i < pn; i++) { strlcat(virt_norm, "/", vlen); strlcat(virt_norm, parts[i], vlen); }
         }
     }
-    strlcpy(out, SDCARD_MOUNT, outlen);
+    strlcpy(out, mount, outlen);
     for (int i = 0; i < pn; i++) { strlcat(out, "/", outlen); strlcat(out, parts[i], outlen); }
     return true;
+}
+
+static bool sd_resolve(const char *virt, char *out, size_t outlen, char *virt_norm, size_t vlen)
+{
+    return vol_resolve(SDCARD_MOUNT, virt, out, outlen, virt_norm, vlen);
 }
 
 /* Log an SD/HTTP file event into the shared server log so the dashboard's
@@ -1342,6 +1364,221 @@ static esp_err_t h_ftp_op(httpd_req_t *req)
     return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be start, stop or creds\"}");
 }
 
+/* ---------------- internal-flash (SPIFFS) file browser ---------------- */
+
+/* content type from extension, so the file viewer renders text/HTML/images inline */
+static const char *web_mime(const char *path)
+{
+    const char *dot = strrchr(path, '.');
+    if (!dot) return "text/plain; charset=utf-8";
+    if (!strcasecmp(dot, ".html") || !strcasecmp(dot, ".htm")) return "text/html; charset=utf-8";
+    if (!strcasecmp(dot, ".css")) return "text/css; charset=utf-8";
+    if (!strcasecmp(dot, ".js") || !strcasecmp(dot, ".mjs")) return "application/javascript; charset=utf-8";
+    if (!strcasecmp(dot, ".json")) return "application/json; charset=utf-8";
+    if (!strcasecmp(dot, ".csv")) return "text/csv; charset=utf-8";
+    if (!strcasecmp(dot, ".txt") || !strcasecmp(dot, ".log") || !strcasecmp(dot, ".md"))
+        return "text/plain; charset=utf-8";
+    if (!strcasecmp(dot, ".png")) return "image/png";
+    if (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg")) return "image/jpeg";
+    if (!strcasecmp(dot, ".gif")) return "image/gif";
+    if (!strcasecmp(dot, ".svg")) return "image/svg+xml";
+    if (!strcasecmp(dot, ".ico")) return "image/x-icon";
+    if (!strcasecmp(dot, ".pcap")) return "application/vnd.tcpdump.pcap";
+    return "application/octet-stream";
+}
+
+static bool flash_check(httpd_req_t *req)
+{
+    if (flashfs_mount()) return true;
+    send_json(req, "503 Service Unavailable", "{\"ok\":false,\"error\":\"internal flash storage not available\"}");
+    return false;
+}
+
+static esp_err_t h_flash_list(httpd_req_t *req)
+{
+    note_client(req);
+    if (!flash_check(req)) return ESP_OK;
+    char path[256] = "/";
+    query_str(req, "path", path, sizeof(path));
+    char disk[300], virt[256];
+    vol_resolve(FLASHFS_MOUNT, path, disk, sizeof(disk), virt, sizeof(virt));
+    DIR *d = opendir(disk);
+    if (!d) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"cannot open directory\"}");
+    Json j(req);
+    size_t total = 0, used = 0;
+    flashfs_info(&total, &used);
+    j.raw("{\"path\":");
+    j.str(virt);
+    j.fmt(",\"total\":%llu,\"used\":%llu,\"items\":[", (unsigned long long)total, (unsigned long long)used);
+    struct dirent *e;
+    bool first = true;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char full[700];
+        strlcpy(full, disk, sizeof(full));
+        strlcat(full, "/", sizeof(full));
+        strlcat(full, e->d_name, sizeof(full));
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (!first) j.raw(",");
+        first = false;
+        j.raw("{");
+        j.kv_str("name", e->d_name);
+        j.fmt(",\"dir\":%s,\"size\":%lld,\"mtime\":%lld}",
+              S_ISDIR(st.st_mode) ? "true" : "false",
+              (long long)st.st_size, (long long)st.st_mtime);
+    }
+    closedir(d);
+    j.raw("]}");
+    return j.finish();
+}
+
+static esp_err_t h_flash_file(httpd_req_t *req)
+{
+    note_client(req);
+    if (!flash_check(req)) return ESP_OK;
+    char path[256] = "";
+    if (!query_str(req, "path", path, sizeof(path)))
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"path missing\"}");
+    char disk[300];
+    vol_resolve(FLASHFS_MOUNT, path, disk, sizeof(disk), nullptr, 0);
+    FILE *f = fopen(disk, "rb");
+    if (!f) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not found\"}");
+    bool dl = query_u32(req, "dl", 0) != 0;
+    httpd_resp_set_type(req, dl ? "application/octet-stream" : web_mime(path));
+    const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
+    if (dl) {
+        char cd[320];
+        snprintf(cd, sizeof(cd), "attachment; filename=\"%s\"", name);
+        httpd_resp_set_hdr(req, "Content-Disposition", cd);
+    }
+    char *buf = (char *)malloc(2048);
+    if (!buf) { fclose(f); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}"); }
+    size_t r;
+    while ((r = fread(buf, 1, 2048, f)) > 0)
+        if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) break;
+    free(buf);
+    fclose(f);
+    httpd_resp_send_chunk(req, nullptr, 0);
+    return ESP_OK;
+}
+
+static esp_err_t h_flash_upload(httpd_req_t *req)
+{
+    note_client(req);
+    if (!flash_check(req)) return ESP_OK;
+    char path[256] = "";
+    if (!query_str(req, "path", path, sizeof(path)))
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"path missing\"}");
+    char disk[300];
+    vol_resolve(FLASHFS_MOUNT, path, disk, sizeof(disk), nullptr, 0);
+    FILE *f = fopen(disk, "wb");
+    if (!f) return send_json(req, "500 Internal Server Error",
+                             "{\"ok\":false,\"error\":\"cannot create file (name too long? SPIFFS limit is 31 chars)\"}");
+    char *buf = (char *)malloc(2048);
+    if (!buf) { fclose(f); unlink(disk); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}"); }
+    size_t remaining = req->content_len, total = remaining;
+    const char *err_status = nullptr, *err_body = nullptr;
+    int timeouts = 0;
+    while (remaining > 0) {
+        int r = httpd_req_recv(req, buf, remaining > 2048 ? 2048 : remaining);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 60) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }
+            err_status = "400 Bad Request"; err_body = "{\"ok\":false,\"error\":\"recv failed or timed out\"}"; break;
+        }
+        timeouts = 0;
+        if (fwrite(buf, 1, r, f) != (size_t)r) {
+            err_status = "507 Insufficient Storage"; err_body = "{\"ok\":false,\"error\":\"write failed (flash full?)\"}"; break;
+        }
+        remaining -= r;
+    }
+    free(buf);
+    const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
+    if (err_status) {
+        fclose(f); unlink(disk);
+        sd_log("flash upload FAILED: %s [%s]", name, err_status);
+        return send_json(req, err_status, err_body);
+    }
+    fflush(f); fsync(fileno(f)); fclose(f);
+    sd_log("flash upload OK: %s (%llu B)", name, (unsigned long long)total);
+    char body[128];
+    snprintf(body, sizeof(body), "{\"ok\":true,\"bytes\":%llu}", (unsigned long long)total);
+    return send_json(req, nullptr, body);
+}
+
+static esp_err_t h_flash_op(httpd_req_t *req)
+{
+    note_client(req);
+    if (!flash_check(req)) return ESP_OK;
+    char op[16] = "", path[256] = "", path2[256] = "";
+    query_str(req, "op", op, sizeof(op));
+    query_str(req, "path", path, sizeof(path));
+    query_str(req, "to", path2, sizeof(path2));
+    char disk[300];
+    vol_resolve(FLASHFS_MOUNT, path, disk, sizeof(disk), nullptr, 0);
+    const char *nm = strrchr(path, '/'); nm = nm ? nm + 1 : path;
+    if (!strcmp(op, "delete")) {
+        struct stat st;
+        if (stat(disk, &st) != 0) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not found\"}");
+        int rc = S_ISDIR(st.st_mode) ? rmdir(disk) : unlink(disk);
+        sd_log("flash delete %s: %s", nm, rc == 0 ? "ok" : "failed");
+        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
+                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"delete failed\"}");
+    }
+    if (!strcmp(op, "rename")) {
+        char disk2[300];
+        vol_resolve(FLASHFS_MOUNT, path2, disk2, sizeof(disk2), nullptr, 0);
+        int rc = rename(disk, disk2);
+        sd_log("flash rename %s: %s", nm, rc == 0 ? "ok" : "failed");
+        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
+                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"rename failed\"}");
+    }
+    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be delete or rename (SPIFFS has no folders)\"}");
+}
+
+/* GET /api/flash/parts - the internal-flash partition map, same layout the
+   on-device Files screen and the flasher print (name / type / subtype / size @ offset). */
+static esp_err_t h_flash_parts(httpd_req_t *req)
+{
+    note_client(req);
+    uint32_t chip = 0;
+    esp_flash_get_size(nullptr, &chip);
+    Json j(req);
+    j.fmt("{\"chip\":%lu,\"parts\":[", (unsigned long)chip);
+    esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, nullptr);
+    bool first = true;
+    while (it) {
+        const esp_partition_t *p = esp_partition_get(it);
+        const char *sub = "data";
+        if (p->type == ESP_PARTITION_TYPE_APP) {
+            sub = p->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY ? "factory"
+                : (p->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN && p->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX) ? "ota"
+                : p->subtype == ESP_PARTITION_SUBTYPE_APP_TEST ? "test" : "app";
+        } else {
+            switch (p->subtype) {
+            case ESP_PARTITION_SUBTYPE_DATA_OTA: sub = "otadata"; break;
+            case ESP_PARTITION_SUBTYPE_DATA_PHY: sub = "phy"; break;
+            case ESP_PARTITION_SUBTYPE_DATA_NVS: sub = "nvs"; break;
+            case ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS: sub = "nvskeys"; break;
+            case ESP_PARTITION_SUBTYPE_DATA_COREDUMP: sub = "coredump"; break;
+            case ESP_PARTITION_SUBTYPE_DATA_SPIFFS: sub = "spiffs"; break;
+            case ESP_PARTITION_SUBTYPE_DATA_FAT: sub = "fat"; break;
+            default: sub = "data"; break;
+            }
+        }
+        if (!first) j.raw(",");
+        first = false;
+        j.raw("{"); j.kv_str("label", p->label);
+        j.fmt(",\"type\":\"%s\",\"sub\":\"%s\",\"size\":%lu,\"addr\":%lu}",
+              p->type == ESP_PARTITION_TYPE_APP ? "app" : "data", sub,
+              (unsigned long)p->size, (unsigned long)p->address);
+        it = esp_partition_next(it);
+    }
+    if (it) esp_partition_iterator_release(it);
+    j.raw("]}");
+    return j.finish();
+}
+
 /* ---------------- unified feature control ---------------- */
 
 static esp_err_t ctl_result(httpd_req_t *req, bool ok, const char *err)
@@ -1412,11 +1649,28 @@ static esp_err_t h_ctl(httpd_req_t *req)
             return ctl_result(req, wifi_attack_beacon_start(prefix[0] ? prefix : "FreeWiFi", count), "could not start");
         }
     } else if (!strcmp(f, "rogue")) {
+        /* ?src=none|flash|sd [&dir=folder] chooses the captive-portal source and
+           persists it; op=portal just saves the choice, start also applies it */
+        char src[8] = "";
+        if (query_str(req, "src", src, sizeof(src)) && src[0]) {
+            char dir[64] = "portal";
+            query_str(req, "dir", dir, sizeof(dir));
+            while (dir[0] == '/') memmove(dir, dir + 1, strlen(dir)); /* folder, no leading / */
+            if (!strcmp(src, "flash"))
+                snprintf(g_settings.rogue_portal_dir, sizeof(g_settings.rogue_portal_dir), "%s/%s", FLASHFS_MOUNT, dir);
+            else if (!strcmp(src, "sd"))
+                snprintf(g_settings.rogue_portal_dir, sizeof(g_settings.rogue_portal_dir), "%s/%s", SDCARD_MOUNT, dir);
+            else
+                g_settings.rogue_portal_dir[0] = 0;
+            app_settings_save();
+        }
+        if (!strcmp(op, "portal")) return ctl_result(req, true, nullptr);
         if (stop) { rogue_ap_stop(); return ctl_result(req, true, nullptr); }
         if (start) {
             char ssid[33] = "";
             query_str(req, "ssid", ssid, sizeof(ssid));
-            return ctl_result(req, rogue_ap_start(ssid[0] ? ssid : "Free WiFi"), "could not start");
+            return ctl_result(req, rogue_ap_start(ssid[0] ? ssid : "Free WiFi", g_settings.rogue_portal_dir),
+                              "could not start");
         }
     } else if (!strcmp(f, "netid")) {
         if (!strcmp(op, "spoof")) return ctl_result(req, netid_randomize(), "failed");
@@ -1461,7 +1715,7 @@ bool web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.max_open_sockets = 7;      /* dashboard + the upload XHR + a couple of API polls in parallel */
-    cfg.max_uri_handlers = 32;
+    cfg.max_uri_handlers = 40;
     cfg.lru_purge_enable = true;
     cfg.core_id = 0;
     cfg.recv_wait_timeout = 30;    /* seconds: a slow Wi-Fi pause during a GB upload shouldn't abort it */
@@ -1501,6 +1755,11 @@ bool web_server_start(void)
         {"/api/sd/cancel", HTTP_POST, h_sd_cancel, nullptr},
         {"/api/sd/op", HTTP_POST, h_sd_op, nullptr},
         {"/api/sd/pcap/op", HTTP_POST, h_pcap_op, nullptr},
+        {"/api/flash/list", HTTP_GET, h_flash_list, nullptr},
+        {"/api/flash/file", HTTP_GET, h_flash_file, nullptr},
+        {"/api/flash/upload", HTTP_POST, h_flash_upload, nullptr},
+        {"/api/flash/op", HTTP_POST, h_flash_op, nullptr},
+        {"/api/flash/parts", HTTP_GET, h_flash_parts, nullptr},
         {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},
         {"/api/ftp/log", HTTP_GET, h_ftp_log, nullptr},
         {"/api/ctl", HTTP_POST, h_ctl, nullptr},

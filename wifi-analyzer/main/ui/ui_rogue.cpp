@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "app_settings.h"
 #include "rogue_ap.h"
 #include "ui.h"
 
@@ -54,7 +55,8 @@ static void update(lv_timer_t *)
 
 static void do_start(void)
 {
-    if (!rogue_ap_start(s_ssid)) ui_toast("Could not start", UI_COL_BAD);
+    /* use the portal folder picked on the web dashboard, if any (else built-in) */
+    if (!rogue_ap_start(s_ssid, g_settings.rogue_portal_dir)) ui_toast("Could not start", UI_COL_BAD);
     update(nullptr);
 }
 

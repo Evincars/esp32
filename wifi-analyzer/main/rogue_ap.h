@@ -19,6 +19,7 @@ typedef struct {
 typedef struct {
     bool running;
     char ssid[33];
+    char portal[160];   /* active portal source dir, "" = built-in login page */
     int clients;        /* stations associated to the rogue AP */
     uint32_t dns_hits;  /* spoofed DNS answers sent */
     uint32_t http_hits; /* captive-portal page loads */
@@ -26,7 +27,10 @@ typedef struct {
 } rogue_status_t;
 
 void rogue_ap_init(void);
-bool rogue_ap_start(const char *ssid);
+/* portal_dir: a directory holding the fake site (index.html + assets), e.g.
+   "/flash/portal" or "/sdcard/portal"; nullptr or "" serves the built-in login
+   page. If the directory has no index.html the built-in page is used instead. */
+bool rogue_ap_start(const char *ssid, const char *portal_dir);
 void rogue_ap_stop(void);
 bool rogue_ap_running(void);
 void rogue_ap_status(rogue_status_t *out);

@@ -97,9 +97,10 @@ static bool start_capture(void)
         ui_toast("LAN capture needs a Wi-Fi connection", UI_COL_ACCENT);
         return false;
     }
-    /* the worker needs a ~6 KB internal stack; if internal RAM is too tight,
-       offer to stop another feature instead of just failing */
-    if (ui_lowmem(6144) || !sniffer_start(s_mode)) {
+    /* Just try to start; only fall back to the free-memory dialog if it actually
+       fails (the capture buffers are all in PSRAM, so the only internal-RAM need
+       is the one-time 6 KB worker stack). */
+    if (!sniffer_start(s_mode)) {
         ui_lowmem_dialog("packet capture", RES_SNIFFER);
         return false;
     }
@@ -307,10 +308,12 @@ static void poll(lv_timer_t *)
     char drops[24] = "";
     if (st.dropped) snprintf(drops, sizeof(drops), "  drop %lu", (unsigned long)st.dropped);
     if (st.paused) {
-        /* capture auto-paused because internal RAM ran low (FTP/web pressure) -
-           say so plainly, otherwise the frame count just freezes for no reason */
+        /* capture auto-paused because internal RAM ran critically low - say so
+           plainly, otherwise the frame count just freezes for no reason. Don't
+           name a specific feature to stop: on this board the capture itself uses
+           no internal RAM, so freeing memory means stopping whatever else is up. */
         lv_obj_set_style_text_color(S.stats, UI_COL_BAD, 0);
-        lv_label_set_text_fmt(S.stats, LV_SYMBOL_WARNING " paused: low RAM (%luK free) - stop FTP to resume%s",
+        lv_label_set_text_fmt(S.stats, LV_SYMBOL_WARNING " paused: low internal RAM (%luK free) - frees on its own%s",
                               (unsigned long)(st.free_internal / 1024), drops);
     } else if (netping_active()) {
         /* a ping is running: say so where the user looks */

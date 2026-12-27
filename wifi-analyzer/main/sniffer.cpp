@@ -43,8 +43,14 @@ static const char *TAG = "sniffer";
 #define CONN_N 24                      /* TCP connections followed at once */
 #define CONN_IDLE_MS 15000
 #define MSG_IDLE_MS 4000               /* an undelimited message ends after this much silence */
-#define LOWMEM_PAUSE (16 * 1024)       /* internal RAM floor: stop capturing below it */
-#define LOWMEM_RESUME (28 * 1024)
+/* Internal-RAM floor. All the sniffer's big buffers live in PSRAM and the only
+   internal cost of a running capture is the 6 KB worker stack, so pausing frees
+   almost nothing - this floor is just a last-resort guard against starving the
+   Wi-Fi/lwIP stacks when the whole system runs low. It must sit well under this
+   board's idle free internal (~12 KB) or a capture is stuck permanently "paused"
+   on a loaded device (the old 16 KB floor did exactly that). */
+#define LOWMEM_PAUSE (6 * 1024)        /* internal RAM floor: stop capturing below it */
+#define LOWMEM_RESUME (9 * 1024)
 
 /* ---------------- state ---------------- */
 
@@ -899,7 +905,12 @@ static bool alloc_buffers(void)
         ESP_LOGE(TAG, "no memory for the capture buffers");
         return false;
     }
-    /* below the Wi-Fi/lwIP tasks so a traffic burst queues up instead of stalling them */
+    /* The worker stack stays in INTERNAL RAM on purpose: this task calls
+       pcap_record(), which writes the live .pcap to internal-flash SPIFFS when the
+       capture target is flash, and a SPIFFS write disables the CPU cache (flash
+       auto-suspend is off). A PSRAM stack is unreachable while the cache is off, so
+       a PSRAM-stacked task would crash on the first flash write. 6 KB is modest and
+       the task is created once and reused. */
     if (xTaskCreatePinnedToCore(worker, "sniffer", 6144, nullptr, 4, &s_worker, 1) != pdPASS) {
         s_worker = nullptr;
         return false;

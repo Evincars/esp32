@@ -21,6 +21,7 @@ app_settings_t g_settings = {
     .ftp_autostart = false,
     .ftp_port = 21,
     .capture_target = CAPTURE_TO_SD,
+    .rogue_portal_dir = "",
 };
 
 void app_settings_load(void)

@@ -425,7 +425,20 @@ a.iconbtn{text-decoration:none}
     <section>
       <h2>Rogue AP <span class="aside" id="t-rogstate"></span></h2>
       <p class="dim" style="font-size:12px;margin:0 0 6px">Opens a fake open network with a captive portal that logs what is typed. Authorized testing only.</p>
-      <div class="ctlrow"><input id="t-rogname" placeholder="SSID (Free WiFi)" style="width:150px"><button id="t-rog" data-f="rogue">Start</button></div>
+      <div class="ctlrow" style="margin-bottom:6px"><input id="t-rogname" placeholder="SSID (Free WiFi)" style="width:150px"><button id="t-rog" data-f="rogue">Start</button></div>
+      <div class="ctlrow" style="flex-wrap:wrap;gap:6px">
+        <label class="chk" style="font-size:12px">Portal
+          <select id="t-rogsrc">
+            <option value="none">Built-in login page</option>
+            <option value="flash">Custom · internal flash</option>
+            <option value="sd">Custom · SD card</option>
+          </select>
+        </label>
+        <input id="t-rogdir" placeholder="folder (portal)" style="width:120px">
+        <button id="t-rogsave">Save</button>
+      </div>
+      <p class="dim" id="t-rogportal" style="font-size:11px;margin:6px 0 0"></p>
+      <div id="t-rogcreds" style="margin-top:6px"></div>
     </section>
     <section>
       <h2>Bluetooth LE <span class="aside" id="t-btstate"></span></h2>
@@ -500,6 +513,26 @@ a.iconbtn{text-decoration:none}
       <span id="pcapinfo" class="dim" style="font-size:12px"></span>
     </div>
   </section>
+
+  <section class="wide" id="flashsec">
+    <h2>Internal flash files <span class="aside" id="flsum"></span></h2>
+    <p class="dim" style="font-size:12px;margin:0 0 8px">The on-board SPIFFS storage (no SD card needed). Good for small files and the Rogue-AP captive-portal site. SPIFFS is flat — a "folder" is just a name prefix — and each file path must stay under 31 characters.</p>
+    <div id="flcrumb" style="font-size:13px;margin-bottom:6px;display:flex;flex-wrap:wrap;gap:4px;align-items:center"></div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center">
+      <input id="flsub" placeholder="into folder (e.g. portal)" style="width:150px" title="optional sub-folder to upload into — this is how you make a portal/ folder">
+      <button id="flpickbtn">⬆ Upload</button>
+      <input type="file" id="flpick" multiple style="display:none">
+      <button id="flparts">▦ Partition table</button>
+      <button id="flrefresh" title="reload">↻</button>
+    </div>
+    <div class="table"><table id="fltbl"><thead><tr>
+      <th></th><th>Name</th><th class="num">Size</th><th>Modified</th><th></th>
+    </tr></thead><tbody></tbody></table></div>
+    <div id="flprog" style="display:none;margin-top:8px">
+      <div class="bar"><i id="flbar" style="width:0%"></i></div>
+      <div class="dim" style="font-size:12px" id="flprogl"></div>
+    </div>
+  </section>
   </div><!-- /files tab -->
 </main>
 <div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div class="sheet"><h3><span id="mtitle"></span><span class="x" onclick="closeModal()">✕ close</span></h3><div id="mbody"></div></div></div>
@@ -524,7 +557,7 @@ function showTab(name, fromClick) {
   /* load the Files tab's listing immediately on a user switch so it feels
      instant (guarded by fromClick: during the initial call the SD helpers
      further down the script aren't defined yet) */
-  if (fromClick && name === 'files') sdLoad();
+  if (fromClick && name === 'files') { sdLoad(); flashLoad(); }
 }
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab, true)));
 showTab(activeTab, false);
@@ -577,7 +610,24 @@ function drawChart(h) {
 
 /* small line / bar chart for one series; null = gap */
 function spark(canvas, vals, n, color, bars, unit) {
-  const g = canvas.getContext('2d'), W = canvas.width, H = canvas.height;
+  const g = canvas.getContext('2d');
+  /* CSS stretches these canvases to the panel width (and a fixed CSS height), so
+     drawing into the raw 600x110 backing store scaled text non-uniformly — the
+     "max" label looked squashed/stretched. Match the backing store to the real
+     displayed size (× devicePixelRatio) and draw in CSS pixels so it stays crisp
+     and 1:1. When hidden (clientWidth 0) keep the attribute size. */
+  const dpr = window.devicePixelRatio || 1, cw = canvas.clientWidth, ch = canvas.clientHeight;
+  let W, H;
+  if (cw > 0 && ch > 0) {
+    W = cw; H = ch;
+    const bw = Math.round(cw * dpr), bh = Math.round(ch * dpr);
+    if (canvas.width !== bw) canvas.width = bw;
+    if (canvas.height !== bh) canvas.height = bh;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  } else {
+    W = canvas.width; H = canvas.height;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+  }
   g.clearRect(0, 0, W, H);
   const max = Math.max(10, ...vals.filter(v => v != null)) * 1.15;
   g.strokeStyle = cssVar('--border'); g.lineWidth = 1;
@@ -720,6 +770,21 @@ function renderTools(s) {
   toolBtn('#t-bcn', bcn.running, 'Start');
   $('#t-rogstate').innerHTML = chip(rog.running, `on · ${rog.clients || 0} cli · ${rog.creds || 0} creds`, 'bad');
   toolBtn('#t-rog', rog.running, 'Start');
+  /* reflect the saved portal source into the controls (don't fight the user) */
+  if (document.activeElement !== $('#t-rogsrc') && document.activeElement !== $('#t-rogdir')) {
+    const pd = rog.portal || '';
+    if (pd.startsWith('/flash')) { $('#t-rogsrc').value = 'flash'; $('#t-rogdir').value = pd.replace(/^\/flash\/?/, ''); }
+    else if (pd.startsWith('/sdcard')) { $('#t-rogsrc').value = 'sd'; $('#t-rogdir').value = pd.replace(/^\/sdcard\/?/, ''); }
+    else { $('#t-rogsrc').value = 'none'; }
+  }
+  $('#t-rogportal').innerHTML = rog.running
+    ? (rog.active ? `serving <b>${esc(rog.active)}</b>/index.html · ${rog.http || 0} portal hits · ${rog.dns || 0} DNS` : `serving the <b>built-in</b> login page · ${rog.http || 0} hits · ${rog.dns || 0} DNS`)
+    : (rog.portal ? `portal: <b>${esc(rog.portal)}</b> — upload an <code>index.html</code> there (Files tab)` : 'portal: built-in login page');
+  const rcreds = rog.items || [];
+  $('#t-rogcreds').innerHTML = rcreds.length
+    ? `<div class="dim" style="font-size:11px;margin-bottom:2px">captured (${rcreds.length}):</div>` +
+      rcreds.slice().reverse().map(c => `<div style="font-size:12px;overflow-wrap:anywhere"><code>${esc(c.user || '—')}</code> / <code>${esc(c.pass || '—')}</code></div>`).join('')
+    : '';
   const btOn = bt.scanning || bt.periph || bt.broadcast;
   $('#t-btstate').innerHTML = btOn
     ? `<span class="good">${[bt.scanning ? 'scanning (' + bt.scan + ')' : '', bt.periph ? 'advertising' : '', bt.broadcast ? 'broadcast' : '', bt.connected ? 'connected' : ''].filter(Boolean).join(' · ')}</span>`
@@ -960,7 +1025,7 @@ async function packets() {
   if (p.packets.length) pkLast = p.packets[p.packets.length - 1].seq;
   const s = p.stats;
   $('#pkstate').innerHTML = !p.running ? 'stopped' :
-    s.paused ? `<span class="bad">paused — low internal RAM (${Math.round((s.free_internal || 0) / 1024)}K free); stop FTP or free memory</span>` :
+    s.paused ? `<span class="bad">paused — low internal RAM (${Math.round((s.free_internal || 0) / 1024)}K free); resumes on its own when memory frees</span>` :
     esc(`capturing (${p.mode === 'lan' ? 'LAN' : '802.11 ch ' + p.channel}, capture filter ${p.filter})`);
   const shown = renderPackets();
   const kept = p.last >= s.oldest ? p.last - s.oldest + 1 : 0;
@@ -1592,8 +1657,14 @@ $('#t-bcn').addEventListener('click', async e => {
 $('#t-rog').addEventListener('click', async e => {
   const stop = e.target.textContent === 'Stop';
   if (!stop && !confirm('Rogue AP opens a fake open network with a captive portal. Authorized testing only. Continue?')) return;
-  try { await (stop ? ctl('rogue', 'stop') : ctl('rogue', 'start', {ssid: $('#t-rogname').value})); await status(); }
+  const src = $('#t-rogsrc').value, dir = ($('#t-rogdir').value.trim() || 'portal');
+  try { await (stop ? ctl('rogue', 'stop') : ctl('rogue', 'start', {ssid: $('#t-rogname').value, src, dir})); await status(); }
   catch (err) { alert(err.message); }
+});
+$('#t-rogsave').addEventListener('click', async () => {
+  const src = $('#t-rogsrc').value, dir = ($('#t-rogdir').value.trim() || 'portal');
+  try { await ctl('rogue', 'portal', {src, dir}); toast(src === 'none' ? 'Using built-in portal' : 'Portal folder saved'); await status(); }
+  catch (e) { alert(e.message); }
 });
 $('#t-nidspoof').addEventListener('click', async () => {
   if (!confirm('Randomize the board\'s MAC addresses (HP OUI)? Wi-Fi will reconnect.')) return;
@@ -1670,10 +1741,97 @@ function pcapRender(p) {
     info.innerHTML = 'not recording — starts writing to <code>/captures/</code> while the sniffer runs';
 }
 
+/* ---- Internal flash (SPIFFS) browser ---- */
+let flPath = '/', flData = null, flUploading = false;
+function flCrumb() {
+  const parts = flPath.split('/').filter(x => x);
+  let acc = '';
+  const links = [`<a href="#" data-p="/" class="acc" style="text-decoration:none">/flash</a>`];
+  parts.forEach(p => { acc += '/' + p; links.push('<span class="dim">/</span>'); links.push(`<a href="#" data-p="${acc}" class="acc" style="text-decoration:none">${esc(p)}</a>`); });
+  const el = $('#flcrumb');
+  el.innerHTML = links.join('');
+  el.querySelectorAll('a').forEach(a => a.addEventListener('click', ev => { ev.preventDefault(); flPath = a.dataset.p; flashLoad(); }));
+}
+const flViewable = n => /\.(txt|log|md|csv|json|html?|css|js|svg)$/i.test(n);
+const flImage = n => /\.(png|jpe?g|gif|svg|webp|ico)$/i.test(n);
+function flRender() {
+  const d = flData; if (!d) return;
+  flCrumb();
+  if (d.total) $('#flsum').innerHTML = `<span class="dim">${humanSize(d.used || 0)} / ${humanSize(d.total)} used</span>`;
+  const items = (d.items || []).slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, {numeric: true}));
+  const tb = $('#fltbl tbody');
+  if (!items.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">No files yet — upload a captive-portal site (with an index.html) or any file here.</td></tr>'; return; }
+  tb.innerHTML = items.map(r => {
+    const full = (flPath === '/' ? '' : flPath) + '/' + r.name;
+    const name = r.dir ? `<a href="#" class="acc" data-cd="${esc(r.name)}" style="text-decoration:none">${esc(r.name)}</a>` : esc(r.name);
+    let act = '';
+    if (!r.dir) {
+      if (flViewable(r.name) || flImage(r.name)) act += `<button data-view="${esc(full)}" data-img="${flImage(r.name) ? 1 : 0}">👁 View</button> `;
+      act += `<a href="/api/flash/file?dl=1&path=${encodeURIComponent(full)}" download="${esc(r.name)}"><button>⬇</button></a> `;
+    }
+    act += `<button data-del="${esc(full)}" class="danger">Delete</button>`;
+    return `<tr><td style="width:24px">${r.dir ? '📁' : '📄'}</td><td style="overflow-wrap:anywhere">${name}</td><td class="num">${r.dir ? '-' : humanSize(r.size)}</td><td class="dim">${fmtTime(r.mtime)}</td><td style="white-space:nowrap">${act}</td></tr>`;
+  }).join('');
+  tb.querySelectorAll('a[data-cd]').forEach(a => a.addEventListener('click', ev => { ev.preventDefault(); flPath = (flPath === '/' ? '' : flPath) + '/' + a.dataset.cd; flashLoad(); }));
+  tb.querySelectorAll('button[data-del]').forEach(b => b.addEventListener('click', async () => {
+    if (!confirm('Delete ' + b.dataset.del + '?')) return;
+    try { await post('/api/flash/op?op=delete&path=' + encodeURIComponent(b.dataset.del)); await flashLoad(); } catch (e) { alert('Delete failed: ' + e.message); }
+  }));
+  tb.querySelectorAll('button[data-view]').forEach(b => b.addEventListener('click', async () => {
+    const p = b.dataset.view, url = '/api/flash/file?path=' + encodeURIComponent(p);
+    const nm = p.split('/').pop();
+    if (b.dataset.img === '1') { openModal(esc(nm), `<img src="${url}" style="max-width:100%;border-radius:4px">`); return; }
+    try { const r = await fetch(url, {cache: 'no-store'}); const t = await r.text();
+      openModal(esc(nm), `<pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:0">${esc(t)}</pre>`); }
+    catch (e) { alert('Could not read file: ' + e.message); }
+  }));
+}
+async function flashLoad() {
+  try { flData = await get('/api/flash/list?path=' + encodeURIComponent(flPath)); flPath = flData.path || '/'; flRender(); }
+  catch (e) { $('#fltbl tbody').innerHTML = `<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`; }
+}
+async function flashUpload(files) {
+  if (flUploading) { alert('An upload is already running.'); return; }
+  flUploading = true;
+  const sub = $('#flsub').value.trim().replace(/^\/+|\/+$/g, '');
+  const prog = $('#flprog'); prog.style.display = '';
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const base = (flPath === '/' ? '' : flPath) + (sub ? '/' + sub : '');
+    const path = base + '/' + f.name;
+    try {
+      await new Promise((res, rej) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/flash/upload?path=' + encodeURIComponent(path));
+        xhr.upload.onprogress = e => { if (!e.lengthComputable) return; const p = e.loaded * 100 / e.total; $('#flbar').style.width = p + '%'; $('#flprogl').textContent = `${f.name} (${i + 1}/${files.length}) · ${p.toFixed(0)}% of ${humanSize(f.size)}`; };
+        xhr.onload = () => xhr.status === 200 ? res() : rej(new Error('HTTP ' + xhr.status + ' ' + xhr.responseText));
+        xhr.onerror = () => rej(new Error('network error'));
+        $('#flbar').style.width = '0%'; $('#flprogl').textContent = `${f.name} · starting…`;
+        xhr.send(f);
+      });
+    } catch (e) { alert('Upload failed for ' + f.name + ': ' + e.message); break; }
+  }
+  prog.style.display = 'none'; flUploading = false;
+  if (sub) flPath = (flPath === '/' ? '' : flPath) + '/' + sub;   /* jump into the folder we just filled */
+  await flashLoad();
+}
+$('#flpickbtn').addEventListener('click', () => $('#flpick').click());
+$('#flpick').addEventListener('change', e => { if (e.target.files.length) flashUpload([...e.target.files]); e.target.value = ''; });
+$('#flrefresh').addEventListener('click', () => flashLoad());
+$('#flparts').addEventListener('click', async () => {
+  try {
+    const d = await get('/api/flash/parts');
+    const hex = n => '0x' + n.toString(16).padStart(6, '0');
+    const sz = n => n >= 1048576 ? (n / 1048576).toFixed(n % 1048576 ? 1 : 0) + 'M' : (n / 1024).toFixed(0) + 'K';
+    const rows = d.parts.map(p => `<tr><td><code>${esc(p.label)}</code></td><td>${p.type}/${p.sub}</td><td class="num">${sz(p.size)}</td><td class="dim">${hex(p.addr)}</td></tr>`).join('');
+    openModal('Flash partition table', `<p class="dim" style="font-size:12px">Flash chip: ${(d.chip / 1048576).toFixed(0)} MB</p><div class="table"><table><thead><tr><th>Name</th><th>Type/sub</th><th class="num">Size</th><th>Offset</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+  } catch (e) { alert('Could not read partitions: ' + e.message); }
+});
+
 /* Only poll the SD card list / log while the Files tab is on screen or an
    upload is running, so the card isn't hit every few seconds in the
    background (keeps it free for FTP and pcap). */
-async function sdLoadIfActive() { if (activeTab === 'files' || sdUploading) return sdLoad(); }
+async function sdLoadIfActive() { if (activeTab === 'files' || sdUploading) { if (!flUploading) flashLoad(); return sdLoad(); } }
 async function sdLogIfActive() { if (activeTab === 'files' || sdUploading) return sdPollLog(); }
 every(sdLoadIfActive, () => sdUploading ? 4000 : 6000);
 every(sdLogIfActive, 2000);

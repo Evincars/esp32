@@ -24,6 +24,10 @@ typedef struct {
     bool ftp_autostart;      /* start the FTP server at boot */
     uint16_t ftp_port;       /* default 21 */
     uint8_t capture_target;  /* where the sniffer saves .pcap files: 0 = SD card, 1 = internal flash */
+    /* Rogue-AP captive portal source: a directory holding the fake site
+       (index.html + assets), e.g. "/flash/portal" or "/sdcard/portal". Empty =
+       serve the built-in login page. Appended to the NVS blob (size-tolerant). */
+    char rogue_portal_dir[160];
 } app_settings_t;
 
 /* capture_target values */
