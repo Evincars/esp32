@@ -33,7 +33,7 @@ static const char *TAG = "sats";
 #define PASS_MIN_EL 10.0f
 #define PASS_EVERY_S (30 * 60)
 #define POS_EVERY_US (2 * 1000000LL)
-#define LISTED_MAX 8
+#define LISTED_MAX 16
 #define STARLINK_MAX 80
 #define BODY_CAP (160 * 1024)
 #define SD_FILE SDCARD_MOUNT "/sats/elements.txt"
@@ -48,6 +48,26 @@ typedef struct {
     /* the published mean elements, kept for the SD cache */
     double epoch_jd, incl, raan, ecc, argp, ma, mm, bstar;
 } sat_el_t;
+
+const sat_cat_t SAT_CATALOG[SAT_CATALOG_N] = {
+    {25544, "ISS", "crewed space station, the brightest"},
+    {48274, "Tiangong", "Chinese crewed space station"},
+    {20580, "Hubble", "space telescope"},
+    {53807, "BlueWalker 3", "64 m2 antenna, very bright"},
+    {27386, "Envisat", "8 t retired ESA satellite, bright"},
+    {25994, "Terra", "NASA Earth observation"},
+    {27424, "Aqua", "NASA Earth observation"},
+    {49260, "Landsat 9", "Earth imaging"},
+    {57166, "Meteor-M2 3", "weather, LRPT 137.9 MHz"},
+    {43013, "NOAA 20", "weather (JPSS-1)"},
+};
+
+const char *sats_describe(uint32_t norad)
+{
+    for (const sat_cat_t &c : SAT_CATALOG)
+        if (c.norad == norad) return c.what;
+    return "";
+}
 
 /* ---- worker-only state ---- */
 static sat_el_t *s_cat;           /* SAT_MAX, PSRAM */
@@ -219,7 +239,7 @@ static int parse_csv(char *body, int kind, sat_el_t *out, int max)
 
 static void settings_sig(char *out, size_t n)
 {
-    snprintf(out, n, "%s|%d", g_settings.sat_ids, g_settings.sat_starlink ? 1 : 0);
+    snprintf(out, n, "%lx|%s|%d", (unsigned long)g_settings.sat_pick, g_settings.sat_ids, g_settings.sat_starlink ? 1 : 0);
 }
 
 static int cmp_launch_desc(const void *a, const void *b)
@@ -235,19 +255,37 @@ static int download(https_conn_t *conn, sat_el_t *tmp)
 {
     int n = 0, fails = 0, asked = 0;
     char url[128];
-    const char *p = g_settings.sat_ids;
-    while (*p && n < LISTED_MAX) {
+    /* the picked built-in objects first (in list order: they get the ground
+       tracks), then the extra numbers */
+    uint32_t ids[LISTED_MAX];
+    const char *names[LISTED_MAX];
+    int nid = 0;
+    for (int i = 0; i < SAT_CATALOG_N && nid < LISTED_MAX; i++)
+        if (g_settings.sat_pick & (1u << i)) {
+            names[nid] = SAT_CATALOG[i].name;
+            ids[nid++] = SAT_CATALOG[i].norad;
+        }
+    for (const char *p = g_settings.sat_ids; *p && nid < LISTED_MAX;) {
         while (*p && (*p < '0' || *p > '9')) p++;
         if (!*p) break;
         char *end = nullptr;
         uint32_t id = (uint32_t)strtoul(p, &end, 10);
         p = end;
-        if (!id) continue;
+        bool dup = !id;
+        for (int k = 0; k < nid && !dup; k++) dup = ids[k] == id;
+        if (dup) continue;
+        names[nid] = nullptr;
+        ids[nid++] = id;
+    }
+    for (int i = 0; i < nid; i++) {
+        uint32_t id = ids[i];
         asked++;
         snprintf(url, sizeof(url), CT_BASE "CATNR=%lu&FORMAT=csv", (unsigned long)id);
         https_resp_t r = {};
         if (https_request(conn, url, nullptr, nullptr, nullptr, 8192, &r) && r.status == 200 && r.body) {
-            n += parse_csv(r.body, SAT_K_LISTED, tmp + n, 1);
+            int got = parse_csv(r.body, SAT_K_LISTED, tmp + n, 1);
+            if (got && names[i]) strlcpy(tmp[n].name, names[i], sizeof(tmp[n].name)); /* "Hubble", not "HST" */
+            n += got;
         } else {
             ESP_LOGW(TAG, "CelesTrak %lu: status %d", (unsigned long)id, r.status);
             fails++;

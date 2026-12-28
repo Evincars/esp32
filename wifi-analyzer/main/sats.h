@@ -80,5 +80,16 @@ int sats_tracks(sat_track_t *out, int max, uint32_t *gen);
 /* Upcoming passes (above 10 deg), soonest first, already-set ones dropped. */
 int sats_passes(sat_pass_t *out, int max);
 
+/* Built-in list of notable satellites (g_settings.sat_pick bit N = entry N). */
+typedef struct {
+    uint32_t norad;
+    const char *name;
+    const char *what;
+} sat_cat_t;
+#define SAT_CATALOG_N 10
+extern const sat_cat_t SAT_CATALOG[SAT_CATALOG_N];
+/* One-line description of a catalogue object ("" when unknown). */
+const char *sats_describe(uint32_t norad);
+
 /* Short compass name for an azimuth. */
 const char *sats_compass(float az);

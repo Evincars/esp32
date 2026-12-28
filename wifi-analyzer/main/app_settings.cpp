@@ -1,6 +1,7 @@
 #include "app_settings.h"
 
 #include <cstddef>
+#include <cstring>
 
 #include "nvs.h"
 
@@ -45,7 +46,8 @@ app_settings_t g_settings = {
     .sat_alerts = true,
     .sat_min_el = 30,
     .sat_lead_min = 5,
-    .sat_ids = "25544,48274,20580", /* ISS, Tiangong, Hubble */
+    .sat_ids = "",          /* extras beyond the built-in list */
+    .sat_pick = 0x1f,       /* ISS, Tiangong, Hubble, BlueWalker 3, Envisat */
 };
 
 void app_settings_load(void)
@@ -61,6 +63,14 @@ void app_settings_load(void)
            start once from the default view again (20 km rings) */
         if (len > offsetof(app_settings_t, fl_zoom) && len <= offsetof(app_settings_t, fl_zone_km))
             s.fl_zoom = g_settings.fl_zoom;
+        /* the satellite list became checkboxes: the old default id list is now
+           the built-in picks, so it is not kept as "extra" numbers */
+        /* (an older blob may reach into sat_pick with its zero tail padding) */
+        if (len > offsetof(app_settings_t, sat_ids) && !strcmp(s.sat_ids, "25544,48274,20580") &&
+            (len < offsetof(app_settings_t, sat_pick) + sizeof(s.sat_pick) || !s.sat_pick)) {
+            s.sat_ids[0] = 0;
+            s.sat_pick = g_settings.sat_pick;
+        }
         g_settings = s;
     }
     nvs_close(h);

@@ -1943,6 +1943,12 @@ static esp_err_t h_flights_op(httpd_req_t *req)
             g_settings.sat_lead_min = (uint8_t)x;
         }
         app_settings_save();
+    } else if (!strcmp(op, "satpick")) {
+        char v[12] = "";
+        query_str(req, "v", v, sizeof(v));
+        g_settings.sat_pick = (uint32_t)strtoul(v, nullptr, 10) & ((1u << SAT_CATALOG_N) - 1);
+        app_settings_save();
+        sats_reload();
     } else if (!strcmp(op, "satids")) {
         char v[sizeof(g_settings.sat_ids)] = "";
         query_str(req, "v", v, sizeof(v));
@@ -1979,7 +1985,15 @@ static esp_err_t h_sats(httpd_req_t *req)
           g_settings.sat_starlink ? "true" : "false", g_settings.sat_alerts ? "true" : "false", g_settings.sat_min_el,
           g_settings.sat_lead_min);
     j.kv_str("ids", g_settings.sat_ids);
-    j.fmt(",\"time_ok\":%s,\"busy\":%s,\"bad\":%s,\"fetched\":%lld,\"computed\":%lld,", ss.time_ok ? "true" : "false",
+    j.fmt(",\"pick\":%lu,\"cat\":[", (unsigned long)g_settings.sat_pick);
+    for (int i = 0; i < SAT_CATALOG_N; i++) {
+        j.fmt("%s{\"id\":%lu,", i ? "," : "", (unsigned long)SAT_CATALOG[i].norad);
+        j.kv_str("n", SAT_CATALOG[i].name);
+        j.raw(",");
+        j.kv_str("d", SAT_CATALOG[i].what);
+        j.raw("}");
+    }
+    j.fmt("],\"time_ok\":%s,\"busy\":%s,\"bad\":%s,\"fetched\":%lld,\"computed\":%lld,", ss.time_ok ? "true" : "false",
           ss.downloading || ss.computing ? "true" : "false", ss.msg_bad ? "true" : "false", (long long)ss.fetched_unix,
           (long long)ss.passes_unix);
     j.kv_str("msg", ss.msg);

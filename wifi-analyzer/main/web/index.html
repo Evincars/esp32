@@ -241,6 +241,12 @@ canvas#frmap.drag{cursor:grabbing}
 .frcard .h{font-size:15px;font-weight:600;color:var(--accent);display:flex;gap:6px;align-items:center;margin-bottom:6px}
 .frcard .h .x{margin-left:auto;cursor:pointer;color:var(--dim);font-size:12px;font-weight:400;border:1px solid var(--border);border-radius:4px;padding:0 6px}
 .frcard .kv{font-size:12px;margin-bottom:8px}
+.frtip{position:absolute;pointer-events:none;display:none;max-width:240px;background:color-mix(in srgb,var(--surface) 95%,transparent);
+  border:1px solid var(--border);border-radius:5px;padding:5px 8px;font-size:12px;line-height:1.45;white-space:nowrap;z-index:2}
+.frtip b{color:var(--accent)}
+.frtip.sat b{color:#ff5fb8}
+.satcat{display:flex;flex-wrap:wrap;gap:4px 14px;margin:0 0 8px}
+.satcat .chk span{color:var(--dim);font-size:11px}
 .frlegend{display:inline-block;width:120px;height:7px;border-radius:2px;vertical-align:middle;
   background:linear-gradient(90deg,#ffb000,#3ccb8b 25%,#4cc3ff 62%,#c58bff)}
 #frtbl tbody tr,#frpred tbody tr{cursor:pointer}
@@ -595,6 +601,7 @@ canvas#frmap.drag{cursor:grabbing}
       <div class="frzoom"><button id="frzin" title="Zoom in">+</button><button id="frzout" title="Zoom out">−</button></div>
       <div class="frmsg" id="frmsg"></div>
       <div class="frcard" id="frcard"></div>
+      <div class="frtip" id="frtip"></div>
       <div class="frcredit" id="frcredit"></div>
     </div>
     <div class="note" id="frinfo"></div>
@@ -641,8 +648,9 @@ canvas#frmap.drag{cursor:grabbing}
         <select id="satel"><option value="10">10°</option><option value="20">20°</option><option value="30">30°</option><option value="45">45°</option><option value="60">60°</option></select>
       </label>
       <label class="chk"><select id="satlead"><option value="2">2 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option></select> ahead</label>
-      <button id="satids">Satellites…</button>
+      <button id="satids" title="NORAD catalogue numbers beyond the list below">Other satellites…</button>
     </div>
+    <div class="satcat" id="satcat"></div>
     <div class="table"><table id="satpass"><thead><tr>
       <th>When</th><th>Satellite</th><th class="num">Highest</th><th>Path</th><th>Visible</th>
     </tr></thead><tbody></tbody></table></div>
@@ -2375,7 +2383,7 @@ $('#frfavsave').addEventListener('click', () => {
 
 /* ---- satellites: positions, ground tracks and passes computed by the board ---- */
 const SAT_COL = '#ff5fb8';
-let sat = null, satAt = 0, satInView = false, satTimer = 0;
+let sat = null, satAt = 0, satInView = false, satTimer = 0, satHits = [];
 const satAlerted = new Set();
 const satNowMs = () => sat.now + (performance.now() - satAt);          /* the board's clock */
 function satPos(p) {
@@ -2394,7 +2402,7 @@ function satWhen(t) {
 const satTitle = p => p.k === 1 ? `${p.n} (${p.tr} sats)` : p.n;
 
 function satDraw(g, P, W, H, halo) {
-  satInView = false;
+  satInView = false; satHits = [];
   if (!sat || !sat.on) return;
   const nowS = satNowMs() / 1000;
   g.strokeStyle = SAT_COL;
@@ -2417,6 +2425,7 @@ function satDraw(g, P, W, H, halo) {
       if (!inside) continue;
       satInView = true;
       g.fillStyle = p.lit ? '#fff' : '#777'; g.beginPath(); g.arc(x, y, 2.2, 0, 2 * Math.PI); g.fill();
+      satHits.push([x, y, p]);
       if (!trains.has(p.l)) { trains.add(p.l); frText(g, 'Starlink ' + p.l, x + 6, y + 9, c, halo); }
       continue;
     }
@@ -2425,6 +2434,7 @@ function satDraw(g, P, W, H, halo) {
       satInView = true;
       g.strokeStyle = c; g.lineWidth = 3; g.beginPath(); g.moveTo(x - 10, y); g.lineTo(x + 10, y); g.stroke();
       g.fillStyle = c; g.fillRect(x - 3.5, y - 3.5, 7, 7);
+      satHits.push([x, y, p]);
       frText(g, lb, x + 8, y + 10, c, halo);
     } else if (p.el > 0) {                            /* above your horizon, off the map: arrow on the edge */
       const cx = W / 2, cy = H / 2, vx = x - cx, vy = y - cy, len = Math.hypot(vx, vy);
@@ -2449,6 +2459,10 @@ function satTable() {
       <td>${p.vis ? `<span class="satvis">${satHM(p.v0)}–${satHM(p.v1)}</span>, from ${frCompass(p.vaz0)} to ${frCompass(p.vaz1)}, up to ${Math.round(p.vmax)}°`
                    : 'no <span class="dim">(daylight or Earth\'s shadow)</span>'}</td></tr>`).join('')
     : `<tr><td colspan="5" class="empty">${!sat.on ? 'Satellites are off.' : sat.computed ? 'No passes above 10° in the next 30 hours.' : (sat.msg || 'Waiting for the orbits…')}</td></tr>`;
+  const cat = sat.cat || [];
+  if ($('#satcat').childElementCount !== cat.length)
+    $('#satcat').innerHTML = cat.map((c, i) => `<label class="chk" title="NORAD ${c.id}"><input type="checkbox" data-i="${i}"> ${esc(c.n)} <span>${esc(c.d)}</span></label>`).join('');
+  $('#satcat').querySelectorAll('input').forEach(b => { b.checked = !!(sat.pick & (1 << b.dataset.i)); });
   const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
   $('#saton').checked = sat.on; $('#satsl').checked = sat.starlink; $('#satal').checked = sat.alerts;
   set('#satel', sat.min_el); set('#satlead', sat.lead);
@@ -2487,8 +2501,13 @@ $('#satsl').addEventListener('change', e => satOp('starlink&on=' + (e.target.che
 $('#satal').addEventListener('change', e => satOp('satalert&on=' + (e.target.checked ? 1 : 0), e.target.checked ? 'Pass alerts on' : 'Pass alerts off'));
 $('#satel').addEventListener('change', e => satOp('satel&v=' + e.target.value, 'Saved'));
 $('#satlead').addEventListener('change', e => satOp('satlead&v=' + e.target.value, 'Saved'));
+$('#satcat').addEventListener('change', () => {
+  let m = 0;
+  $('#satcat').querySelectorAll('input').forEach(b => { if (b.checked) m |= 1 << b.dataset.i; });
+  satOp('satpick&v=' + m, 'Saved – downloading orbits');
+});
 $('#satids').addEventListener('click', () => {
-  const v = prompt('NORAD catalogue numbers to track, comma separated (up to 8).\n25544 = ISS, 48274 = Tiangong (CSS), 20580 = Hubble.\nFind others on celestrak.org.', sat ? sat.ids : '');
+  const v = prompt('Other satellites to track: NORAD catalogue numbers, comma separated\n(16 objects at most, together with the ticked ones). Find them on celestrak.org.', sat ? sat.ids : '');
   if (v === null) return;
   satOp('satids&v=' + encodeURIComponent(v.replace(/[^0-9,]/g, '')).replace(/%2C/gi, ','), 'Saved – downloading orbits');
 });
@@ -2562,6 +2581,48 @@ frCv.addEventListener('pointerup', e => {
   for (const [x, y, hex] of frHits) { const dd = Math.hypot(x - mx, y - my); if (dd < bd) { bd = dd; best = hex; } }
   frSelect(best);
 });
+/* hover tooltip: the nearest aircraft or satellite under the mouse */
+function satNext(id) {
+  const now = satNowMs() / 1000, ps = (sat.passes || []).filter(q => q.id === id && q.los > now);
+  return ps.find(q => q.vis) || ps[0];
+}
+function frTip(mx, my) {
+  const tip = $('#frtip');
+  let best = null, bd = 14, isSat = false;
+  for (const [x, y, hex] of frHits) { const d = Math.hypot(x - mx, y - my); if (d < bd) { bd = d; best = hex; } }
+  for (const [x, y, p] of satHits) { const d = Math.hypot(x - mx, y - my); if (d < bd) { bd = d; best = p; isSat = true; } }
+  if (!best) { tip.style.display = 'none'; return; }
+  let h;
+  if (isSat) {
+    const p = best, q = satNext(p.id), v = Math.sqrt(398600.4 / (6371 + p.alt));
+    const c = (sat.cat || []).find(c => c.id === p.id);
+    h = `<b>${esc(p.n)}</b> <span class="dim">#${p.id}</span>`
+      + (c ? `<br><span class="dim">${esc(c.d)}</span>` : p.k === 1 ? `<br><span class="dim">Starlink, launched ${esc(p.l)}</span>` : '')
+      + `<br>${Math.round(p.alt)} km high · ${v.toFixed(1)} km/s · ${p.lit ? 'sunlit' : 'in shadow'}`
+      + (p.el > 0 ? `<br><b>above you</b>: ${Math.round(p.el)}° ${frCompass(p.az)}` : '')
+      + (q ? `<br>${q.vis ? 'Visible' : 'Next pass'} ${satWhen(q.vis ? q.v0 : q.aos)}, up to ${Math.round(q.vis ? q.vmax : q.max)}°` : '');
+  } else {
+    const a = fr.ac.find(x => x.hex === best);
+    if (!a) { tip.style.display = 'none'; return; }
+    h = `<b>${esc(frName(a))}</b>${a.t ? ` <span class="dim">${esc(a.t)}</span>` : ''}`
+      + (a.al ? `<br>${esc(a.al)}` : '')
+      + `<br>${frAlt(a)} · ${a.gs} kt${a.trk === null ? '' : ' · ' + Math.round(a.trk) + '°'}`
+      + `<br>${a.d.toFixed(1)} km ${frCompass(a.b)}${a.sq && a.em ? ` · <span class="bad">squawk ${esc(a.sq)}</span>` : ''}`;
+  }
+  tip.className = 'frtip' + (isSat ? ' sat' : '');
+  tip.innerHTML = h;
+  tip.style.display = 'block';
+  const W = frCv.clientWidth, H = frCv.clientHeight, tw = tip.offsetWidth, th = tip.offsetHeight;
+  tip.style.left = (mx + 14 + tw > W ? mx - 14 - tw : mx + 14) + 'px';
+  tip.style.top = Math.max(4, Math.min(H - th - 4, my - th / 2)) + 'px';
+}
+frCv.addEventListener('pointermove', e => {
+  if (frDrag && frDrag.moved) { $('#frtip').style.display = 'none'; return; }
+  if (e.pointerType === 'touch') return;
+  const r = frCv.getBoundingClientRect();
+  frTip(e.clientX - r.left, e.clientY - r.top);
+});
+frCv.addEventListener('pointerleave', () => { $('#frtip').style.display = 'none'; });
 frCv.addEventListener('pointercancel', () => { frDrag = null; frCv.classList.remove('drag'); });
 frCv.addEventListener('wheel', e => {
   e.preventDefault();

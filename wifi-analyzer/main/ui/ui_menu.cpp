@@ -58,6 +58,7 @@ static const tile_def_t TILES[] = {
 #define TILE_COUNT (int)(sizeof(TILES) / sizeof(TILES[0]))
 
 static lv_obj_t *s_values[TILE_COUNT];
+static lv_obj_t *s_fl_stop; /* stop button on the Flight radar tile, shown while it runs */
 /* Category body container per tile: tiles with the same category share one, so
    collapsing the header hides exactly those tiles. nullptr before the layout
    is built. */
@@ -74,6 +75,14 @@ static lv_obj_t *s_collapse_all_btn;
 static void on_menu_delete(lv_event_t *e)
 {
     s_scroll_y = lv_obj_get_scroll_y((lv_obj_t *)lv_event_get_user_data(e));
+}
+
+static void on_fl_stop(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    ui_flights_kill();
+    lv_obj_add_flag(s_fl_stop, LV_OBJ_FLAG_HIDDEN);
+    ui_toast("Flight radar stopped", UI_COL_GOOD);
 }
 
 static void on_tile_clicked(lv_event_t *e)
@@ -268,6 +277,10 @@ static void update(lv_timer_t *)
         case UI_SCR_FLIGHTS: {
             flights_status_t st;
             flights_status(&st);
+            if (s_fl_stop) {
+                if (st.running) lv_obj_remove_flag(s_fl_stop, LV_OBJ_FLAG_HIDDEN);
+                else lv_obj_add_flag(s_fl_stop, LV_OBJ_FLAG_HIDDEN);
+            }
             if (!st.running) set_value(i, dim, "%s", st.have_loc ? "off" : "adsb.lol");
             else if (st.updated_us) set_value(i, UI_COL_GOOD, "%d aircraft", st.count);
             else if (st.locating) set_value(i, UI_COL_ACCENT, "locating");
@@ -342,6 +355,7 @@ lv_obj_t *ui_menu_create(void)
     lv_obj_set_style_pad_column(content, GAP, 0);
 
     s_collapse_all_btn = nullptr;
+    s_fl_stop = nullptr;
     for (int i = 0; i < MAX_CATS; i++) s_cat_arrow[i] = nullptr;
     for (int i = 0; i < TILE_COUNT; i++) {
         s_values[i] = nullptr;
@@ -415,6 +429,27 @@ lv_obj_t *ui_menu_create(void)
         lv_label_set_long_mode(s_values[i], LV_LABEL_LONG_DOT);
         lv_obj_set_width(s_values[i], tile_w - 16);
         lv_obj_align(s_values[i], LV_ALIGN_BOTTOM_LEFT, 0, -5);
+
+        if (TILES[i].target == UI_SCR_FLIGHTS && !TILES[i].disabled) {
+            /* kill switch, in case the radar ever bogs the board down */
+            lv_obj_t *b = lv_button_create(tile);
+            lv_obj_remove_style_all(b);
+            lv_obj_set_size(b, 30, 30);
+            lv_obj_align(b, LV_ALIGN_RIGHT_MID, 4, 0);
+            lv_obj_set_style_bg_color(b, UI_COL_BAD, 0);
+            lv_obj_set_style_bg_opa(b, LV_OPA_20, 0);
+            lv_obj_set_style_bg_opa(b, LV_OPA_60, LV_STATE_PRESSED);
+            lv_obj_set_style_border_color(b, UI_COL_BAD, 0);
+            lv_obj_set_style_border_width(b, 1, 0);
+            lv_obj_set_style_radius(b, UI_RADIUS, 0);
+            lv_obj_set_ext_click_area(b, 6);
+            lv_obj_t *bi = ui_label(b, &lv_font_montserrat_12, UI_COL_BAD, LV_SYMBOL_STOP);
+            lv_obj_center(bi);
+            lv_obj_add_event_cb(b, on_fl_stop, LV_EVENT_CLICKED, nullptr);
+            lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_width(s_values[i], tile_w - 16 - 30);
+            s_fl_stop = b;
+        }
     }
     s_cat_count = cat_idx + 1;
 

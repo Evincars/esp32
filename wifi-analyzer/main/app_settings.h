@@ -59,7 +59,9 @@ typedef struct {
     bool sat_alerts;        /* toast before a visible pass */
     uint8_t sat_min_el;     /* alert only for passes at least this high, degrees */
     uint8_t sat_lead_min;   /* alert this many minutes before the pass */
-    char sat_ids[48];       /* NORAD catalogue numbers, comma separated */
+    char sat_ids[48];       /* extra NORAD catalogue numbers, comma separated */
+    /* (appended later) */
+    uint32_t sat_pick;      /* bit N = SAT_CATALOG[N] (sats.cpp) is tracked */
 } app_settings_t;
 
 /* capture_target values */

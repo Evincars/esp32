@@ -82,14 +82,17 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   Needs about 2 MB of free PSRAM and a few KB of internal RAM; if either is short, the screen and the web tab say
   so and offer to stop the features that are using it. Map tile, TLS, watch list and alert ideas from
   [OWLOS-FLIGHT-RADAR](https://github.com/KirinDenis/OWLOS-FLIGHT-RADAR) (MIT).
-- **Satellites on the radar map** - the ISS, Tiangong and Hubble by default (any NORAD numbers can be listed) plus
+- **Satellites on the radar map** - pick from a built-in list (ISS, Tiangong, Hubble, BlueWalker 3 and Envisat on by
+  default; Terra, Aqua, Landsat 9, Meteor-M2 3 and NOAA 20 one tap away; any other NORAD numbers can be added) plus
   the Starlink "trains" launched in the last 30 days, drawn on the same map in real time with the ground tracks of
   the listed objects and edge arrows for those above your horizon but off the map. Mean elements come from
   [CelesTrak](https://celestrak.org) (no key) twice a day and are cached under `/sdcard/sats/`; positions and passes
   are computed on the board with SGP4 (`main/sgp4.*`, checked against python-sgp4 and Skyfield). The overflight
   sheet / web table lists the passes of the next 30 h and marks the **visible** ones (satellite in sunlight, your
   sky dark, above 10°); an alert pops up on any screen and in the browser a few minutes before a visible pass
-  higher than the threshold you set (the radar task is started once for that when the board is online).
+  higher than the threshold you set (the radar task is started once for that when the board is online). Tap a
+  satellite on the display for its card (height, speed, sunlit, next pass); in the browser hovering an aircraft or a
+  satellite shows a tooltip. The Flight radar tile on the dashboard has a stop button while the radar task runs.
 - **Browser file manager** - the HTTP dashboard's **SD card files** section lists the card at `/sdcard` with
   a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads use a plain `POST` body so
   very large files (gigabytes on a 256 GB card) stream through without ever living in RAM.
@@ -218,5 +221,6 @@ All `GET`, served by the dashboard: `/api/status`, `/api/aps`, `/api/hosts`, `/a
 (nearest first, with the predicted closest approach, airline `al`, watch-list hit `w`, turn rate `tr`); `r`/`c` are
 the radius and centre the browser view needs. `POST /api/flights?op=locate|refresh|set&lat=&lon=|key&key=|
 interval&s=|style&s=|zone&km=|gnd&on=|alerts&on=|watch&v=|fav_add&name=[&lat=&lon=]|fav_del&i=|fav_use&i=|
-sat&on=|starlink&on=|satalert&on=|satel&v=|satlead&v=|satids&v=` controls it. `GET /api/sats` returns satellite
-positions (with their drift per second), ground tracks and the upcoming passes (Unix times). Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.
+sat&on=|starlink&on=|satalert&on=|satel&v=|satlead&v=|satpick&v=<bitmask>|satids&v=` controls it. `GET /api/sats` returns satellite
+positions (with their drift per second), ground tracks, the upcoming passes (Unix times) and the built-in list
+(`cat`, with the ticked ones in the `pick` bitmask). Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.

@@ -47,6 +47,7 @@ static struct {
     int n;
     int64_t fetched_us;
     uint32_t sel;   /* selected ICAO, 0 = none */
+    uint32_t sel_sat; /* selected satellite (NORAD), 0 = none */
     int zoom, style;
     bool view_changed;
     uint32_t zoom_tick; /* tick of the last zoom change, 0 = saved */
@@ -305,7 +306,69 @@ static void draw_text(lv_layer_t *layer, int32_t x, int32_t y, const char *txt, 
     lv_draw_label(layer, &d, &a);
 }
 
-/* ---------------- satellites on the map ---------------- */
+/* ---------------- the map scene ---------------- */
+/* LVGL renders the screen in 20-line strips and calls the overlay's draw
+   callback once per strip. Projecting 200 aircraft (double maths, done in
+   software on this chip) and the satellite tracks in every strip took the
+   whole LVGL core. So the scene is projected once (redraw() marks it stale,
+   the first strip that draws rebuilds it) and each strip only draws what
+   crosses it. Coordinates are relative to the overlay's top-left corner. */
+
+enum { SC_VEC = 1, SC_ARROW = 2, SC_SEL = 4, SC_WATCH = 8, SC_LABEL = 16, SC_CPA = 32 };
+typedef struct {
+    uint32_t icao;
+    int16_t x, y, vx, vy, cx, cy;
+    float trk;
+    lv_color_t col;
+    uint8_t fl;
+    char label[28];
+} sc_ac_t;
+
+enum { SS_BODY, SS_DOT, SS_EDGE };
+typedef struct {
+    int16_t x, y;            /* position (edge markers: the tip area) */
+    int16_t t[6];            /* edge marker triangle */
+    int16_t lx, ly;          /* label */
+    lv_color_t col;
+    uint8_t kind;
+    bool sel;
+    uint32_t norad;
+    char label[24];
+} sc_sat_t;
+
+typedef struct {
+    int16_t x0, y0, x1, y1;
+    bool past;
+} sc_seg_t;
+
+#define SC_SEG_MAX (SAT_TRACK_MAX * SAT_TRACK_N)
+
+static struct {
+    bool dirty, have;
+    int16_t hx, hy, zone_r;
+    int nring;
+    int16_t ring_r[4];
+    char ring_lb[4][12];
+    sc_ac_t *ac; /* FL_MAX, PSRAM */
+    int nac;
+    sc_sat_t *sat; /* SAT_MAX, PSRAM */
+    int nsat;
+    sc_seg_t *seg; /* SC_SEG_MAX, PSRAM */
+    int nseg;
+} SC EXT_RAM_BSS_ATTR;
+
+static bool s_sats_in_view; /* something fast is on screen: redraw more often */
+
+static void redraw(void)
+{
+    SC.dirty = true;
+    if (S.overlay) lv_obj_invalidate(S.overlay);
+}
+
+static int16_t c16(double v)
+{
+    return (int16_t)std::clamp(lround(v), -30000L, 30000L);
+}
 
 static int64_t unix_ms(void)
 {
@@ -314,11 +377,14 @@ static int64_t unix_ms(void)
     return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
 
-/* "ISS (ZARYA)" -> "ISS", "CSS (TIANHE)" -> "CSS" */
+/* "ISS (ZARYA)" -> "ISS", "NOAA 20 (JPSS-1)" -> "NOAA 20" */
 static void sat_short(const char *name, char *b, size_t n)
 {
     size_t k = 0;
-    for (const char *c = name; *c && *c != ' ' && *c != '(' && k + 1 < n; c++) b[k++] = *c;
+    for (const char *c = name; *c && k + 1 < n; c++) {
+        if (*c == '(' || (*c == ' ' && c[1] == '(')) break;
+        b[k++] = *c;
+    }
     b[k] = 0;
 }
 
@@ -331,8 +397,7 @@ static void sat_now(const sat_pos_t &p, double dt, double *lat, double *lon)
     *lon = lo > 180 ? lo - 360 : lo < -180 ? lo + 360 : lo;
 }
 
-/* Liang-Barsky: cuts a segment to a rectangle; false when it misses it (keeps
-   the coordinates small: a 30 s track step is ~20000 px at zoom 13) */
+/* Liang-Barsky: cuts a segment to a rectangle; false when it misses it */
 static bool clip_seg(double &x0, double &y0, double &x1, double &y1, double xmin, double ymin, double xmax, double ymax)
 {
     double t0 = 0, t1 = 1, dx = x1 - x0, dy = y1 - y0;
@@ -359,144 +424,123 @@ static bool clip_seg(double &x0, double &y0, double &x1, double &y1, double xmin
     return true;
 }
 
-static bool s_sats_in_view; /* something fast is on screen: redraw every tick */
-
-static void draw_sats(lv_layer_t *layer, const lv_area_t &area, double ox, double oy, int z)
+static void build_sats(double ox, double oy, int z)
 {
+    SC.nsat = SC.nseg = 0;
     s_sats_in_view = false;
-    if (!g_settings.sat_on || !S.sats || !S.trk) return;
+    if (!g_settings.sat_on || !S.sats || !S.trk || !SC.sat || !SC.seg) return;
     lv_color_t sc = lv_color_hex(SAT_COL), dim = lv_color_mix(sc, lv_color_hex(0x30343a), 120);
     auto proj = [&](double lat, double lon, double *x, double *y) {
         map_world_px(lat, lon, z, x, y);
-        *x += area.x1 - ox;
-        *y += area.y1 - oy;
+        *x -= ox;
+        *y -= oy;
     };
     int64_t now_ms = unix_ms();
 
     /* ground tracks of the listed objects: faint behind, brighter ahead */
-    lv_draw_line_dsc_t d;
-    lv_draw_line_dsc_init(&d);
-    d.color = sc;
-    d.round_start = d.round_end = 1;
     for (int t = 0; t < S.ntrk; t++) {
         const sat_track_t &tr = S.trk[t];
-        for (int k = 1; k < tr.n; k++) {
+        for (int k = 1; k < tr.n && SC.nseg < SC_SEG_MAX; k++) {
             if (fabsf(tr.pt[k][1] - tr.pt[k - 1][1]) > 180) continue; /* antimeridian */
             double x0, y0, x1, y1;
             proj(tr.pt[k - 1][0], tr.pt[k - 1][1], &x0, &y0);
             proj(tr.pt[k][0], tr.pt[k][1], &x1, &y1);
-            if (!clip_seg(x0, y0, x1, y1, area.x1 - 4, area.y1 - 4, area.x2 + 4, area.y2 + 4)) continue;
-            bool past = (tr.t0 + (int64_t)k * SAT_TRACK_STEP) * 1000 < now_ms;
-            d.opa = past ? LV_OPA_30 : LV_OPA_70;
-            d.width = past ? 1 : 2;
-            d.p1.x = (int32_t)lround(x0);
-            d.p1.y = (int32_t)lround(y0);
-            d.p2.x = (int32_t)lround(x1);
-            d.p2.y = (int32_t)lround(y1);
-            lv_draw_line(layer, &d);
+            if (!clip_seg(x0, y0, x1, y1, -4, -4, MAP_W + 4, MAP_H + 4)) continue;
+            SC.seg[SC.nseg++] = {c16(x0), c16(y0), c16(x1), c16(y1),
+                                 (tr.t0 + (int64_t)k * SAT_TRACK_STEP) * 1000 < now_ms};
         }
     }
 
     double dt = (now_ms - S.sats_ms) / 1000.0;
     const char *labelled[8];
     int nlab = 0;
-    lv_draw_rect_dsc_t r;
-    lv_draw_rect_dsc_init(&r);
-    for (int i = 0; i < S.nsats; i++) {
+    for (int i = 0; i < S.nsats && SC.nsat < SAT_MAX; i++) {
         const sat_pos_t &p = S.sats[i];
         double lat, lon, x, y;
         sat_now(p, dt, &lat, &lon);
         proj(lat, lon, &x, &y);
-        bool in = x >= area.x1 - 10 && x <= area.x2 + 10 && y >= area.y1 - 10 && y <= area.y2 + 10;
-        lv_color_t c = p.sunlit ? sc : dim;
-        int32_t X = (int32_t)lround(std::clamp(x, -30000.0, 30000.0)), Y = (int32_t)lround(std::clamp(y, -30000.0, 30000.0));
+        bool in = x >= -10 && x <= MAP_W + 10 && y >= -10 && y <= MAP_H + 10;
+        bool sel = S.sel_sat == p.norad;
+        sc_sat_t s = {};
+        s.col = p.sunlit ? sc : dim;
+        s.norad = p.norad;
+        s.sel = sel;
+        s.x = c16(x);
+        s.y = c16(y);
         if (p.kind == SAT_K_STARLINK) {
             if (!in) continue;
             s_sats_in_view = true;
-            r.bg_color = p.sunlit ? lv_color_white() : dim;
-            r.radius = LV_RADIUS_CIRCLE;
-            lv_area_t a = {X - 2, Y - 2, X + 2, Y + 2};
-            lv_draw_rect(layer, &r, &a);
+            s.kind = SS_DOT;
+            if (!p.sunlit) s.col = dim;
+            else s.col = lv_color_white();
             bool seen = false;
             for (int k = 0; k < nlab && !seen; k++) seen = !strcmp(labelled[k], p.launch);
-            if (!seen && nlab < 8) {
-                labelled[nlab++] = p.launch;
-                draw_text(layer, X + 5, Y + 2, "Starlink train", c);
+            if ((!seen && nlab < 8) || sel) {
+                if (!seen && nlab < 8) labelled[nlab++] = p.launch;
+                snprintf(s.label, sizeof(s.label), "Starlink train");
+                s.lx = s.x + 5;
+                s.ly = s.y + 2;
             }
+            SC.sat[SC.nsat++] = s;
             continue;
         }
-        char nm[12], lb[24];
+        char nm[16];
         sat_short(p.name, nm, sizeof(nm));
-        if (p.el > 0) snprintf(lb, sizeof(lb), "%s %d\xC2\xB0", nm, (int)p.el);
-        else snprintf(lb, sizeof(lb), "%s", nm);
+        if (p.el > 0) snprintf(s.label, sizeof(s.label), "%s %d\xC2\xB0", nm, (int)p.el);
+        else snprintf(s.label, sizeof(s.label), "%s", nm);
         if (in) {
-            /* body and solar panels */
             s_sats_in_view = true;
-            lv_draw_line_dsc_t pl;
-            lv_draw_line_dsc_init(&pl);
-            pl.color = c;
-            pl.width = 3;
-            pl.p1.x = X - 9;
-            pl.p1.y = Y;
-            pl.p2.x = X + 9;
-            pl.p2.y = Y;
-            lv_draw_line(layer, &pl);
-            r.bg_color = c;
-            r.radius = 1;
-            lv_area_t a = {X - 3, Y - 3, X + 3, Y + 3};
-            lv_draw_rect(layer, &r, &a);
-            draw_text(layer, X + 6, Y + 4, lb, c);
+            s.kind = SS_BODY;
+            s.lx = s.x + 6;
+            s.ly = s.y + 4;
+            SC.sat[SC.nsat++] = s;
         } else if (p.el > 0) {
             /* above your horizon but off the map: a marker on the edge, pointing at it */
-            double cx = (area.x1 + area.x2) / 2.0, cy = (area.y1 + area.y2) / 2.0, vx = x - cx, vy = y - cy;
+            double cx = MAP_W / 2.0, cy = MAP_H / 2.0, vx = x - cx, vy = y - cy;
             double len = sqrt(vx * vx + vy * vy);
             if (len < 1) continue;
-            double kx = vx ? ((vx > 0 ? area.x2 - 10 : area.x1 + 10) - cx) / vx : 1e9;
-            double ky = vy ? ((vy > 0 ? area.y2 - 10 : area.y1 + 10) - cy) / vy : 1e9;
+            double kx = vx ? ((vx > 0 ? MAP_W - 10 : 10) - cx) / vx : 1e9;
+            double ky = vy ? ((vy > 0 ? MAP_H - 10 : 10) - cy) / vy : 1e9;
             double k = std::min(fabs(kx), fabs(ky));
             double ex = cx + vx * k, ey = cy + vy * k, ux = vx / len, uy = vy / len;
-            lv_draw_triangle_dsc_t tr;
-            lv_draw_triangle_dsc_init(&tr);
-            tr.bg_color = c;
-            tr.bg_opa = LV_OPA_COVER;
-            tr.p[0].x = (int32_t)lround(ex + ux * 7);
-            tr.p[0].y = (int32_t)lround(ey + uy * 7);
-            tr.p[1].x = (int32_t)lround(ex - uy * 5);
-            tr.p[1].y = (int32_t)lround(ey + ux * 5);
-            tr.p[2].x = (int32_t)lround(ex + uy * 5);
-            tr.p[2].y = (int32_t)lround(ey - ux * 5);
-            lv_draw_triangle(layer, &tr);
-            int32_t lx = std::clamp((int32_t)lround(ex - ux * 14) - 24, area.x1 + 2, area.x2 - 62);
-            int32_t ly = std::clamp((int32_t)lround(ey - uy * 14) - 6, area.y1 + 14, area.y2 - 26);
-            draw_text(layer, lx, ly, lb, c);
+            s.kind = SS_EDGE;
+            s.x = c16(ex);
+            s.y = c16(ey);
+            s.t[0] = c16(ex + ux * 7);
+            s.t[1] = c16(ey + uy * 7);
+            s.t[2] = c16(ex - uy * 5);
+            s.t[3] = c16(ey + ux * 5);
+            s.t[4] = c16(ex + uy * 5);
+            s.t[5] = c16(ey - ux * 5);
+            s.lx = (int16_t)std::clamp((int)lround(ex - ux * 14) - 24, 2, MAP_W - 64);
+            s.ly = (int16_t)std::clamp((int)lround(ey - uy * 14) - 6, 14, MAP_H - 26);
+            SC.sat[SC.nsat++] = s;
         }
     }
 }
 
-static void on_overlay_draw(lv_event_t *e)
+static void build_scene(void)
 {
-    lv_layer_t *layer = lv_event_get_layer(e);
-    lv_obj_t *obj = (lv_obj_t *)lv_event_get_target(e);
-    lv_area_t area;
-    lv_obj_get_coords(obj, &area);
-
+    SC.dirty = false;
+    SC.have = false;
+    SC.nac = SC.nsat = SC.nseg = 0;
     double ox, oy;
     int z;
-    if (!view_origin(&ox, &oy, &z)) return;
+    if (!SC.ac || !view_origin(&ox, &oy, &z)) return;
     flights_status_t st;
     flights_status(&st);
     if (!st.have_loc) return;
+    SC.have = true;
 
-    auto project = [&](double lat, double lon, int32_t *sx, int32_t *sy) {
-        double x, y;
-        map_world_px(lat, lon, z, &x, &y);
-        *sx = area.x1 + (int32_t)lround(x - ox);
-        *sy = area.y1 + (int32_t)lround(y - oy);
+    auto project = [&](double lat, double lon, double *sx, double *sy) {
+        map_world_px(lat, lon, z, sx, sy);
+        *sx -= ox;
+        *sy -= oy;
     };
-
-    /* range rings around you */
-    int32_t hx, hy;
+    double hx, hy;
     project(st.lat, st.lon, &hx, &hy);
+    SC.hx = c16(hx);
+    SC.hy = c16(hy);
     double px_per_km = 1000.0 / map_m_per_px(st.lat, z);
     static const int STEPS[] = {1, 2, 5, 10, 20, 50, 100, 200, 500};
     int step = STEPS[8];
@@ -505,120 +549,290 @@ static void on_overlay_draw(lv_event_t *e)
             step = s;
             break;
         }
-    lv_color_t ringc = light_map() ? lv_color_hex(0x5a6370) : UI_COL_ACCENT;
+    SC.nring = 0;
     for (int k = 1; k <= 4; k++) {
         int32_t r = (int32_t)(k * step * px_per_km);
         if (r > 300) break;
-        draw_ring(layer, hx, hy, r, ringc, LV_OPA_40, 1);
-        char b[12];
-        snprintf(b, sizeof(b), "%d km", k * step);
-        draw_text(layer, hx + 3, hy - r - 12, b, ringc);
+        SC.ring_r[SC.nring] = (int16_t)r;
+        snprintf(SC.ring_lb[SC.nring], sizeof(SC.ring_lb[0]), "%d km", k * step);
+        SC.nring++;
     }
-    /* your watch zone: the overflight list and the zone alerts use it */
-    if (g_settings.fl_zone_km) {
-        int32_t r = (int32_t)(g_settings.fl_zone_km * px_per_km);
-        if (r >= 6 && r < 600) {
-            lv_color_t zc = lv_color_hex(0xffb000);
-            draw_ring(layer, hx, hy, r, zc, LV_OPA_70, 2);
-            char b[16];
-            snprintf(b, sizeof(b), "zone %d km", g_settings.fl_zone_km);
-            draw_text(layer, hx - r * 7 / 10 - 30, hy + r * 7 / 10 + 2, b, zc);
-        }
-    }
-    /* you: crosshair */
-    lv_draw_line_dsc_t ld;
-    lv_draw_line_dsc_init(&ld);
-    ld.color = UI_COL_ACCENT;
-    ld.width = 2;
-    ld.p1.x = hx - 6; ld.p1.y = hy; ld.p2.x = hx + 6; ld.p2.y = hy;
-    lv_draw_line(layer, &ld);
-    ld.p1.x = hx; ld.p1.y = hy - 6; ld.p2.x = hx; ld.p2.y = hy + 6;
-    lv_draw_line(layer, &ld);
+    int32_t zr = g_settings.fl_zone_km ? (int32_t)(g_settings.fl_zone_km * px_per_km) : 0;
+    SC.zone_r = zr >= 6 && zr < 600 ? (int16_t)zr : 0;
 
-    draw_sats(layer, area, ox, oy, z);
+    build_sats(ox, oy, z);
 
     float dt = since_fetch_s();
     bool labels = g_settings.fl_labels && S.n <= LABEL_MAX;
-    lv_color_t txt = ink();
-
     for (int pass = 0; pass < 2; pass++) { /* selected aircraft last, on top */
-        for (int i = 0; i < S.n; i++) {
+        for (int i = 0; i < S.n && SC.nac < FL_MAX; i++) {
             const flight_t &f = S.list[i];
             bool sel = f.icao == S.sel;
             if ((pass == 1) != sel || hidden(f)) continue;
-            double lat, lon;
+            double lat, lon, x, y;
             float trk;
             dead_reckon(i, dt, &lat, &lon, &trk);
-            int32_t x, y;
             project(lat, lon, &x, &y);
-            if (x < area.x1 - 20 || x > area.x2 + 20 || y < area.y1 - 20 || y > area.y2 + 20) continue;
-            lv_color_t col = alt_color(f);
+            if (x < -20 || x > MAP_W + 20 || y < -20 || y > MAP_H + 20) continue;
+            sc_ac_t &a = SC.ac[SC.nac++];
+            a.icao = f.icao;
+            a.x = c16(x);
+            a.y = c16(y);
+            a.vx = a.cx = a.x;
+            a.vy = a.cy = a.y;
+            a.trk = trk;
+            a.col = alt_color(f);
+            a.fl = 0;
             bool watched = fl_watch_match(f, g_settings.fl_watch);
-
             if (f.has_track && !f.ground && f.gs_kt >= 30) {
                 /* where it will be in a minute (same path, glide included) */
-                double la2, lo2;
+                double la2, lo2, x2, y2;
                 dead_reckon(i, dt + VECTOR_S, &la2, &lo2);
-                int32_t x2, y2;
                 project(la2, lo2, &x2, &y2);
-                lv_draw_line_dsc_t v;
-                lv_draw_line_dsc_init(&v);
-                v.color = col;
-                v.width = 1;
-                v.opa = LV_OPA_70;
-                v.p1.x = x; v.p1.y = y; v.p2.x = x2; v.p2.y = y2;
-                lv_draw_line(layer, &v);
+                a.vx = c16(x2);
+                a.vy = c16(y2);
+                a.fl |= SC_VEC;
             }
-            if (watched && !sel) draw_ring(layer, x, y, 11, lv_color_hex(0xffb000), LV_OPA_COVER, 2);
+            if (f.has_track && !f.ground) a.fl |= SC_ARROW;
+            if (watched) a.fl |= SC_WATCH;
             if (sel) {
-                draw_ring(layer, x, y, 12, UI_COL_ACCENT, LV_OPA_COVER, 2);
-                if (f.cpa_s > 0) {
+                a.fl |= SC_SEL;
+                double t = f.cpa_s - dt;
+                if (f.cpa_s > 0 && t > 0) {
                     /* dashed line to the closest point of approach */
-                    double t = f.cpa_s - dt;
-                    if (t > 0) {
-                        double la2, lo2;
-                        double d = f.gs_kt * 0.514444 * std::min(t, 3600.0);
-                        double tr = f.track * M_PI / 180.0;
-                        la2 = lat + d * cos(tr) / 111320.0;
-                        lo2 = lon + d * sin(tr) / (111320.0 * cos(lat * M_PI / 180.0));
-                        int32_t x2, y2;
-                        project(la2, lo2, &x2, &y2);
-                        lv_draw_line_dsc_t v;
-                        lv_draw_line_dsc_init(&v);
-                        v.color = UI_COL_ACCENT;
-                        v.width = 1;
-                        v.dash_width = 4;
-                        v.dash_gap = 3;
-                        v.p1.x = x; v.p1.y = y; v.p2.x = x2; v.p2.y = y2;
-                        lv_draw_line(layer, &v);
-                        draw_ring(layer, x2, y2, 3, UI_COL_ACCENT, LV_OPA_COVER, 2);
-                    }
+                    double d = f.gs_kt * 0.514444 * std::min(t, 3600.0), tr = f.track * M_PI / 180.0, x2, y2;
+                    project(lat + d * cos(tr) / 111320.0, lon + d * sin(tr) / (111320.0 * cos(lat * M_PI / 180.0)), &x2,
+                            &y2);
+                    a.cx = c16(x2);
+                    a.cy = c16(y2);
+                    a.fl |= SC_CPA;
                 }
             }
-            if (f.has_track && !f.ground) {
-                draw_plane(layer, x, y, trk, col, sel);
-            } else {
-                lv_draw_rect_dsc_t r;
-                lv_draw_rect_dsc_init(&r);
-                r.bg_color = col;
-                r.radius = LV_RADIUS_CIRCLE;
-                lv_area_t a = {x - 3, y - 3, x + 3, y + 3};
-                lv_draw_rect(layer, &r, &a);
-            }
+            a.label[0] = 0;
             if (labels || sel || watched) {
-                char nb[10], ab[16], line[32];
+                char nb[10], ab[16];
                 fmt_alt(ab, sizeof(ab), f);
-                snprintf(line, sizeof(line), "%s %s", name_of(f, nb, sizeof(nb)), ab);
-                draw_text(layer, x + 8, y + 2, line, sel ? UI_COL_ACCENT : txt);
+                snprintf(a.label, sizeof(a.label), "%s %s", name_of(f, nb, sizeof(nb)), ab);
+                a.fl |= SC_LABEL;
             }
         }
     }
 }
 
+/* does the box (overlay-relative, inclusive) cross the strip being drawn? */
+static bool crosses(const lv_area_t &clip, const lv_area_t &area, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
+{
+    return area.x1 + x2 >= clip.x1 && area.x1 + x1 <= clip.x2 && area.y1 + y2 >= clip.y1 && area.y1 + y1 <= clip.y2;
+}
+
+/* does a circle outline (centre overlay-relative) pass through the strip? A
+   big ring fully around the strip would otherwise be masked pixel by pixel */
+static bool ring_crosses(const lv_area_t &clip, const lv_area_t &area, int32_t cx, int32_t cy, int32_t r, int32_t w)
+{
+    int64_t x = area.x1 + cx, y = area.y1 + cy;
+    int64_t nx = std::clamp<int64_t>(x, clip.x1, clip.x2) - x, ny = std::clamp<int64_t>(y, clip.y1, clip.y2) - y;
+    int64_t fx = std::max(llabs(clip.x1 - x), llabs(clip.x2 - x)), fy = std::max(llabs(clip.y1 - y), llabs(clip.y2 - y));
+    int64_t ro = r + w + 1, ri = std::max<int64_t>(0, r - w - 1);
+    return nx * nx + ny * ny <= ro * ro && fx * fx + fy * fy >= ri * ri;
+}
+
+static void on_overlay_draw(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_obj_t *obj = (lv_obj_t *)lv_event_get_target(e);
+    lv_area_t area;
+    lv_obj_get_coords(obj, &area);
+    if (SC.dirty) build_scene();
+    if (!SC.have) return;
+    const lv_area_t clip = layer->_clip_area;
+    const int32_t X = area.x1, Y = area.y1;
+    lv_color_t txt = ink();
+
+    /* range rings and your watch zone */
+    lv_color_t ringc = light_map() ? lv_color_hex(0x5a6370) : UI_COL_ACCENT;
+    for (int k = 0; k < SC.nring; k++) {
+        int32_t r = SC.ring_r[k];
+        if (ring_crosses(clip, area, SC.hx, SC.hy, r, 1)) draw_ring(layer, X + SC.hx, Y + SC.hy, r, ringc, LV_OPA_40, 1);
+        if (crosses(clip, area, SC.hx, SC.hy - r - 12, SC.hx + 60, SC.hy - r + 2))
+            draw_text(layer, X + SC.hx + 3, Y + SC.hy - r - 12, SC.ring_lb[k], ringc);
+    }
+    if (SC.zone_r) {
+        int32_t r = SC.zone_r;
+        lv_color_t zc = lv_color_hex(0xffb000);
+        if (ring_crosses(clip, area, SC.hx, SC.hy, r, 2))
+            draw_ring(layer, X + SC.hx, Y + SC.hy, r, zc, LV_OPA_70, 2);
+        int32_t lx = SC.hx - r * 7 / 10 - 30, ly = SC.hy + r * 7 / 10 + 2;
+        if (crosses(clip, area, lx, ly, lx + 90, ly + 14)) {
+            char b[16];
+            snprintf(b, sizeof(b), "zone %d km", g_settings.fl_zone_km);
+            draw_text(layer, X + lx, Y + ly, b, zc);
+        }
+    }
+    /* you: crosshair */
+    if (crosses(clip, area, SC.hx - 7, SC.hy - 7, SC.hx + 7, SC.hy + 7)) {
+        lv_draw_line_dsc_t ld;
+        lv_draw_line_dsc_init(&ld);
+        ld.color = UI_COL_ACCENT;
+        ld.width = 2;
+        ld.p1.x = X + SC.hx - 6; ld.p1.y = Y + SC.hy; ld.p2.x = X + SC.hx + 6; ld.p2.y = Y + SC.hy;
+        lv_draw_line(layer, &ld);
+        ld.p1.x = X + SC.hx; ld.p1.y = Y + SC.hy - 6; ld.p2.x = X + SC.hx; ld.p2.y = Y + SC.hy + 6;
+        lv_draw_line(layer, &ld);
+    }
+
+    /* satellites: tracks, then the objects */
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.color = lv_color_hex(SAT_COL);
+    for (int i = 0; i < SC.nseg; i++) {
+        const sc_seg_t &s = SC.seg[i];
+        if (!crosses(clip, area, std::min(s.x0, s.x1) - 2, std::min(s.y0, s.y1) - 2, std::max(s.x0, s.x1) + 2,
+                     std::max(s.y0, s.y1) + 2))
+            continue;
+        d.opa = s.past ? LV_OPA_30 : LV_OPA_70;
+        d.width = s.past ? 1 : 2;
+        d.p1.x = X + s.x0; d.p1.y = Y + s.y0; d.p2.x = X + s.x1; d.p2.y = Y + s.y1;
+        lv_draw_line(layer, &d);
+    }
+    lv_draw_rect_dsc_t r;
+    lv_draw_rect_dsc_init(&r);
+    for (int i = 0; i < SC.nsat; i++) {
+        const sc_sat_t &s = SC.sat[i];
+        if (s.kind == SS_DOT) {
+            if (crosses(clip, area, s.x - 2, s.y - 2, s.x + 2, s.y + 2)) {
+                r.bg_color = s.col;
+                r.radius = LV_RADIUS_CIRCLE;
+                lv_area_t a = {X + s.x - 2, Y + s.y - 2, X + s.x + 2, Y + s.y + 2};
+                lv_draw_rect(layer, &r, &a);
+            }
+        } else if (s.kind == SS_BODY) {
+            if (crosses(clip, area, s.x - 13, s.y - 13, s.x + 13, s.y + 13)) {
+                lv_draw_line_dsc_t pl;
+                lv_draw_line_dsc_init(&pl);
+                pl.color = s.col;
+                pl.width = 3;
+                pl.p1.x = X + s.x - 9; pl.p1.y = Y + s.y; pl.p2.x = X + s.x + 9; pl.p2.y = Y + s.y;
+                lv_draw_line(layer, &pl);
+                r.bg_color = s.col;
+                r.radius = 1;
+                lv_area_t a = {X + s.x - 3, Y + s.y - 3, X + s.x + 3, Y + s.y + 3};
+                lv_draw_rect(layer, &r, &a);
+                if (s.sel) draw_ring(layer, X + s.x, Y + s.y, 12, UI_COL_ACCENT, LV_OPA_COVER, 2);
+            }
+        } else {
+            if (crosses(clip, area, s.x - 8, s.y - 8, s.x + 8, s.y + 8)) {
+                lv_draw_triangle_dsc_t tr;
+                lv_draw_triangle_dsc_init(&tr);
+                tr.bg_color = s.col;
+                tr.bg_opa = LV_OPA_COVER;
+                for (int k = 0; k < 3; k++) {
+                    tr.p[k].x = X + s.t[2 * k];
+                    tr.p[k].y = Y + s.t[2 * k + 1];
+                }
+                lv_draw_triangle(layer, &tr);
+            }
+        }
+        if (s.label[0] && crosses(clip, area, s.lx, s.ly, s.lx + 90, s.ly + 14))
+            draw_text(layer, X + s.lx, Y + s.ly, s.label, s.sel ? UI_COL_ACCENT : s.col);
+    }
+
+    /* aircraft */
+    for (int i = 0; i < SC.nac; i++) {
+        const sc_ac_t &a = SC.ac[i];
+        bool sel = a.fl & SC_SEL;
+        int32_t bx1 = std::min({(int32_t)a.x - 14, (int32_t)a.vx, (int32_t)a.cx - 4});
+        int32_t by1 = std::min({(int32_t)a.y - 14, (int32_t)a.vy, (int32_t)a.cy - 4});
+        int32_t bx2 = std::max({(int32_t)a.x + (a.fl & SC_LABEL ? 100 : 14), (int32_t)a.vx, (int32_t)a.cx + 4});
+        int32_t by2 = std::max({(int32_t)a.y + 16, (int32_t)a.vy, (int32_t)a.cy + 4});
+        if (!crosses(clip, area, bx1, by1, bx2, by2)) continue;
+        int32_t x = X + a.x, y = Y + a.y;
+        if (a.fl & SC_VEC) {
+            lv_draw_line_dsc_t v;
+            lv_draw_line_dsc_init(&v);
+            v.color = a.col;
+            v.width = 1;
+            v.opa = LV_OPA_70;
+            v.p1.x = x; v.p1.y = y; v.p2.x = X + a.vx; v.p2.y = Y + a.vy;
+            lv_draw_line(layer, &v);
+        }
+        if ((a.fl & SC_WATCH) && !sel) draw_ring(layer, x, y, 11, lv_color_hex(0xffb000), LV_OPA_COVER, 2);
+        if (sel) {
+            draw_ring(layer, x, y, 12, UI_COL_ACCENT, LV_OPA_COVER, 2);
+            if (a.fl & SC_CPA) {
+                lv_draw_line_dsc_t v;
+                lv_draw_line_dsc_init(&v);
+                v.color = UI_COL_ACCENT;
+                v.width = 1;
+                v.dash_width = 4;
+                v.dash_gap = 3;
+                v.p1.x = x; v.p1.y = y; v.p2.x = X + a.cx; v.p2.y = Y + a.cy;
+                lv_draw_line(layer, &v);
+                draw_ring(layer, X + a.cx, Y + a.cy, 3, UI_COL_ACCENT, LV_OPA_COVER, 2);
+            }
+        }
+        if (a.fl & SC_ARROW) {
+            draw_plane(layer, x, y, a.trk, a.col, sel);
+        } else {
+            r.bg_color = a.col;
+            r.radius = LV_RADIUS_CIRCLE;
+            lv_area_t ar = {x - 3, y - 3, x + 3, y + 3};
+            lv_draw_rect(layer, &r, &ar);
+        }
+        if (a.fl & SC_LABEL) draw_text(layer, x + 8, y + 2, a.label, sel ? UI_COL_ACCENT : txt);
+    }
+}
+
 /* ---------------- selection card ---------------- */
+
+static void fmt_when(char *b, size_t n, int64_t t);
+static void fmt_hm(char *b, size_t n, int64_t t);
+
+/* the selected satellite: what it is, where, and its next pass */
+static bool update_sat_card(void)
+{
+    const sat_pos_t *p = nullptr;
+    for (int i = 0; i < S.nsats && !p; i++)
+        if (S.sats[i].norad == S.sel_sat) p = &S.sats[i];
+    if (!p) return false;
+    lv_obj_remove_flag(S.card, LV_OBJ_FLAG_HIDDEN);
+    const char *what = sats_describe(p->norad);
+    if (p->kind == SAT_K_STARLINK) lv_label_set_text_fmt(S.card_l1, "%s  launched %s", p->name, p->launch);
+    else lv_label_set_text_fmt(S.card_l1, "%s  #%lu  %s", p->name, (unsigned long)p->norad, what);
+    float v = sqrtf(398600.4f / (6371.0f + p->alt_km));
+    lv_label_set_text_fmt(S.card_l2, "alt %d km  %.1f km/s  %s", (int)p->alt_km, v,
+                          p->sunlit ? "in sunlight" : "in Earth's shadow");
+    if (p->el > 0) {
+        lv_label_set_text_fmt(S.card_l3, "Above you now: %d\xC2\xB0 high, look %s (%d\xC2\xB0)%s", (int)p->el,
+                              sats_compass(p->az), (int)p->az, p->sunlit ? "" : " - dark, not visible");
+        return true;
+    }
+    sat_pass_t ps[SAT_PASS_MAX];
+    int n = sats_passes(ps, SAT_PASS_MAX);
+    const sat_pass_t *nx = nullptr, *nv = nullptr;
+    for (int i = 0; i < n; i++) {
+        bool same = p->kind == SAT_K_STARLINK ? ps[i].kind == SAT_K_STARLINK && strstr(ps[i].name, p->launch)
+                                               : ps[i].norad == p->norad;
+        if (!same) continue;
+        if (!nx) nx = &ps[i];
+        if (!nv && ps[i].visible) nv = &ps[i];
+    }
+    char w1[24], w2[24];
+    if (nv) {
+        fmt_when(w1, sizeof(w1), nv->vis_start);
+        lv_label_set_text_fmt(S.card_l3, "Visible %s, up to %d\xC2\xB0, %s to %s", w1, (int)nv->vis_max_el,
+                              sats_compass(nv->vis_az0), sats_compass(nv->vis_az1));
+    } else if (nx) {
+        fmt_when(w2, sizeof(w2), nx->aos);
+        lv_label_set_text_fmt(S.card_l3, "Next pass %s, max %d\xC2\xB0 (not visible)", w2, (int)nx->max_el);
+    } else {
+        lv_label_set_text(S.card_l3, "Below your horizon, no pass above 10\xC2\xB0 in 30 h");
+    }
+    return true;
+}
 
 static void update_card(void)
 {
+    if (S.sel_sat && update_sat_card()) return;
     const flight_t *f = S.sel ? find_sel() : nullptr;
     if (!f) {
         lv_obj_add_flag(S.card, LV_OBJ_FLAG_HIDDEN);
@@ -649,31 +863,34 @@ static void update_card(void)
     }
 }
 
+/* tap: the nearest aircraft or satellite drawn in the current scene */
 static void pick_at(lv_obj_t *obj, lv_point_t p)
 {
     lv_area_t area;
     lv_obj_get_coords(obj, &area);
-    double ox, oy;
-    int z;
-    if (!view_origin(&ox, &oy, &z)) return;
-    float dt = since_fetch_s();
-    int best = -1;
+    int32_t px = p.x - area.x1, py = p.y - area.y1;
     int32_t best_d2 = HIT_PX * HIT_PX;
-    for (int i = 0; i < S.n; i++) {
-        if (hidden(S.list[i])) continue;
-        double lat, lon, x, y;
-        dead_reckon(i, dt, &lat, &lon);
-        map_world_px(lat, lon, z, &x, &y);
-        int32_t dx = area.x1 + (int32_t)lround(x - ox) - p.x, dy = area.y1 + (int32_t)lround(y - oy) - p.y;
-        int32_t d2 = dx * dx + dy * dy;
+    uint32_t icao = 0, norad = 0;
+    for (int i = 0; i < SC.nac; i++) {
+        int32_t dx = SC.ac[i].x - px, dy = SC.ac[i].y - py, d2 = dx * dx + dy * dy;
         if (d2 < best_d2) {
             best_d2 = d2;
-            best = i;
+            icao = SC.ac[i].icao;
+            norad = 0;
         }
     }
-    S.sel = best >= 0 ? S.list[best].icao : 0;
+    for (int i = 0; i < SC.nsat; i++) {
+        int32_t dx = SC.sat[i].x - px, dy = SC.sat[i].y - py, d2 = dx * dx + dy * dy;
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            norad = SC.sat[i].norad;
+            icao = 0;
+        }
+    }
+    S.sel = icao;
+    S.sel_sat = norad;
     update_card();
-    lv_obj_invalidate(S.overlay);
+    redraw();
 }
 
 /* After the view moved: ask adsb.lol again only if it now shows more than the
@@ -718,7 +935,7 @@ static void on_overlay_event(lv_event_t *e)
         s_view.lon = lon > 180 ? lon - 360 : lon < -180 ? lon + 360 : lon;
         set_panned(true);
         place_image();
-        lv_obj_invalidate(S.overlay);
+        redraw();
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         if (S.drag.down && S.drag.moved) S.refetch_tick = S.ticks + REFETCH_TICKS;
         S.drag.down = false;
@@ -731,7 +948,7 @@ static void on_home(lv_event_t *)
 {
     set_panned(false);
     place_image();
-    lv_obj_invalidate(S.overlay);
+    redraw();
     refetch_if_needed();
 }
 
@@ -739,10 +956,13 @@ static void on_home(lv_event_t *)
 
 static void on_row_pick(lv_event_t *e)
 {
-    S.sel = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    uint32_t v = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    /* ICAO addresses are 24 bit: the top bit marks a satellite (NORAD number) */
+    S.sel = v & 0x80000000u ? 0 : v;
+    S.sel_sat = v & 0x80000000u ? v & 0x7fffffffu : 0;
     ui_sheet_close((lv_obj_t *)lv_event_get_target(e));
     update_card();
-    lv_obj_invalidate(S.overlay);
+    redraw();
 }
 
 static lv_obj_t *list_row(lv_obj_t *body, uint32_t icao, const char *left, const char *right, const char *sub,
@@ -872,7 +1092,7 @@ static void sat_passes_section(lv_obj_t *body)
         snprintf(right, sizeof(right), "max %d\xC2\xB0", (int)p.vis_max_el);
         snprintf(sub, sizeof(sub), "visible until %s, from %s to %s%s", t1, sats_compass(p.vis_az0),
                  sats_compass(p.vis_az1), p.vis_max_el >= g_settings.sat_min_el ? "  - worth a look" : "");
-        list_row(body, 0, left, right, sub, lv_color_hex(SAT_COL));
+        list_row(body, 0x80000000u | p.norad, left, right, sub, lv_color_hex(SAT_COL));
         shown++;
     }
     if (!shown) {
@@ -897,7 +1117,7 @@ static void sat_passes_section(lv_obj_t *body)
             snprintf(right, sizeof(right), "max %d\xC2\xB0", (int)p.max_el);
             snprintf(sub, sizeof(sub), "until %s, %s to %s - not visible (daylight or shadow)", t1,
                      sats_compass(p.az_aos), sats_compass(p.az_los));
-            list_row(body, 0, left, right, sub, UI_COL_BORDER);
+            list_row(body, 0x80000000u | p.norad, left, right, sub, UI_COL_BORDER);
             k++;
         }
     }
@@ -1079,7 +1299,7 @@ static void on_labels(lv_event_t *e)
 {
     g_settings.fl_labels = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED);
     app_settings_save();
-    lv_obj_invalidate(S.overlay);
+    redraw();
 }
 
 static const uint8_t ZONES[] = {5, 10, 20, 30, 50, 100};
@@ -1090,7 +1310,7 @@ static void on_zone(lv_event_t *e)
     if (i >= sizeof(ZONES)) return;
     g_settings.fl_zone_km = ZONES[i];
     app_settings_save();
-    lv_obj_invalidate(S.overlay);
+    redraw();
 }
 
 static void on_switch(lv_event_t *e)
@@ -1098,7 +1318,18 @@ static void on_switch(lv_event_t *e)
     bool *v = (bool *)lv_event_get_user_data(e);
     *v = lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED);
     app_settings_save();
-    lv_obj_invalidate(S.overlay);
+    redraw();
+}
+
+static void on_sat_pick(lv_event_t *e)
+{
+    uint32_t bit = 1u << (uintptr_t)lv_event_get_user_data(e);
+    if (lv_obj_has_state((lv_obj_t *)lv_event_get_target(e), LV_STATE_CHECKED))
+        g_settings.sat_pick |= bit;
+    else
+        g_settings.sat_pick &= ~bit;
+    app_settings_save();
+    sats_reload();
 }
 
 static void on_watch_done(const char *text, void *)
@@ -1315,9 +1546,20 @@ static void on_settings(lv_event_t *)
                         on_sat_el, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_event_cb(set_dropdown(set_row(body, "Alert ahead"), "2 min\n5 min\n10 min\n15 min", lsel, 80),
                         on_sat_lead, LV_EVENT_VALUE_CHANGED, nullptr);
+    for (int i = 0; i < SAT_CATALOG_N; i++) {
+        lv_obj_t *r = set_row(body, SAT_CATALOG[i].name);
+        lv_obj_align(lv_obj_get_child(r, 0), LV_ALIGN_TOP_LEFT, 0, -2);
+        lv_obj_t *d = ui_label(r, &lv_font_montserrat_10, UI_COL_TEXT_DIM, SAT_CATALOG[i].what);
+        lv_obj_align(d, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+        lv_obj_t *w = lv_switch_create(r);
+        lv_obj_set_size(w, 40, 22);
+        lv_obj_align(w, LV_ALIGN_RIGHT_MID, 0, 0);
+        if (g_settings.sat_pick & (1u << i)) lv_obj_add_state(w, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(w, on_sat_pick, LV_EVENT_VALUE_CHANGED, (void *)(uintptr_t)i);
+    }
     char it[48];
-    snprintf(it, sizeof(it), "NORAD: %.26s%s", g_settings.sat_ids[0] ? g_settings.sat_ids : "none",
-             strlen(g_settings.sat_ids) > 26 ? "..." : "");
+    snprintf(it, sizeof(it), "Extra NORAD: %.20s%s", g_settings.sat_ids[0] ? g_settings.sat_ids : "none",
+             strlen(g_settings.sat_ids) > 20 ? "..." : "");
     lv_obj_t *ir = set_row(body, it);
     lv_obj_t *ib = ui_button_outline(ir, "Edit");
     lv_obj_set_size(ib, 70, 28);
@@ -1368,6 +1610,8 @@ static void apply_zoom(int dz)
     S.zoom = z;
     S.view_changed = true;
     S.zoom_tick = S.ticks ? S.ticks : 1;
+    place_image();
+    redraw();
 }
 
 static void on_zoom_in(lv_event_t *) { apply_zoom(+1); }
@@ -1569,7 +1813,7 @@ static void poll(lv_timer_t *)
         lv_image_set_pivot(S.img, 0, 0); /* scaled previews grow from the top-left corner */
         S.frame = meta;
         S.have_frame = true;
-        lv_obj_invalidate(S.overlay);
+        redraw();
     }
     place_image(); /* follows pans, zooms and a moved location until the next frame */
 
@@ -1583,13 +1827,13 @@ static void poll(lv_timer_t *)
         S.fetched_us = fetched;
         check_alerts();
         update_card();
-        lv_obj_invalidate(S.overlay);
-    } else if (S.ticks % 4 == 0 || since_fetch_s() < GLIDE_S + 0.3f || (s_sats_in_view && g_settings.sat_on) ||
-               sats_moved) {
-        /* dead reckoning: let them move between queries (4x as often while
+        redraw();
+    } else if (S.ticks % 4 == 0 || since_fetch_s() < GLIDE_S + 0.3f ||
+               (s_sats_in_view && g_settings.sat_on && S.ticks % 2 == 0) || sats_moved) {
+        /* dead reckoning: let them move between queries (more often while
            they glide to a new report, or while a satellite crosses the view) */
-        lv_obj_invalidate(S.overlay);
-        if (S.sel && S.ticks % 4 == 0) update_card();
+        redraw();
+        if ((S.sel || S.sel_sat) && S.ticks % 4 == 0) update_card();
     }
 
     /* zoom: remembered a few seconds after the last change (not on every tap) */
@@ -1661,6 +1905,14 @@ static void on_delete(lv_event_t *)
     free(s_glide_old);
     free(S.sats);
     free(S.trk);
+    free(SC.ac);
+    free(SC.sat);
+    free(SC.seg);
+    SC.ac = nullptr;
+    SC.sat = nullptr;
+    SC.seg = nullptr;
+    SC.nac = SC.nsat = SC.nseg = 0;
+    SC.have = false;
     S.list = S.next = nullptr;
     S.glide = s_glide_old = nullptr;
     S.sats = nullptr;
@@ -1679,6 +1931,12 @@ lv_obj_t *ui_flights_create(void)
     S.sats = (sat_pos_t *)heap_caps_calloc(SAT_MAX, sizeof(sat_pos_t), MALLOC_CAP_SPIRAM);
     S.trk = (sat_track_t *)heap_caps_calloc(SAT_TRACK_MAX, sizeof(sat_track_t), MALLOC_CAP_SPIRAM);
     S.img_scale = 256;
+    if (!SC.ac) SC.ac = (sc_ac_t *)heap_caps_calloc(FL_MAX, sizeof(sc_ac_t), MALLOC_CAP_SPIRAM);
+    if (!SC.sat) SC.sat = (sc_sat_t *)heap_caps_calloc(SAT_MAX, sizeof(sc_sat_t), MALLOC_CAP_SPIRAM);
+    if (!SC.seg) SC.seg = (sc_seg_t *)heap_caps_calloc(SC_SEG_MAX, sizeof(sc_seg_t), MALLOC_CAP_SPIRAM);
+    SC.nac = SC.nsat = SC.nseg = 0;
+    SC.have = false;
+    SC.dirty = true;
 
     lv_obj_t *content = ui_screen_create("Flight radar", true);
     S.content = content;
@@ -1765,10 +2023,18 @@ lv_obj_t *ui_flights_create(void)
 
 /* ---------------- satellite pass alerts (any screen) ---------------- */
 
+static bool s_seen_running;
+
+void ui_flights_kill(void)
+{
+    flights_stop();
+    s_seen_running = true; /* the pass alerts must not start it again */
+}
+
 void ui_flights_bg_tick(void)
 {
     static uint32_t n;
-    static bool seen_running;
+    bool &seen_running = s_seen_running;
     static struct {
         uint32_t norad;
         int64_t aos;
