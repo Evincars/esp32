@@ -121,3 +121,6 @@ CONFIG_ESP_WOLFSSL_DEBUG_WOLFSSH=y
 # ~30-40 KB for record buffers + handshake state; internal DRAM idles at ~12 KB
 # free, so mbedTLS must allocate from PSRAM or no handshake can ever complete.
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# WireGuard handshakes (Curve25519 + BLAKE2s) run in the lwIP thread: ~2 KB more stack
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=5120

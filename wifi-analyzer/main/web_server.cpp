@@ -41,6 +41,9 @@
 #include "portscan.h"
 #include "procs.h"
 #include "repeater.h"
+#include "wg_vpn.h"
+#include "lvgl.h"
+#include "libs/qrcode/qrcodegen.h"
 #include "rogue_ap.h"
 #include "sdkconfig.h"
 #include "sniffer.h"
@@ -2032,6 +2035,278 @@ static esp_err_t h_sats(httpd_req_t *req)
     return j.finish();
 }
 
+/* ---------------- WireGuard VPN ---------------- */
+
+static const char *jb(bool b) { return b ? "true" : "false"; }
+
+static void j_ip(Json &j, const char *k, uint32_t ip)
+{
+    char s[16] = "";
+    if (ip) wg_ip_str(ip, s, sizeof(s));
+    j.kv_str(k, s);
+}
+
+/* GET /api/wg: state, clients and settings (the DuckDNS token and private keys stay on the board) */
+static esp_err_t h_wg(httpd_req_t *req)
+{
+    note_client(req);
+    wg_status_t st;
+    wg_status(&st);
+    wg_peer_info_t pi[WG_MAX_PEERS];
+    int n = wg_peers(pi, WG_MAX_PEERS);
+    wg_cfg_t *c = (wg_cfg_t *)heap_caps_malloc(sizeof(wg_cfg_t), MALLOC_CAP_SPIRAM);
+    if (!c) return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"out of memory\"}");
+    wg_cfg_get(c);
+
+    Json j(req);
+    j.fmt("{\"ok\":true,\"running\":%s,\"up\":%s,\"stopping\":%s,\"mode\":%u,\"bad\":%s,", jb(st.running), jb(st.up),
+          jb(st.stopping), st.mode, jb(st.msg_bad));
+    j.kv_str("msg", st.msg);
+    j.raw(",");
+    j.kv_str("pub", st.pub);
+    j.raw(",");
+    j_ip(j, "tun", st.tun_ip);
+    j.raw(",");
+    j_ip(j, "lan_ip", st.lan_ip);
+    j.raw(",");
+    j_ip(j, "lan_net", st.lan_net);
+    j.raw(",");
+    j_ip(j, "public_ip", st.public_ip);
+    j.raw(",");
+    j_ip(j, "wan_ip", st.wan_ip);
+    j.fmt(",\"lan_prefix\":%u,\"tun_prefix\":%u,\"upnp\":%u,\"cgnat\":%s,\"ddns\":%d,\"guess\":%s,", st.lan_prefix,
+          st.tun_prefix, st.upnp, jb(st.cgnat), st.ddns, jb(st.endpoint_guess));
+    j.kv_str("upnp_msg", st.upnp_msg);
+    j.raw(",");
+    j.kv_str("endpoint", st.endpoint);
+    j.fmt(",\"cl_hs\":%s,\"peers_up\":%d,\"rx\":%llu,\"tx\":%llu,", jb(st.cl_handshake), st.peers_up,
+          (unsigned long long)st.rx, (unsigned long long)st.tx);
+
+    j.fmt("\"cfg\":{\"autostart\":%s,\"port\":%u,\"subnet\":\"%u.%u.%u\",\"upnp\":%s,\"lan\":%s,\"full\":%s,\"dns\":%u,",
+          jb(c->autostart), c->port, c->subnet[0], c->subnet[1], c->subnet[2], jb(c->upnp), jb(c->lan_access),
+          jb(c->full_tunnel), c->dns);
+    j.kv_str("host", c->host);
+    j.raw(",");
+    j.kv_str("duck", c->duck_domain);
+    j.fmt(",\"duck_token\":%s,\"cl_valid\":%s,\"cl_share\":%s", jb(c->duck_token[0]), jb(c->cl_valid), jb(c->cl_share_lan));
+    if (c->cl_valid) {
+        char pk[45];
+        j.raw(",\"cl\":{");
+        j.kv_str("endpoint", c->cl.endpoint);
+        j.fmt(",\"port\":%u,\"prefix\":%u,\"keepalive\":%u,\"psk\":%s,", c->cl.port, c->cl.prefix, c->cl.keepalive,
+              jb(c->cl.has_psk));
+        j_ip(j, "addr", c->cl.addr);
+        j.raw(",");
+        j_ip(j, "dns", c->cl.dns);
+        wg_b64_encode(c->cl.peer_pub, pk);
+        j.raw(",");
+        j.kv_str("peer", pk);
+        j.raw(",\"routes\":[");
+        for (int i = 0; i < c->cl.nroutes; i++) {
+            char net[16];
+            wg_ip_str(c->cl.net[i], net, sizeof(net));
+            j.fmt("%s\"%s/%u\"", i ? "," : "", net, c->cl.pfx[i]);
+        }
+        j.fmt("],\"skipped\":%u}", c->cl.skipped);
+    }
+    free(c);
+    j.raw("},\"peers\":[");
+    for (int i = 0; i < n; i++) {
+        const wg_peer_info_t &p = pi[i];
+        j.fmt("%s{\"slot\":%d,\"en\":%s,\"priv\":%s,\"up\":%s,\"hs\":%ld,\"rx_ago\":%ld,\"rx\":%llu,\"tx\":%llu,\"ep_port\":%u,",
+              i ? "," : "", p.slot, jb(p.enabled), jb(p.has_priv), jb(p.up), (long)p.handshake_ago_s, (long)p.rx_ago_s,
+              (unsigned long long)p.rx, (unsigned long long)p.tx, p.ep_port);
+        j.kv_str("name", p.name);
+        j.raw(",");
+        j_ip(j, "ip", p.ip);
+        j.raw(",");
+        j_ip(j, "ep", p.ep_ip);
+        j.raw(",");
+        j.kv_str("pub", p.pub);
+        j.raw("}");
+    }
+    j.raw("]}");
+    return j.finish();
+}
+
+static esp_err_t wg_fail(httpd_req_t *req, const char *err)
+{
+    char body[160];
+    char e[100];
+    size_t k = 0;
+    for (const char *s = err; *s && k + 1 < sizeof(e); s++)
+        if (*s != '"' && *s != '\\') e[k++] = *s;
+    e[k] = 0;
+    snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", e);
+    return send_json(req, "400 Bad Request", body);
+}
+
+static bool q_on(httpd_req_t *req)
+{
+    char v[8] = "";
+    query_str(req, "on", v, sizeof(v));
+    return v[0] == '1' || !strcmp(v, "true");
+}
+
+static int q_int(httpd_req_t *req, const char *key, int def)
+{
+    char v[16] = "";
+    if (!query_str(req, key, v, sizeof(v)) || !v[0]) return def;
+    return atoi(v);
+}
+
+/* POST /api/wg?op=... (see README) */
+static esp_err_t h_wg_op(httpd_req_t *req)
+{
+    note_client(req);
+    char op[12] = "", err[96] = "";
+    query_str(req, "op", op, sizeof(op));
+    int i = q_int(req, "i", -1);
+    if (!strcmp(op, "start")) {
+        if (!wg_start(err, sizeof(err))) return wg_fail(req, err);
+    } else if (!strcmp(op, "stop")) {
+        wg_stop();
+    } else if (!strcmp(op, "add")) {
+        char name[24] = "";
+        query_str(req, "name", name, sizeof(name));
+        int slot = wg_peer_add(name, err, sizeof(err));
+        if (slot < 0) return wg_fail(req, err);
+        char body[48];
+        snprintf(body, sizeof(body), "{\"ok\":true,\"slot\":%d}", slot);
+        return send_json(req, nullptr, body);
+    } else if (!strcmp(op, "del")) {
+        if (!wg_peer_del(i)) return wg_fail(req, "no such client");
+    } else if (!strcmp(op, "enable")) {
+        if (!wg_peer_enable(i, q_on(req))) return wg_fail(req, "no such client");
+    } else if (!strcmp(op, "rename")) {
+        char name[24] = "";
+        query_str(req, "name", name, sizeof(name));
+        if (!name[0] || !wg_peer_rename(i, name)) return wg_fail(req, "bad name");
+    } else if (!strcmp(op, "mode")) {
+        if (!wg_set_mode(q_int(req, "v", -1))) return wg_fail(req, "bad mode");
+    } else if (!strcmp(op, "autostart")) {
+        wg_set_autostart(q_on(req));
+    } else if (!strcmp(op, "port")) {
+        if (!wg_set_port(q_int(req, "v", 0))) return wg_fail(req, "port 1-65535");
+    } else if (!strcmp(op, "subnet")) {
+        char v[16] = "";
+        int a, b, c;
+        query_str(req, "v", v, sizeof(v));
+        if (sscanf(v, "%d.%d.%d", &a, &b, &c) != 3 || !wg_set_subnet(a, b, c))
+            return wg_fail(req, "use a private range such as 10.6.0");
+    } else if (!strcmp(op, "upnp")) {
+        wg_set_upnp(q_on(req));
+    } else if (!strcmp(op, "lan")) {
+        wg_set_lan_access(q_on(req));
+    } else if (!strcmp(op, "full")) {
+        wg_set_full_tunnel(q_on(req));
+    } else if (!strcmp(op, "dns")) {
+        int v = q_int(req, "v", -1);
+        if (v < 0 || v > WG_DNS_QUAD9) return wg_fail(req, "bad dns");
+        wg_set_dns(v);
+    } else if (!strcmp(op, "host")) {
+        char v[64] = "";
+        query_str(req, "v", v, sizeof(v));
+        wg_set_host(v);
+    } else if (!strcmp(op, "duck")) {
+        char d[48] = "", t[48] = "";
+        query_str(req, "d", d, sizeof(d));
+        bool have_t = query_str(req, "t", t, sizeof(t)) && t[0];
+        wg_set_duckdns(d, d[0] ? (have_t ? t : nullptr) : "");
+    } else if (!strcmp(op, "regen")) {
+        wg_regen_key();
+    } else if (!strcmp(op, "clshare")) {
+        wg_client_share_lan(q_on(req));
+    } else if (!strcmp(op, "clforget")) {
+        wg_stop();
+        wg_client_forget();
+    } else {
+        return wg_fail(req, "unknown op");
+    }
+    return send_json(req, nullptr, "{\"ok\":true}");
+}
+
+/* GET /api/wg/conf?i=N            -> {"conf": "...", "qr": {"n": size, "rows": ["hex", ...]}}
+   GET /api/wg/conf?i=N&dl=1       -> the .conf file itself */
+static esp_err_t h_wg_conf(httpd_req_t *req)
+{
+    note_client(req);
+    int slot = q_int(req, "i", -1);
+    char *conf = (char *)heap_caps_malloc(1024, MALLOC_CAP_SPIRAM);
+    if (!conf) return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"out of memory\"}");
+    if (!wg_peer_conf(slot, conf, 1024)) {
+        free(conf);
+        return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"no config for this client\"}");
+    }
+    if (q_int(req, "dl", 0)) {
+        wg_peer_info_t pi[WG_MAX_PEERS];
+        int n = wg_peers(pi, WG_MAX_PEERS);
+        char fn[40] = "wg-client";
+        for (int k = 0; k < n; k++)
+            if (pi[k].slot == slot) {
+                size_t w = 0;
+                for (const char *s = pi[k].name; *s && w + 1 < 16; s++)
+                    fn[w++] = isalnum((unsigned char)*s) || *s == '-' || *s == '_' ? *s : '_';
+                fn[w] = 0;
+                if (!w) strcpy(fn, "wg-client");
+            }
+        /* WireGuard on Windows/macOS names the tunnel after the file: keep it short */
+        char disp[80];
+        snprintf(disp, sizeof(disp), "attachment; filename=\"%s.conf\"", fn);
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_set_hdr(req, "Content-Disposition", disp);
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        esp_err_t r = httpd_resp_send(req, conf, HTTPD_RESP_USE_STRLEN);
+        free(conf);
+        return r;
+    }
+    uint8_t *qr = (uint8_t *)heap_caps_malloc(qrcodegen_BUFFER_LEN_MAX, MALLOC_CAP_SPIRAM);
+    int n = qr ? wg_qr(conf, qr) : 0;
+    Json j(req);
+    j.raw("{\"ok\":true,");
+    j.kv_str("conf", conf);
+    j.fmt(",\"qr\":{\"n\":%d,\"rows\":[", n);
+    for (int y = 0; y < n; y++) {
+        char row[40];
+        int k = 0;
+        for (int x = 0; x < n; x += 4) {
+            int v = 0;
+            for (int b = 0; b < 4; b++) v = v << 1 | (x + b < n && wg_qr_module(qr, x + b, y));
+            row[k++] = "0123456789abcdef"[v];
+        }
+        row[k] = 0;
+        j.fmt("%s\"%s\"", y ? "," : "", row);
+    }
+    j.raw("]}}");
+    free(qr);
+    free(conf);
+    return j.finish();
+}
+
+/* POST /api/wg/import, body = a wg-quick config (client mode) */
+static esp_err_t h_wg_import(httpd_req_t *req)
+{
+    note_client(req);
+    if (req->content_len == 0 || req->content_len > 4096) return wg_fail(req, "send the config text (max 4 KB)");
+    char *text = (char *)heap_caps_calloc(1, req->content_len + 1, MALLOC_CAP_SPIRAM);
+    if (!text) return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"out of memory\"}");
+    size_t got = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, text + got, req->content_len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) {
+            free(text);
+            return ESP_FAIL;
+        }
+        got += r;
+    }
+    char err[96];
+    bool ok = wg_client_import(text, err, sizeof(err));
+    free(text);
+    if (!ok) return wg_fail(req, err);
+    return send_json(req, nullptr, "{\"ok\":true}");
+}
+
 /* ---------------- lifecycle ---------------- */
 
 bool web_server_start(void)
@@ -2042,7 +2317,7 @@ bool web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.max_open_sockets = 7;      /* dashboard + the upload XHR + a couple of API polls in parallel */
-    cfg.max_uri_handlers = 40;
+    cfg.max_uri_handlers = 48;
     cfg.lru_purge_enable = true;
     cfg.core_id = 0;
     cfg.recv_wait_timeout = 30;    /* seconds: a slow Wi-Fi pause during a GB upload shouldn't abort it */
@@ -2093,6 +2368,10 @@ bool web_server_start(void)
         {"/api/flights", HTTP_GET, h_flights, nullptr},
         {"/api/flights", HTTP_POST, h_flights_op, nullptr},
         {"/api/sats", HTTP_GET, h_sats, nullptr},
+        {"/api/wg", HTTP_GET, h_wg, nullptr},
+        {"/api/wg", HTTP_POST, h_wg_op, nullptr},
+        {"/api/wg/conf", HTTP_GET, h_wg_conf, nullptr},
+        {"/api/wg/import", HTTP_POST, h_wg_import, nullptr},
     };
     for (const httpd_uri_t &u : uris) httpd_register_uri_handler(s_server, &u);
     ESP_LOGI(TAG, "dashboard listening on port %d", cfg.server_port);

@@ -102,6 +102,7 @@ static lv_obj_t *create_screen(ui_screen_id_t id)
     case UI_SCR_FILES: return ui_files_create();
     case UI_SCR_PING: return ui_ping_create();
     case UI_SCR_FLIGHTS: return ui_flights_create();
+    case UI_SCR_WG: return ui_wg_create();
     case UI_SCR_WEB: return ui_web_create();
     case UI_SCR_SYSTEM: return ui_system_create();
     case UI_SCR_CLOCK: return ui_clock_create();

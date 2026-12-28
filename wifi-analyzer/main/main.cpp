@@ -15,6 +15,7 @@
 #include "netid.h"
 #include "nvs_flash.h"
 #include "repeater.h"
+#include "wg_vpn.h"
 #include "sniffer.h"
 #include "ssh_server.h"
 #include "sysmon.h"
@@ -70,6 +71,7 @@ extern "C" void app_main(void)
     wifi_mgr_init();
     sniffer_init();
     repeater_init();
+    wg_init(); /* WireGuard: starts on its own when set to (waits for Wi-Fi) */
     bt_init(); /* BLE (NimBLE) alongside Wi-Fi */
 
     if (lvgl_port_lock(portMAX_DELAY)) {

@@ -20,6 +20,8 @@ idf_component_register(
         "fl_extra.cpp"
         "sats.cpp"
         "sgp4.cpp"
+        "wg_conf.cpp"
+        "wg_vpn.cpp"
         "sniffer.cpp"
         "spectrum.cpp"
         "sysmon.cpp"
@@ -64,6 +66,7 @@ idf_component_register(
         "ui/ui_spectrum.cpp"
         "ui/ui_sdcard.cpp"
         "ui/ui_flights.cpp"
+        "ui/ui_wg.cpp"
         "ui/ui_ftp.cpp"
         "ui/ui_files.cpp"
         "ui/ui_ping.cpp"
@@ -104,6 +107,7 @@ idf_component_register(
         sdmmc
         spi_flash
         spiffs
+        wireguard
 )
 
 # LVGL style selectors OR different enums together (LV_PART_* | LV_STATE_*), which C++20 flags.

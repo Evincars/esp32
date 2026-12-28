@@ -256,6 +256,22 @@ canvas#frmap.drag{cursor:grabbing}
 .frwatch{color:#ffb000;margin-right:3px}
 .fral{color:var(--dim);font-size:11px;margin-left:5px}
 .fralert.sat{border-color:#ff5fb8;background:color-mix(in srgb,#ff5fb8 12%,var(--surface))}
+/* ---- VPN tab ---- */
+.wgform{display:grid;grid-template-columns:auto 1fr;gap:7px 12px;align-items:center;font-size:12px}
+.wgform > label:not(.chk){color:var(--dim)}
+.wgform .wgchk{display:flex;flex-wrap:wrap;gap:4px 14px}
+.wghelp{margin:0;padding-left:18px;font-size:12px;color:var(--dim)}
+.wghelp li{margin-bottom:5px}.wghelp b{color:var(--text)}
+#wgimport{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:6px 8px;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;resize:vertical}
+.wgpre{background:color-mix(in srgb,var(--border) 25%,transparent);border:1px solid var(--border);border-radius:3px;padding:8px 10px;white-space:pre;color:var(--text);margin:8px 0 0}
+.wgpre:empty{display:none}
+.wgconf{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.wgconf canvas{width:auto;height:auto;max-width:100%;image-rendering:pixelated;border-radius:4px}
+.wgconf pre{flex:1;min-width:260px;margin:0}
+#wgpeers td:last-child{text-align:right}
+#wgpeers button{margin-left:4px}
+.wgdot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--dim);margin-right:6px;vertical-align:middle}
+.wgdot.on{background:var(--good)}
 .frfavs{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
 .frfav{display:inline-flex;align-items:center;gap:6px;font-size:12px;border:1px solid var(--border);border-radius:10px;padding:1px 4px 1px 9px}
 .frfav.on{border-color:var(--accent);color:var(--accent)}
@@ -287,6 +303,7 @@ canvas#frmap.drag{cursor:grabbing}
     <button class="tab" data-tab="tools">Tools</button>
     <button class="tab" data-tab="files">Files &amp; SD</button>
     <button class="tab" data-tab="flights">Flights</button>
+    <button class="tab" data-tab="vpn">VPN</button>
   </nav>
 
   <!-- ============ SYSTEM tab ============ -->
@@ -666,6 +683,93 @@ canvas#frmap.drag{cursor:grabbing}
     </tr></thead><tbody></tbody></table></div>
   </section>
   </div><!-- /flights tab -->
+
+  <!-- ============ VPN tab ============ -->
+  <div class="tabpanel" data-tab="vpn">
+  <section class="wide">
+    <h2>WireGuard VPN <span class="aside" id="wgsum"></span></h2>
+    <div class="tiles">
+      <div class="tile c0"><div class="l">State</div><div class="v" id="wgstate">-</div></div>
+      <div class="tile c1"><div class="l" id="wgconnl">Clients connected</div><div class="v" id="wgconn">-</div></div>
+      <div class="tile"><div class="l">Received</div><div class="v" id="wgrx">-</div></div>
+      <div class="tile"><div class="l">Sent</div><div class="v" id="wgtx">-</div></div>
+    </div>
+    <div class="ctlrow" style="margin:0 0 8px">
+      <button id="wgtoggle" class="primary">Start</button>
+      <span class="seg" id="wgmode"><button data-v="0" title="phones and laptops connect to the board">Server</button><button data-v="1" title="the board connects to a server you run">Client</button></span>
+      <label class="chk"><input type="checkbox" id="wgauto"> Start when the board boots</label>
+      <span id="wgmsg"></span>
+    </div>
+    <div class="fralert" id="wgwarn"></div>
+    <dl class="kv" id="wgkv"></dl>
+  </section>
+
+  <section class="wide wgsrv">
+    <h2>Clients <span class="aside"><input id="wgname" placeholder="name, e.g. Phone" maxlength="19"><button id="wgadd" class="primary">+ Add client</button></span></h2>
+    <div class="table"><table id="wgpeers"><thead><tr>
+      <th>Name</th><th>Address</th><th>State</th><th class="num">Last handshake</th><th class="hide-sm">Connects from</th><th class="num">↓ received</th><th class="num">↑ sent</th><th></th>
+    </tr></thead><tbody></tbody></table></div>
+    <p class="note">Each client gets its own key pair and pre-shared key, made on the board (up to 8 clients).
+      Open <b>Config</b> to scan the QR code with the WireGuard app (Android, iOS) or download the .conf file (Windows, macOS, Linux: <code>wg-quick up</code>).
+      Removing a client makes its key stop working at once.</p>
+  </section>
+
+  <div class="halfrow wgsrv">
+  <section>
+    <h2>Server settings</h2>
+    <div class="wgform">
+      <label for="wgport">UDP port</label><span><input id="wgport" type="number" min="1" max="65535" style="width:90px"> <button data-wgsave="port">Save</button></span>
+      <label for="wgsub">Tunnel subnet</label><span><input id="wgsub" style="width:90px">.0/24 <button data-wgsave="subnet">Save</button></span>
+      <label>Router</label><label class="chk"><input type="checkbox" id="wgupnp"> open the port by UPnP</label>
+      <label>Clients</label><span class="wgchk"><label class="chk"><input type="checkbox" id="wglan"> reach this LAN</label>
+        <label class="chk" title="the client configs get AllowedIPs = 0.0.0.0/0"><input type="checkbox" id="wgfull"> send all their traffic here</label></span>
+      <label for="wgdns">DNS for clients</label><span><select id="wgdns"><option value="0">Your router</option><option value="1">None</option><option value="2">Cloudflare 1.1.1.1</option><option value="3">Quad9 9.9.9.9</option></select></span>
+      <label for="wghost">Public name</label><span><input id="wghost" placeholder="automatic" maxlength="63"> <button data-wgsave="host">Save</button></span>
+      <label for="wgduck">DuckDNS</label><span><input id="wgduck" placeholder="subdomain" maxlength="47" style="width:110px">.duckdns.org
+        <input id="wgducktok" type="password" placeholder="token" maxlength="47" style="width:120px"> <button data-wgsave="duck">Save</button></span>
+      <label>Server key</label><span><button class="danger" id="wgregen">New key…</button></span>
+    </div>
+    <p class="note">Changes to DNS, “all traffic”, the address or the port go into configs shown from now on; clients that already have one keep working
+      unless the port, subnet or key changed. Public name: your own DNS name pointing at your home (used instead of DuckDNS / the IP).
+      DuckDNS is free (duckdns.org): the board keeps <i>name</i>.duckdns.org pointing at your current public IP.</p>
+  </section>
+
+  <section>
+    <h2>Getting in from outside</h2>
+    <ol class="wghelp">
+      <li>Give the board a fixed address in your router (DHCP reservation for <b id="wgh_ip">its IP</b>), so the port forward keeps pointing at it.</li>
+      <li>The router must pass <b>UDP <span id="wgh_port">51820</span></b> to the board. With UPnP on, the board asks the router itself; if the router refuses
+        (or UPnP is off), add a port forward by hand: UDP <span id="wgh_port2">51820</span> → <span id="wgh_ip2">the board</span>.</li>
+      <li>Your public IP usually changes from time to time: set a DuckDNS name (or your own) and hand out the configs after that.</li>
+      <li><b>CGNAT</b> (the router's WAN address is private or 100.64.x.x): your provider shares one public address between customers and nothing can connect in.
+        Ask the provider for a public IP, or switch the board to <b>Client</b> mode and connect it to a server you run (e.g. a small VPS).</li>
+      <li>Test from mobile data, not from your home Wi-Fi.</li>
+    </ol>
+    <p class="note" style="color:var(--bad)">This dashboard has no password: anyone on your LAN who can open it can download client configs (with their private keys).
+      Keep the web server off when you don't need it.</p>
+  </section>
+  </div>
+
+  <section class="wide wgcli">
+    <h2>Client config <span class="aside" id="wgclsum"></span></h2>
+    <dl class="kv" id="wgclkv"></dl>
+    <div class="ctlrow">
+      <label class="chk" title="NAT from the tunnel into this LAN"><input type="checkbox" id="wgshare"> Share this LAN through the tunnel</label>
+      <button class="danger" id="wgforget">Forget config…</button>
+    </div>
+    <pre id="wgsrvpeer" class="wgpre"></pre>
+  </section>
+  <section class="wide wgcli">
+    <h2>Import a config</h2>
+    <textarea id="wgimport" rows="10" spellcheck="false" placeholder="[Interface]&#10;PrivateKey = …   (optional: without it the board makes a key)&#10;Address = 10.6.0.2/32&#10;&#10;[Peer]&#10;PublicKey = …&#10;Endpoint = vpn.example.com:51820&#10;AllowedIPs = 10.6.0.0/24"></textarea>
+    <div class="ctlrow">
+      <button class="primary" id="wgimportbtn">Import</button>
+      <label class="chk"><input type="file" id="wgfile" accept=".conf,text/plain" style="width:auto"></label>
+    </div>
+    <p class="note">A wg-quick config with one [Peer] and an Endpoint (the board dials out). IPv6 lines are ignored. Up to 4 IPv4 AllowedIPs are routed through the tunnel;
+      a 0.0.0.0/0 entry is not routed (the board keeps its own internet). On the display: Settings → Import from SD card (*.conf in the root or /wireguard).</p>
+  </section>
+  </div><!-- /vpn tab -->
 </main>
 <div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div class="sheet"><h3><span id="mtitle"></span><span class="x" onclick="closeModal()">✕ close</span></h3><div id="mbody"></div></div></div>
 <script>
@@ -690,6 +794,7 @@ function showTab(name, fromClick) {
      instant (guarded by fromClick: during the initial call the SD helpers
      further down the script aren't defined yet) */
   if (fromClick && name === 'files') { sdLoad(); flashLoad(); }
+  if (fromClick && name === 'vpn') wgPoll(true).catch(() => {});
   if (fromClick && name === 'flights') { frMemShown = false; frRedraw(); frPoll().catch(() => {}); }
 }
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab, true)));
@@ -2700,6 +2805,187 @@ window.addEventListener('resize', frRedraw);
 every(frPoll, () => activeTab === 'flights' ? 3000 : 1000);
 every(satPoll, () => activeTab === 'flights' ? 10000 : 60000);              /* other tabs: still for the pass alerts */
 setInterval(() => { if (activeTab === 'flights' && fr) frDraw(); }, 1000);
+
+/* ============ WireGuard VPN ============ */
+let wg = null, wgPeersHtml = '';
+const WG_UPNP = ['off', 'looking for the router…', 'port open', 'no UPnP router', 'router refused'];
+function wgAgo(s) {
+  if (s == null || s < 0) return 'never';
+  if (s < 90) return s + ' s ago';
+  if (s < 5400) return Math.round(s / 60) + ' min ago';
+  if (s < 172800) return Math.round(s / 3600) + ' h ago';
+  return Math.round(s / 86400) + ' days ago';
+}
+const wgOp = (q, ok) => post('/api/wg?op=' + q).then(j => { if (ok) toast(ok); wgPoll(true); return j; })
+  .catch(e => { toast(e.message, true); wgPoll(true); throw e; });
+/* don't overwrite what the user is typing */
+function wgSet(id, v) { const el = $(id); if (el && document.activeElement !== el) { if (el.type === 'checkbox') el.checked = !!v; else el.value = v; } }
+async function wgPoll(force) {
+  if (!force && wg && activeTab !== 'vpn') return;
+  wg = await get('/api/wg');
+  wgRender();
+}
+function wgRender() {
+  const w = wg, c = w.cfg, srv = w.mode === 0;
+  document.querySelectorAll('.wgsrv').forEach(s => s.style.display = srv ? '' : 'none');
+  document.querySelectorAll('.wgcli').forEach(s => s.style.display = srv ? 'none' : '');
+  const st = !w.running ? (w.bad ? ['error', 'bad'] : ['off', 'dim']) : w.stopping ? ['stopping', 'dim'] : !w.up ? (w.bad ? ['error', 'bad'] : ['starting', 'acc'])
+    : srv ? (w.peers_up ? ['online', 'good'] : ['listening', 'acc']) : (w.cl_hs ? ['connected', 'good'] : ['connecting', 'acc']);
+  $('#wgstate').innerHTML = `<span class="${st[1]}">${st[0]}</span>`;
+  $('#wgsum').textContent = srv ? 'server' : 'client';
+  if (srv) { $('#wgconnl').textContent = 'Clients connected'; $('#wgconn').textContent = `${w.peers_up} / ${w.peers.length}`; }
+  else { $('#wgconnl').textContent = 'Last handshake'; $('#wgconn').textContent = w.peers.length ? wgAgo(w.peers[0].hs) : '-'; }
+  $('#wgrx').textContent = humanSize(w.rx); $('#wgtx').textContent = humanSize(w.tx);
+  const tb = $('#wgtoggle');
+  tb.textContent = w.stopping ? 'Stopping…' : w.running ? 'Stop VPN' : 'Start VPN';
+  tb.className = w.running ? 'danger' : 'primary'; tb.disabled = w.stopping;
+  document.querySelectorAll('#wgmode button').forEach(b => b.classList.toggle('on', +b.dataset.v === w.mode));
+  wgSet('#wgauto', c.autostart);
+  $('#wgmsg').className = w.bad ? 'bad' : 'dim'; $('#wgmsg').textContent = w.msg || '';
+
+  const kv = [], warn = [];
+  if (srv) {
+    kv.push(['Tunnel', `${c.subnet}.1/24 (the board), clients from ${c.subnet}.2`]);
+    kv.push(['Listens on', `UDP ${c.port}`]);
+    kv.push(['Configs dial', `<span class="${w.guess ? 'bad' : ''}">${esc(w.endpoint)}</span>${w.guess ? ' <span class="dim">(LAN address: works only at home)</span>' : ''}`]);
+    kv.push(['Public IP', w.public_ip || '<span class="dim">unknown</span>']);
+    kv.push(["Router's WAN IP", w.wan_ip ? esc(w.wan_ip) + (w.cgnat ? ' <span class="bad">(not public: CGNAT)</span>' : '') : '<span class="dim">unknown</span>']);
+    kv.push(['Port forward', c.upnp ? `<span class="${w.upnp === 2 ? 'good' : w.upnp >= 3 ? 'bad' : ''}">${esc(w.upnp_msg || WG_UPNP[w.upnp] || '-')}</span>` : '<span class="dim">UPnP off: forward it by hand</span>']);
+    kv.push(['DuckDNS', c.duck ? `${esc(c.duck)}.duckdns.org ` + (w.ddns > 0 ? '<span class="good">updated</span>' : w.ddns < 0 ? '<span class="bad">update failed (token?)</span>' : !c.duck_token ? '<span class="bad">no token</span>' : '') : '<span class="dim">off</span>']);
+    kv.push(['This LAN', w.lan_net ? `${w.lan_net}/${w.lan_prefix}` + (c.lan ? '' : ' <span class="dim">(clients may not reach it)</span>') : '-']);
+    kv.push(['Server public key', `<code>${esc(w.pub)}</code>`]);
+    if (w.cgnat) warn.push('<b>CGNAT:</b> your router has no public address, so nothing can connect in from the internet. Ask your provider for a public IPv4, or use Client mode with a server of your own.');
+    else if (w.running && w.guess) warn.push('No public address known yet: client configs would point at the LAN address. Wait for the public IP lookup, or set DuckDNS / a public name.');
+    if (w.running && c.upnp && w.upnp >= 3) warn.push(`The router did not open the port: forward <b>UDP ${c.port}</b> to <b>${esc(w.lan_ip)}</b> in the router by hand.`);
+    wgSet('#wgport', c.port); wgSet('#wgsub', c.subnet); wgSet('#wgupnp', c.upnp); wgSet('#wglan', c.lan); wgSet('#wgfull', c.full);
+    wgSet('#wgdns', c.dns); wgSet('#wghost', c.host); wgSet('#wgduck', c.duck);
+    const tok = $('#wgducktok'); if (document.activeElement !== tok) tok.placeholder = c.duck_token ? 'token (saved)' : 'token';
+    ['#wgh_ip', '#wgh_ip2'].forEach(i => $(i).textContent = w.lan_ip || 'the board');
+    ['#wgh_port', '#wgh_port2'].forEach(i => $(i).textContent = c.port);
+
+    let h = '';
+    for (const p of w.peers) {
+      const state = !p.en ? '<span class="dim">disabled</span>' : p.up ? '<span class="good">connected</span>' : '<span class="dim">idle</span>';
+      h += `<tr><td><span class="wgdot${p.up ? ' on' : ''}"></span>${p.en ? '' : '<s>'}${esc(p.name)}${p.en ? '' : '</s>'}</td><td>${esc(p.ip)}</td><td>${state}</td>
+        <td class="num">${wgAgo(p.hs)}</td><td class="hide-sm">${p.ep ? esc(p.ep) + ':' + p.ep_port : '-'}</td>
+        <td class="num">${humanSize(p.rx)}</td><td class="num">${humanSize(p.tx)}</td>
+        <td><button class="mini primary" data-wgconf="${p.slot}" ${p.priv ? '' : 'disabled title="imported key: no config on the board"'}>Config</button><button class="mini" data-wgen="${p.slot}" data-on="${p.en ? 0 : 1}">${p.en ? 'Disable' : 'Enable'}</button><button class="mini" data-wgren="${p.slot}">Rename</button><button class="mini danger" data-wgdel="${p.slot}">Remove</button></td></tr>`;
+    }
+    if (!w.peers.length) h = '<tr><td colspan="8" class="empty">No clients yet: type a name and press “+ Add client”.</td></tr>';
+    /* only touch the DOM when something changed, so a click is never lost to a re-render */
+    if (h !== wgPeersHtml) { wgPeersHtml = h; $('#wgpeers tbody').innerHTML = h; }
+  } else {
+    kv.push(['Tunnel address', w.tun ? `${w.tun}/${w.tun_prefix}` : c.cl ? `${c.cl.addr}/${c.cl.prefix}` : '-']);
+    kv.push(['Board public key', `<code>${esc(w.pub)}</code>`]);
+    if (!c.cl_valid) warn.push('No config yet: paste or upload one below.');
+    const cl = c.cl, ck = [];
+    if (cl) {
+      const p = w.peers[0] || {};
+      ck.push(['Server', `${esc(cl.endpoint)}:${cl.port}` + (p.ep && p.ep !== '0.0.0.0' ? ` <span class="dim">(${esc(p.ep)})</span>` : '')]);
+      ck.push(['Server public key', `<code>${esc(cl.peer)}</code>`]);
+      ck.push(['Routed through the tunnel', cl.routes.map(esc).join(', ') + (cl.skipped ? ` <span class="dim">(${cl.skipped} not routed: default route / IPv6)</span>` : '')]);
+      ck.push(['DNS', cl.dns || '-']);
+      ck.push(['Keepalive', cl.keepalive + ' s' + (cl.psk ? ', pre-shared key' : '')]);
+      ck.push(['Last handshake', wgAgo(p.hs)]);
+      $('#wgclsum').innerHTML = w.cl_hs ? '<span class="good">connected</span>' : w.running ? 'connecting' : 'stopped';
+      /* what the other side needs for this board */
+      const allowed = [cl.addr + '/32'].concat(c.cl_share && w.lan_net ? [`${w.lan_net}/${w.lan_prefix}`] : []);
+      $('#wgsrvpeer').textContent = `# on the server, for this board:\n[Peer]\nPublicKey = ${w.pub}\nAllowedIPs = ${allowed.join(', ')}` +
+        (cl.psk ? '\nPresharedKey = (the same as in the imported config)' : '');
+    } else { $('#wgclsum').textContent = ''; $('#wgsrvpeer').textContent = ''; }
+    $('#wgclkv').innerHTML = ck.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+    wgSet('#wgshare', c.cl_share);
+    $('#wgforget').disabled = !c.cl_valid;
+  }
+  $('#wgkv').innerHTML = kv.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  $('#wgwarn').innerHTML = warn.join('<br>');
+  $('#wgwarn').style.display = warn.length ? 'block' : 'none';
+}
+async function wgShowConf(slot) {
+  let j;
+  try { j = await get('/api/wg/conf?i=' + slot); } catch (e) { toast('No config for this client', true); return; }
+  const p = (wg.peers || []).find(x => x.slot === slot) || {name: 'client'};
+  openModal(`Config: ${esc(p.name)}`, `<div class="wgconf"><canvas id="wgqr"></canvas><pre class="wgpre">${esc(j.conf)}</pre></div>
+    <div class="ctlrow"><a href="/api/wg/conf?i=${slot}&dl=1" download><button class="primary">Download .conf</button></a><button id="wgcopy">Copy</button>
+    <span class="dim">WireGuard app: + → Scan from QR code. The config holds the client's private key: treat it like a password.</span></div>`, 'wg');
+  const n = j.qr.n, cv = $('#wgqr');
+  if (!n) { cv.remove(); return; }
+  const q = 4, s = Math.max(3, Math.floor(Math.min(320, innerWidth - 80) / (n + 2 * q)));
+  cv.width = cv.height = (n + 2 * q) * s;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = '#000';
+  j.qr.rows.forEach((r, y) => { for (let x = 0; x < n; x++) if (parseInt(r[x >> 2], 16) & (8 >> (x & 3))) g.fillRect((x + q) * s, (y + q) * s, s, s); });
+  $('#wgcopy').onclick = () => navigator.clipboard.writeText(j.conf).then(() => toast('Copied'), () => toast('Copy needs https or localhost; select the text instead', true));
+}
+$('#wgtoggle').addEventListener('click', () => wgOp(wg && wg.running ? 'stop' : 'start', wg && wg.running ? 'VPN stopped' : 'VPN starting').catch(() => {}));
+$('#wgmode').addEventListener('click', e => {
+  const b = e.target.closest('button[data-v]');
+  if (!b || !wg || +b.dataset.v === wg.mode) return;
+  wgPeersHtml = '';
+  wgOp('mode&v=' + b.dataset.v, +b.dataset.v ? 'Client mode' : 'Server mode').catch(() => {});
+});
+$('#wgauto').addEventListener('change', e => wgOp('autostart&on=' + (e.target.checked ? 1 : 0), e.target.checked ? 'Starts on boot' : 'No autostart').catch(() => {}));
+$('#wgupnp').addEventListener('change', e => wgOp('upnp&on=' + (e.target.checked ? 1 : 0)).catch(() => {}));
+$('#wglan').addEventListener('change', e => wgOp('lan&on=' + (e.target.checked ? 1 : 0)).catch(() => {}));
+$('#wgfull').addEventListener('change', e => wgOp('full&on=' + (e.target.checked ? 1 : 0), 'Applies to configs shown from now on').catch(() => {}));
+$('#wgdns').addEventListener('change', e => wgOp('dns&v=' + e.target.value, 'Applies to configs shown from now on').catch(() => {}));
+$('#wgshare').addEventListener('change', e => wgOp('clshare&on=' + (e.target.checked ? 1 : 0)).catch(() => {}));
+document.querySelectorAll('[data-wgsave]').forEach(b => b.addEventListener('click', () => {
+  const k = b.dataset.wgsave, enc = encodeURIComponent;
+  if (k === 'port') wgOp('port&v=' + enc($('#wgport').value), 'Port saved').catch(() => {});
+  if (k === 'subnet') wgOp('subnet&v=' + enc($('#wgsub').value.replace(/\.0(\/24)?$/, '')), 'Subnet saved').catch(() => {});
+  if (k === 'host') wgOp('host&v=' + enc($('#wghost').value.trim()), 'Saved').catch(() => {});
+  if (k === 'duck') {
+    const t = $('#wgducktok').value.trim();
+    wgOp('duck&d=' + enc($('#wgduck').value.trim().replace(/\.duckdns\.org$/i, '')) + (t ? '&t=' + enc(t) : ''), 'DuckDNS saved')
+      .then(() => { $('#wgducktok').value = ''; }).catch(() => {});
+  }
+}));
+$('#wgregen').addEventListener('click', () => {
+  if (confirm('Make a new server key?\n\nEvery client config stops working until it is scanned / downloaded again.')) wgOp('regen', 'New server key').catch(() => {});
+});
+$('#wgforget').addEventListener('click', () => {
+  if (confirm('Forget the client config? The keys and the server address are deleted from the board.')) wgOp('clforget', 'Config deleted').catch(() => {});
+});
+const wgAdd = () => {
+  const n = $('#wgname').value.trim();
+  if (!n) { toast('Type a name first', true); $('#wgname').focus(); return; }
+  wgOp('add&name=' + encodeURIComponent(n), 'Client added').then(j => { $('#wgname').value = ''; wgShowConf(j.slot); }).catch(() => {});
+};
+$('#wgadd').addEventListener('click', wgAdd);
+$('#wgname').addEventListener('keydown', e => { if (e.key === 'Enter') wgAdd(); });
+$('#wgpeers').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.wgconf) wgShowConf(+b.dataset.wgconf);
+  else if (b.dataset.wgen) wgOp(`enable&i=${b.dataset.wgen}&on=${b.dataset.on}`).catch(() => {});
+  else if (b.dataset.wgren) {
+    const p = wg.peers.find(x => x.slot === +b.dataset.wgren), v = prompt('New name', p ? p.name : '');
+    if (v && v.trim()) wgOp(`rename&i=${b.dataset.wgren}&name=` + encodeURIComponent(v.trim().slice(0, 19))).catch(() => {});
+  } else if (b.dataset.wgdel) {
+    const p = wg.peers.find(x => x.slot === +b.dataset.wgdel);
+    if (confirm(`Remove ${p ? p.name : 'this client'}? Its key stops working at once.`)) wgOp('del&i=' + b.dataset.wgdel, 'Client removed').catch(() => {});
+  }
+});
+$('#wgfile').addEventListener('change', e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (f.size > 4096) { toast('Too big for a WireGuard config', true); return; }
+  f.text().then(t => { $('#wgimport').value = t; });
+});
+$('#wgimportbtn').addEventListener('click', async () => {
+  const t = $('#wgimport').value.trim();
+  if (!t) { toast('Paste a config first', true); return; }
+  try {
+    const r = await fetch('/api/wg/import', {method: 'POST', headers: {'Content-Type': 'text/plain'}, body: t + '\n'});
+    let j = {}; try { j = await r.json(); } catch (e) {}
+    if (!r.ok || j.ok === false) throw new Error(j.error || r.status);
+    $('#wgimport').value = ''; $('#wgfile').value = '';
+    toast(/PrivateKey/i.test(t) ? 'Config imported' : 'Imported: the board made its own key, add its public key on the server');
+    wgPoll(true);
+  } catch (e) { toast(e.message, true); }
+});
+every(wgPoll, () => activeTab === 'vpn' ? 2000 : 15000);
 </script>
 </body>
 </html>

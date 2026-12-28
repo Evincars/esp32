@@ -24,6 +24,7 @@
 #include "wifi_csi.h"
 #include "wifi_ftm.h"
 #include "wifi_mgr.h"
+#include "wg_vpn.h"
 
 #define COLS 2
 #define GAP 4
@@ -48,6 +49,7 @@ static const tile_def_t TILES[] = {
     {"Repeater", UI_SCR_REPEATER, "NETWORK TOOLS"}, {"MAC identity", UI_SCR_IDENTITY, nullptr},
     {"SSH", UI_SCR_SSH, nullptr},                   {"Web server", UI_SCR_WEB, nullptr},
     {"FTP server", UI_SCR_FTP, nullptr},          {"Flight radar", UI_SCR_FLIGHTS, nullptr},
+    {"WireGuard VPN", UI_SCR_WG, nullptr},
 
     {"Bluetooth", UI_SCR_BLUETOOTH, "DEVICES"}, {"TV cast", UI_SCR_TVCAST, nullptr},
     {"SD card", UI_SCR_SDCARD, nullptr},        {"Files", UI_SCR_FILES, nullptr},
@@ -285,6 +287,18 @@ static void update(lv_timer_t *)
             else if (st.updated_us) set_value(i, UI_COL_GOOD, "%d aircraft", st.count);
             else if (st.locating) set_value(i, UI_COL_ACCENT, "locating");
             else set_value(i, dim, "idle");
+            break;
+        }
+        case UI_SCR_WG: {
+            wg_status_t st;
+            wg_status(&st);
+            if (!st.running) set_value(i, st.msg_bad ? UI_COL_BAD : dim, "%s", st.msg_bad ? "error" : "off");
+            else if (st.stopping) set_value(i, dim, "stopping");
+            else if (!st.up) set_value(i, st.msg_bad ? UI_COL_BAD : UI_COL_ACCENT, "%s", st.msg_bad ? "error" : "starting");
+            else if (st.mode == WG_MODE_CLIENT)
+                set_value(i, st.cl_handshake ? UI_COL_GOOD : UI_COL_ACCENT, "%s", st.cl_handshake ? "connected" : "connecting");
+            else if (st.peers_up) set_value(i, UI_COL_GOOD, "%d/%d connected", st.peers_up, st.peers);
+            else set_value(i, UI_COL_ACCENT, "listening, %d clients", st.peers);
             break;
         }
         case UI_SCR_SDCARD: {

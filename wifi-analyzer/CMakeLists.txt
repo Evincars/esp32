@@ -25,3 +25,10 @@ foreach(_wc wolfssl__wolfssl wolfssl__wolfssh)
             NO_WOLFSSL_ESP32_CRYPT_RSA_PRI)
     endif()
 endforeach()
+
+# WireGuard client mode routes the tunnel's AllowedIPs through a route hook
+# (components/wireguard/include/wg_lwip_hook.h): lwIP itself routes only by
+# interface subnet and a default route.
+idf_component_get_property(_lwip lwip COMPONENT_LIB)
+target_compile_options(${_lwip} PRIVATE "-I${PROJECT_DIR}/components/wireguard/include")
+target_compile_definitions(${_lwip} PRIVATE "ESP_IDF_LWIP_HOOK_FILENAME=\"wg_lwip_hook.h\"")

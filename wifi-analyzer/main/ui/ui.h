@@ -69,6 +69,7 @@ typedef enum {
     UI_SCR_FILES,
     UI_SCR_PING,
     UI_SCR_FLIGHTS,
+    UI_SCR_WG,
 } ui_screen_id_t;
 
 /* Entry point: shows the splash (normal boots), then calibration if needed, then `start`. */
@@ -169,6 +170,7 @@ lv_obj_t *ui_ftp_create(void);
 lv_obj_t *ui_files_create(void);
 lv_obj_t *ui_ping_create(void);
 lv_obj_t *ui_flights_create(void);
+lv_obj_t *ui_wg_create(void);
 /* Once a second from the status timer: visible satellite pass alerts (any screen). */
 void ui_flights_bg_tick(void);
 /* Stop the flight radar task (dashboard tile button); pass alerts leave it off. */

@@ -93,6 +93,32 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   higher than the threshold you set (the radar task is started once for that when the board is online). Tap a
   satellite on the display for its card (height, speed, sunlit, next pass); in the browser hovering an aircraft or a
   satellite shows a tooltip. The Flight radar tile on the dashboard has a stop button while the radar task runs.
+- **WireGuard VPN** - get into your home LAN from anywhere with the official WireGuard apps. Two modes:
+  - **Server** (default): the board listens on UDP 51820 and lets up to 8 clients (phone, laptop) into the LAN
+    through NAT (they appear as the board). "+ Add client" makes a key pair and a pre-shared key on the board and
+    shows the config as a **QR code** on the display or in the browser (scan it in the WireGuard app), or as a
+    `.conf` download. Clients can be disabled, renamed and removed; their state, last handshake, source address and
+    traffic are shown live. The board asks the router to forward the port by **UPnP** (renewed every 20 min, removed
+    on stop), looks up its **public IP**, keeps a **DuckDNS** name up to date and detects **CGNAT** (router WAN
+    address private / 100.64/10 / different from the public IP) — then nothing can connect in and the screen says so.
+    Options: tunnel subnet (default 10.6.0.0/24), LAN access on/off, "send all traffic" (full tunnel, 0.0.0.0/0),
+    DNS for the clients (router, none, 1.1.1.1, 9.9.9.9), your own public name, new server key, start on boot.
+  - **Client**: the board dials out to a WireGuard server you run (a VPS, your router) with a wg-quick config
+    (pasted/uploaded on the web page or imported from `*.conf` on the SD card; without a `PrivateKey` the board makes
+    one and shows its public key). Up to 4 IPv4 AllowedIPs are routed through the tunnel; with **Share this LAN** the
+    other side can reach this network through the board. This is the way in from behind CGNAT. It waits for SNTP
+    time first (WireGuard handshakes carry a timestamp that must grow across reboots).
+
+  The protocol core is [wireguard-lwip](https://github.com/smartalock/wireguard-lwip) as packaged by
+  [esp_wireguard](https://github.com/trombik/esp_wireguard) (BSD-3, `components/wireguard/LICENSE`), with
+  fixes: inbound packets are checked against the peer's AllowedIPs by their **source** address (upstream checked
+  the destination, which dropped all traffic to the LAN), the first packet of a new session can no longer be
+  replayed, the handshake rate limit was inverted, plus per-peer counters and dynamic routes. lwIP has no routing
+  table, so `wg_lwip_hook.h` takes over `LWIP_HOOK_IP4_ROUTE_SRC` to send the client-mode AllowedIPs into the
+  tunnel. Tested on the host against an independent Noise_IKpsk2 implementation (handshake, data both ways,
+  replay, spoofed source, rate limit, bad MAC). The lwIP task stack is 5120 B (`sdkconfig.defaults`) for the
+  handshake's crypto. **Security:** the web dashboard has no password, so anyone on your LAN can download client
+  configs; keep the web server off when you don't need it.
 - **Browser file manager** - the HTTP dashboard's **SD card files** section lists the card at `/sdcard` with
   a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads use a plain `POST` body so
   very large files (gigabytes on a 256 GB card) stream through without ever living in RAM.
@@ -210,6 +236,10 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 | `main/maptiles.*` | OSM tile download, PSRAM/SD cache, PNG decode, style filters, Web Mercator helpers |
 | `main/net_https.*` | small keep-alive HTTPS client (certificate bundle, body into PSRAM, rate-limit headers) |
 | `main/ui/ui_flights.cpp` | Flight radar screen (map, list, overflights, settings) |
+| `components/wireguard/` | WireGuard protocol (wireguard-lwip, modified), key generation, route hook (`wg_extra.c`, `wg_lwip_hook.h`) |
+| `main/wg_vpn.*` | VPN worker: netif/peers, NAT, UPnP, public IP, DuckDNS, settings in NVS, QR codes |
+| `main/wg_conf.*` | wg-quick config parser/writer, base64 keys, IP helpers (host-testable) |
+| `main/ui/ui_wg.cpp` | WireGuard screen (status, clients with QR codes, settings, SD import) |
 | `main/web_server.*`, `main/web/index.html` | HTTP dashboard and JSON API |
 | `main/ui/` | one file per screen, shared widgets and the palettes in `ui_common.cpp` |
 
@@ -224,3 +254,8 @@ interval&s=|style&s=|zone&km=|gnd&on=|alerts&on=|watch&v=|fav_add&name=[&lat=&lo
 sat&on=|starlink&on=|satalert&on=|satel&v=|satlead&v=|satpick&v=<bitmask>|satids&v=` controls it. `GET /api/sats` returns satellite
 positions (with their drift per second), ground tracks, the upcoming passes (Unix times) and the built-in list
 (`cat`, with the ticked ones in the `pick` bitmask). Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.
+`GET /api/wg` returns the VPN state, settings (`cfg`, without the DuckDNS token) and clients. `POST /api/wg?op=start|stop|
+add&name=|del&i=|enable&i=&on=|rename&i=&name=|mode&v=0|1|autostart&on=|port&v=|subnet&v=a.b.c|upnp&on=|lan&on=|full&on=|
+dns&v=0-3|host&v=|duck&d=[&t=]|regen|clshare&on=|clforget` changes it. `GET /api/wg/conf?i=<slot>` returns a client's config
+and its QR code (`qr.rows`, hex, MSB = leftmost module); add `&dl=1` for the `.conf` file. `POST /api/wg/import` takes a
+wg-quick config as the request body (client mode).
