@@ -191,6 +191,7 @@ void ui_reload(void)
 static void update_status(lv_timer_t *)
 {
     static uint32_t tick;
+    ui_flights_bg_tick(); /* satellite pass alerts, on every screen */
     if (!s_hdr_net) return;
     tick++;
 

@@ -19,6 +19,7 @@
 #include "maptiles.h"
 #include "net_https.h"
 #include "resman.h"
+#include "sats.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "flights";
@@ -53,6 +54,7 @@ static int64_t s_quota_reset_at_us; /* esp_timer time the adsb.lol window resets
 static volatile bool s_locate_req, s_refresh_req, s_loc_dirty;
 static volatile bool s_ui_on;
 static volatile int s_ui_radius = 40, s_web_radius = 40;
+static double s_ui_lat = NAN, s_ui_lon = NAN, s_web_lat = NAN, s_web_lon = NAN; /* view centres, s_lock */
 static volatile int64_t s_web_last_us;
 
 /* map frames: two RGB565 buffers, allocated once and kept (the LVGL image may
@@ -65,6 +67,7 @@ static uint32_t s_ui_seen_gen;   /* last gen the screen switched to */
 static struct {
     int z, style, w, h;
     uint16_t bg;
+    double clat, clon; /* NAN = your location */
     bool valid;
 } s_want;
 
@@ -554,7 +557,7 @@ static int cmp_dist(const void *a, const void *b)
 }
 
 /* returns seconds until the next query */
-static int fetch_aircraft(https_conn_t *conn, int radius_nm)
+static int fetch_aircraft(https_conn_t *conn, double qlat, double qlon, int radius_nm)
 {
     flights_status_t st;
     flights_status(&st);
@@ -572,7 +575,7 @@ static int fetch_aircraft(https_conn_t *conn, int radius_nm)
 
     char url[96];
     /* home rounded to ~1 km: enough for a 5+ nm query, and less precise data leaves the board */
-    snprintf(url, sizeof(url), "https://api.adsb.lol/v2/point/%.2f/%.2f/%d", st.lat, st.lon, radius_nm);
+    snprintf(url, sizeof(url), "https://api.adsb.lol/v2/point/%.2f/%.2f/%d", qlat, qlon, radius_nm);
     lock();
     s_st.fetching = true;
     unlock();
@@ -622,9 +625,13 @@ static int fetch_aircraft(https_conn_t *conn, int radius_nm)
     bool truncated = r.truncated;
     free(r.body);
 
-    for (int i = 0; i < n; i++) predict(tmp[i], st.lat, st.lon);
+    /* keep the FL_MAX nearest to the middle of the view(s), then measure
+       everything (distance, closest approach) from your location */
+    for (int i = 0; i < n; i++) tmp[i].dist_km = fl_distance_km(qlat, qlon, tmp[i].lat, tmp[i].lon);
     qsort(tmp, n, sizeof(flight_t), cmp_dist);
     int keep = std::min(n, FL_MAX);
+    for (int i = 0; i < keep; i++) predict(tmp[i], st.lat, st.lon);
+    qsort(tmp, keep, sizeof(flight_t), cmp_dist);
 
     lock();
     memcpy(s_list, tmp, sizeof(flight_t) * keep);
@@ -633,6 +640,8 @@ static int fetch_aircraft(https_conn_t *conn, int radius_nm)
     s_st.count = keep;
     s_st.total = total;
     s_st.radius_nm = radius_nm;
+    s_st.q_lat = qlat;
+    s_st.q_lon = qlon;
     s_st.updated_us = s_fetched_us;
     s_st.interval_s = interval;
     unlock();
@@ -652,7 +661,8 @@ static bool frame_wanted(fl_frame_t *meta_out, uint16_t *bg)
     bool ok = s_want.valid && s_st.have_loc;
     if (ok) {
         double ox, oy;
-        map_world_px(s_st.lat, s_st.lon, s_want.z, &ox, &oy);
+        bool home = std::isnan(s_want.clat);
+        map_world_px(home ? s_st.lat : s_want.clat, home ? s_st.lon : s_want.clon, s_want.z, &ox, &oy);
         meta_out->w = s_want.w;
         meta_out->h = s_want.h;
         meta_out->z = s_want.z;
@@ -717,6 +727,45 @@ static bool online_now(char *ssid, size_t n)
     return true;
 }
 
+/* One query for whoever is watching: the circle that holds the device view
+   and the web view (each a centre plus the radius that fills it). */
+static void query_circle(bool ui_on, bool web_on, double home_lat, double home_lon, double *qlat, double *qlon,
+                         int *radius_nm)
+{
+    struct C {
+        double lat, lon, r;
+    } c[2];
+    int n = 0;
+    lock();
+    if (ui_on)
+        c[n++] = {std::isnan(s_ui_lat) ? home_lat : s_ui_lat, std::isnan(s_ui_lat) ? home_lon : s_ui_lon,
+                  s_ui_radius * 1.852};
+    if (web_on)
+        c[n++] = {std::isnan(s_web_lat) ? home_lat : s_web_lat, std::isnan(s_web_lat) ? home_lon : s_web_lon,
+                  s_web_radius * 1.852};
+    unlock();
+    C q = n ? c[0] : C{home_lat, home_lon, 40 * 1.852};
+    if (n == 2) {
+        double d = fl_distance_km(c[0].lat, c[0].lon, c[1].lat, c[1].lon);
+        if (d + c[1].r <= c[0].r) {
+            q = c[0];
+        } else if (d + c[0].r <= c[1].r) {
+            q = c[1];
+        } else {
+            /* smallest circle around both: its centre lies on the line between them */
+            double R = (d + c[0].r + c[1].r) / 2, k = (R - c[0].r) / d;
+            double dlon = c[1].lon - c[0].lon;
+            if (dlon > 180) dlon -= 360;
+            if (dlon < -180) dlon += 360;
+            q = {c[0].lat + (c[1].lat - c[0].lat) * k, c[0].lon + dlon * k, R};
+            if (q.r > FL_RADIUS_MAX_NM * 1.852) q = c[0]; /* too far apart: the display wins */
+        }
+    }
+    *qlat = q.lat;
+    *qlon = q.lon;
+    *radius_nm = std::clamp((int)ceil(q.r / 1.852), 5, FL_RADIUS_MAX_NM);
+}
+
 static void worker(void *)
 {
     https_conn_t *api = https_conn_new();   /* adsb.lol + geolocation */
@@ -736,9 +785,14 @@ static void worker(void *)
         lock();
         s_st.online = online;
         bool have_loc = s_st.have_loc;
+        double home_lat = s_st.lat, home_lon = s_st.lon;
         int src = s_st.src;
         s_st.next_fetch_s = next_fetch > now ? (int)((next_fetch - now) / 1000000) : 0;
         unlock();
+
+        /* satellites: positions and passes are computed on the board, only the
+           orbits come from the network (twice a day) */
+        if (sats_service(api, online, have_loc, home_lat, home_lon)) last_api_use = esp_timer_get_time();
 
         if (!online) {
             if (watching) set_msg(true, "Connect to Wi-Fi with internet access");
@@ -762,9 +816,14 @@ static void worker(void *)
 
         if (watching && have_loc && (s_refresh_req || now >= next_fetch)) {
             s_refresh_req = false;
-            int r = std::max(s_ui_on ? (int)s_ui_radius : 0, web_on ? (int)s_web_radius : 0);
-            r = std::clamp(r, 5, FL_RADIUS_MAX_NM);
-            int wait = fetch_aircraft(api, r);
+            lock();
+            home_lat = s_st.lat; /* locate() may just have moved it */
+            home_lon = s_st.lon;
+            unlock();
+            double qlat, qlon;
+            int r;
+            query_circle(s_ui_on, web_on, home_lat, home_lon, &qlat, &qlon, &r);
+            int wait = fetch_aircraft(api, qlat, qlon, r);
             last_api_use = esp_timer_get_time();
             next_fetch = last_api_use + (int64_t)wait * 1000000;
         }
@@ -905,19 +964,42 @@ int flights_get(flight_t *out, int max, int64_t *fetched_us)
     return n < 0 ? 0 : n;
 }
 
-void flights_ui_active(bool on, int radius_nm)
+void flights_ui_active(bool on, int radius_nm, double lat, double lon)
 {
+    init_once();
     s_ui_on = on;
     s_ui_radius = radius_nm;
+    lock();
+    s_ui_lat = lat;
+    s_ui_lon = lon;
+    unlock();
     if (on) wake();
 }
 
-void flights_web_touch(int radius_nm)
+void flights_web_touch(int radius_nm, double lat, double lon)
 {
+    init_once();
     bool was = s_web_last_us && esp_timer_get_time() - s_web_last_us < WEB_FRESH_US;
     s_web_last_us = esp_timer_get_time();
     if (radius_nm > 0) s_web_radius = radius_nm;
+    lock();
+    s_web_lat = lat;
+    s_web_lon = lon;
+    unlock();
     if (!was) wake();
+}
+
+bool flights_covers(double lat, double lon, int radius_nm)
+{
+    flights_status_t st;
+    flights_status(&st);
+    if (!st.updated_us || !st.radius_nm) return false;
+    if (std::isnan(lat)) {
+        lat = st.lat;
+        lon = st.lon;
+    }
+    double d = fl_distance_km(st.q_lat, st.q_lon, lat, lon);
+    return d + radius_nm * 1.852 <= st.radius_nm * 1.852 + 1.0;
 }
 
 void flights_locate(void)
@@ -954,11 +1036,14 @@ void flights_persist(void)
     app_settings_save();
 }
 
-void flights_map_request(int z, int style, int w, int h, uint16_t bg)
+void flights_map_request(int z, int style, int w, int h, uint16_t bg, double clat, double clon)
 {
     init_once();
     lock();
-    bool changed = !s_want.valid || s_want.z != z || s_want.style != style || s_want.w != w || s_want.h != h;
+    bool same_c = std::isnan(clat) ? std::isnan(s_want.clat) : clat == s_want.clat && clon == s_want.clon;
+    bool changed = !s_want.valid || s_want.z != z || s_want.style != style || s_want.w != w || s_want.h != h || !same_c;
+    s_want.clat = clat;
+    s_want.clon = clon;
     s_want.z = z;
     s_want.style = style;
     s_want.w = w;

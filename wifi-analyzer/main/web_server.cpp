@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "app_settings.h"
@@ -34,6 +35,7 @@
 #include "lwip/sockets.h"
 #include "netping.h"
 #include "resman.h"
+#include "sats.h"
 #include "oui.h"
 #include "pkt_decode.h"
 #include "portscan.h"
@@ -73,6 +75,9 @@ typedef struct {
     spec_status_t spec;
     csi_status_t csi;
     flight_t flights[FL_MAX];
+    sat_pos_t sats[SAT_MAX];
+    sat_track_t sat_trk[SAT_TRACK_MAX];
+    sat_pass_t sat_pass[SAT_PASS_MAX];
 } scratch_t;
 
 static scratch_t *W;
@@ -1740,16 +1745,28 @@ static bool flights_ensure(httpd_req_t *req)
     return false;
 }
 
-/* GET /api/flights?r=<radius nm the browser view needs>
+/* GET /api/flights?r=<radius nm the browser view needs>&c=<lat,lon of its centre>
    Status, location and the aircraft list (nearest first) with the predicted
    closest approach. Polling this keeps the board querying adsb.lol. */
 static esp_err_t h_flights(httpd_req_t *req)
 {
     note_client(req);
     if (!flights_ensure(req)) return ESP_OK;
-    char rq[8] = "";
+    char rq[8] = "", cq[32] = "";
     int r = query_str(req, "r", rq, sizeof(rq)) ? atoi(rq) : 0;
-    flights_web_touch(r);
+    double clat = NAN, clon = NAN;
+    if (query_str(req, "c", cq, sizeof(cq))) {
+        char *e1 = nullptr, *e2 = nullptr;
+        double la = strtod(cq, &e1);
+        if (e1 && (*e1 == ',' || *e1 == ' ')) {
+            double lo = strtod(e1 + 1, &e2);
+            if (e2 != e1 + 1 && fabs(la) <= 85 && fabs(lo) <= 180) {
+                clat = la;
+                clon = lo;
+            }
+        }
+    }
+    flights_web_touch(r, clat, clon);
     flights_persist();
 
     flights_status_t st;
@@ -1781,6 +1798,15 @@ static esp_err_t h_flights(httpd_req_t *req)
     j.fmt(",\"zone\":%d,\"hide_gnd\":%s,\"alerts\":%s,", g_settings.fl_zone_km,
           g_settings.fl_hide_gnd ? "true" : "false", g_settings.fl_alerts ? "true" : "false");
     j.kv_str("watch", g_settings.fl_watch);
+    j.raw(",\"favs\":[");
+    for (int i = 0, k = 0; i < FL_FAV_MAX; i++) {
+        const fl_fav_t &f = g_settings.fl_fav[i];
+        if (!f.name[0]) continue;
+        j.fmt("%s{\"i\":%d,\"lat\":%.5f,\"lon\":%.5f,", k++ ? "," : "", i, f.lat, f.lon);
+        j.kv_str("n", f.name);
+        j.raw("}");
+    }
+    j.raw("]");
     j.fmt(",\"since\":%.1f,\"ac\":[", since);
     for (int i = 0; i < n; i++) {
         const flight_t &f = W->flights[i];
@@ -1812,7 +1838,8 @@ static esp_err_t h_flights(httpd_req_t *req)
 }
 
 /* POST /api/flights?op=locate | set&lat=&lon= | refresh | key&key= | interval&s= | style&s= |
-   zone&km= | gnd&on= | alerts&on= | watch&v= */
+   zone&km= | gnd&on= | alerts&on= | watch&v= | fav_add&name=[&lat=&lon=] | fav_del&i= | fav_use&i= |
+   sat&on= | starlink&on= | satalert&on= | satel&v= | satlead&v= | satids&v= */
 static esp_err_t h_flights_op(httpd_req_t *req)
 {
     note_client(req);
@@ -1870,10 +1897,125 @@ static esp_err_t h_flights_op(httpd_req_t *req)
         query_str(req, "v", v, sizeof(v));
         strlcpy(g_settings.fl_watch, v, sizeof(g_settings.fl_watch));
         app_settings_save();
+    } else if (!strcmp(op, "fav_add")) {
+        char name[sizeof(g_settings.fl_fav[0].name)] = "", la[20] = "", lo[20] = "";
+        query_str(req, "name", name, sizeof(name));
+        flights_status_t st;
+        flights_status(&st);
+        double lat = st.have_loc ? st.lat : NAN, lon = st.have_loc ? st.lon : NAN;
+        if (query_str(req, "lat", la, sizeof(la)) && query_str(req, "lon", lo, sizeof(lo))) {
+            lat = atof(la);
+            lon = atof(lo);
+        }
+        if (!name[0] || std::isnan(lat) || fabs(lat) > 85 || fabs(lon) > 180)
+            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"name and a location needed\"}");
+        if (!fl_fav_add(name, lat, lon))
+            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"favourites are full (8) - delete one\"}");
+    } else if (!strcmp(op, "fav_del") || !strcmp(op, "fav_use")) {
+        char v[4] = "";
+        query_str(req, "i", v, sizeof(v));
+        int i = atoi(v);
+        if (!v[0] || i < 0 || i >= FL_FAV_MAX || !g_settings.fl_fav[i].name[0])
+            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"no such favourite\"}");
+        if (op[4] == 'd') {
+            fl_fav_del(i);
+        } else {
+            flights_set_manual(g_settings.fl_fav[i].lat, g_settings.fl_fav[i].lon);
+            flights_persist();
+        }
+    } else if (!strcmp(op, "sat") || !strcmp(op, "starlink") || !strcmp(op, "satalert")) {
+        char v[4] = "";
+        query_str(req, "on", v, sizeof(v));
+        bool on = v[0] == '1' || v[0] == 't';
+        if (!strcmp(op, "sat")) g_settings.sat_on = on;
+        else if (op[1] == 't') g_settings.sat_starlink = on;
+        else g_settings.sat_alerts = on;
+        app_settings_save();
+    } else if (!strcmp(op, "satel") || !strcmp(op, "satlead")) {
+        char v[6] = "";
+        query_str(req, "v", v, sizeof(v));
+        int x = atoi(v);
+        if (op[3] == 'e') {
+            if (x < 0 || x > 90) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"0-90 deg\"}");
+            g_settings.sat_min_el = (uint8_t)x;
+        } else {
+            if (x < 1 || x > 60) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"1-60 min\"}");
+            g_settings.sat_lead_min = (uint8_t)x;
+        }
+        app_settings_save();
+    } else if (!strcmp(op, "satids")) {
+        char v[sizeof(g_settings.sat_ids)] = "";
+        query_str(req, "v", v, sizeof(v));
+        char clean[sizeof(g_settings.sat_ids)];
+        size_t k = 0;
+        for (const char *p = v; *p && k + 1 < sizeof(clean); p++)
+            if ((*p >= '0' && *p <= '9') || (*p == ',' && k && clean[k - 1] != ',')) clean[k++] = *p;
+        clean[k] = 0;
+        strlcpy(g_settings.sat_ids, clean, sizeof(g_settings.sat_ids));
+        app_settings_save();
+        sats_reload();
     } else {
         return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"unknown op\"}");
     }
     return send_json(req, nullptr, "{\"ok\":true}");
+}
+
+/* GET /api/sats: satellite positions (with their drift per second), ground
+   tracks of the listed objects and the upcoming passes over your location. */
+static esp_err_t h_sats(httpd_req_t *req)
+{
+    note_client(req);
+    sats_status_t ss;
+    sats_status(&ss);
+    int64_t at = 0;
+    int n = sats_positions(W->sats, SAT_MAX, &at);
+    int nt = sats_tracks(W->sat_trk, SAT_TRACK_MAX, nullptr);
+    int np = sats_passes(W->sat_pass, SAT_PASS_MAX);
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+
+    Json j(req);
+    j.fmt("{\"ok\":true,\"on\":%s,\"starlink\":%s,\"alerts\":%s,\"min_el\":%d,\"lead\":%d,", g_settings.sat_on ? "true" : "false",
+          g_settings.sat_starlink ? "true" : "false", g_settings.sat_alerts ? "true" : "false", g_settings.sat_min_el,
+          g_settings.sat_lead_min);
+    j.kv_str("ids", g_settings.sat_ids);
+    j.fmt(",\"time_ok\":%s,\"busy\":%s,\"bad\":%s,\"fetched\":%lld,\"computed\":%lld,", ss.time_ok ? "true" : "false",
+          ss.downloading || ss.computing ? "true" : "false", ss.msg_bad ? "true" : "false", (long long)ss.fetched_unix,
+          (long long)ss.passes_unix);
+    j.kv_str("msg", ss.msg);
+    j.fmt(",\"now\":%lld,\"at\":%lld,\"sats\":[", (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000, (long long)at);
+    for (int i = 0; i < n; i++) {
+        const sat_pos_t &p = W->sats[i];
+        j.fmt("%s{\"id\":%lu,\"k\":%d,", i ? "," : "", (unsigned long)p.norad, p.kind);
+        j.kv_str("n", p.name);
+        j.raw(",");
+        j.kv_str("l", p.launch);
+        j.fmt(",\"lat\":%.4f,\"lon\":%.4f,\"alt\":%.0f,\"dlat\":%.5f,\"dlon\":%.5f,", p.lat, p.lon, p.alt_km, p.dlat, p.dlon);
+        j.fmt("\"az\":%.1f,\"el\":%.1f,\"lit\":%s}", p.az, p.el, p.sunlit ? "true" : "false");
+    }
+    j.raw("],\"tracks\":[");
+    for (int t = 0; t < nt; t++) {
+        const sat_track_t &tr = W->sat_trk[t];
+        j.fmt("%s{\"id\":%lu,\"t0\":%lld,\"dt\":%d,\"p\":[", t ? "," : "", (unsigned long)tr.norad, (long long)tr.t0,
+              SAT_TRACK_STEP);
+        for (int k = 0; k < tr.n; k++) j.fmt("%s[%.3f,%.3f]", k ? "," : "", tr.pt[k][0], tr.pt[k][1]);
+        j.raw("]}");
+    }
+    j.raw("],\"passes\":[");
+    for (int i = 0; i < np; i++) {
+        const sat_pass_t &p = W->sat_pass[i];
+        j.fmt("%s{\"id\":%lu,\"k\":%d,\"tr\":%d,", i ? "," : "", (unsigned long)p.norad, p.kind, p.train);
+        j.kv_str("n", p.name);
+        j.fmt(",\"aos\":%lld,\"tca\":%lld,\"los\":%lld,\"max\":%.1f,", (long long)p.aos, (long long)p.tca, (long long)p.los,
+              p.max_el);
+        j.fmt("\"az0\":%.0f,\"azm\":%.0f,\"az1\":%.0f,\"vis\":%s", p.az_aos, p.az_tca, p.az_los, p.visible ? "true" : "false");
+        if (p.visible)
+            j.fmt(",\"v0\":%lld,\"v1\":%lld,\"vmax\":%.1f,\"vaz0\":%.0f,\"vaz1\":%.0f", (long long)p.vis_start,
+                  (long long)p.vis_end, p.vis_max_el, p.vis_az0, p.vis_az1);
+        j.raw("}");
+    }
+    j.raw("]}");
+    return j.finish();
 }
 
 /* ---------------- lifecycle ---------------- */
@@ -1936,6 +2078,7 @@ bool web_server_start(void)
         {"/api/ctl", HTTP_POST, h_ctl, nullptr},
         {"/api/flights", HTTP_GET, h_flights, nullptr},
         {"/api/flights", HTTP_POST, h_flights_op, nullptr},
+        {"/api/sats", HTTP_GET, h_sats, nullptr},
     };
     for (const httpd_uri_t &u : uris) httpd_register_uri_handler(s_server, &u);
     ESP_LOGI(TAG, "dashboard listening on port %d", cfg.server_port);

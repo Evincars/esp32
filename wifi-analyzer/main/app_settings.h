@@ -2,6 +2,13 @@
 
 #include <cstdint>
 
+/* a saved radar location */
+typedef struct {
+    char name[20];
+    float lat, lon;
+} fl_fav_t;
+#define FL_FAV_MAX 8
+
 typedef struct {
     uint8_t brightness;      /* 5..100 % */
     bool autoconnect;        /* reconnect to the last network at boot */
@@ -45,6 +52,14 @@ typedef struct {
     bool fl_hide_gnd;       /* hide aircraft on the ground */
     bool fl_alerts;         /* toasts for emergencies, watched aircraft, zone entries */
     char fl_watch[64];      /* watch list: callsign / registration / hex prefixes, comma separated */
+    /* (appended later) */
+    fl_fav_t fl_fav[FL_FAV_MAX]; /* favourite locations, name "" = free slot */
+    bool sat_on;            /* satellites on the radar map + pass predictions */
+    bool sat_starlink;      /* also recently launched Starlink trains */
+    bool sat_alerts;        /* toast before a visible pass */
+    uint8_t sat_min_el;     /* alert only for passes at least this high, degrees */
+    uint8_t sat_lead_min;   /* alert this many minutes before the pass */
+    char sat_ids[48];       /* NORAD catalogue numbers, comma separated */
 } app_settings_t;
 
 /* capture_target values */

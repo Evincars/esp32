@@ -169,6 +169,8 @@ lv_obj_t *ui_ftp_create(void);
 lv_obj_t *ui_files_create(void);
 lv_obj_t *ui_ping_create(void);
 lv_obj_t *ui_flights_create(void);
+/* Once a second from the status timer: visible satellite pass alerts (any screen). */
+void ui_flights_bg_tick(void);
 lv_obj_t *ui_clock_create(void);
 lv_obj_t *ui_settings_create(void);
 lv_obj_t *ui_about_create(void);

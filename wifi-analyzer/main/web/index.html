@@ -249,6 +249,13 @@ canvas#frmap.drag{cursor:grabbing}
 .fralert.warn{border-color:#ffb000;background:color-mix(in srgb,#ffb000 12%,var(--surface))}
 .frwatch{color:#ffb000;margin-right:3px}
 .fral{color:var(--dim);font-size:11px;margin-left:5px}
+.fralert.sat{border-color:#ff5fb8;background:color-mix(in srgb,#ff5fb8 12%,var(--surface))}
+.frfavs{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
+.frfav{display:inline-flex;align-items:center;gap:6px;font-size:12px;border:1px solid var(--border);border-radius:10px;padding:1px 4px 1px 9px}
+.frfav.on{border-color:var(--accent);color:var(--accent)}
+.frfav a{color:inherit;text-decoration:none}
+.frfav .x{cursor:pointer;color:var(--dim);padding:0 3px}.frfav .x:hover{color:var(--bad)}
+.satvis{color:#ff5fb8;font-weight:600}
 .frover{font-size:10px;font-weight:700;border-radius:3px;padding:0 4px;background:var(--bad);color:var(--bg);margin-left:4px}
 </style>
 </head>
@@ -578,7 +585,10 @@ canvas#frmap.drag{cursor:grabbing}
       <label class="chk" title="Shared with the display"><input type="checkbox" id="frgnd"> Hide on ground</label>
       <span class="dim" style="margin-left:auto">ground <span class="frlegend"></span> FL400</span>
     </div>
+    <div class="ctlrow" style="margin:0 0 8px"><span class="dim">Favourites</span> <span class="frfavs" id="frfavs"></span>
+      <button id="frfavsave">☆ Save this location…</button></div>
     <div class="fralert" id="fralert"></div>
+    <div class="fralert sat" id="satalert"></div>
     <div class="frwrap">
       <canvas id="frtiles"></canvas>
       <canvas id="frmap"></canvas>
@@ -620,6 +630,25 @@ canvas#frmap.drag{cursor:grabbing}
       Without an API key the limit is 500 requests a day per IP; the board slows down by itself when it gets low.
       Position comes from nearby Wi-Fi access points (BSSIDs only, never network names) via beaconDB, or from your IP address as a fallback; it is rounded to ~1 km before it goes to adsb.lol.
       Map tiles in this browser load straight from OpenStreetMap (the dark and light looks are just colour filters).</p>
+  </section>
+  <section class="wide">
+    <h2>Satellites <span class="aside" id="satsum"></span></h2>
+    <div class="ctlrow">
+      <label class="chk"><input type="checkbox" id="saton"> On the map</label>
+      <label class="chk"><input type="checkbox" id="satsl"> Starlink trains</label>
+      <label class="chk"><input type="checkbox" id="satal"> Alerts</label>
+      <label class="chk">for passes above
+        <select id="satel"><option value="10">10°</option><option value="20">20°</option><option value="30">30°</option><option value="45">45°</option><option value="60">60°</option></select>
+      </label>
+      <label class="chk"><select id="satlead"><option value="2">2 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option></select> ahead</label>
+      <button id="satids">Satellites…</button>
+    </div>
+    <div class="table"><table id="satpass"><thead><tr>
+      <th>When</th><th>Satellite</th><th class="num">Highest</th><th>Path</th><th>Visible</th>
+    </tr></thead><tbody></tbody></table></div>
+    <p class="note">Passes over your location in the next 30 hours, above 10°. <span class="satvis">Visible</span> means the satellite is lit by the Sun while your sky is dark (Sun at least 6° below the horizon) – that is when you can see it with the naked eye.
+      Orbits come from <a href="https://celestrak.org" target="_blank" rel="noopener" style="color:inherit">CelesTrak</a> twice a day and are computed on the board (SGP4); positions on the map move in real time.
+      Starlink trains are the batches launched in the last 30 days, still bunched together and low. Alerts appear here and on the display.</p>
   </section>
   <section class="wide">
     <h2>Aircraft <span class="aside" id="frcount"></span></h2>
@@ -2122,6 +2151,8 @@ function frDraw() {
     g.beginPath(); g.moveTo(hx - 9, hy); g.lineTo(hx - 3, hy); g.moveTo(hx + 3, hy); g.lineTo(hx + 9, hy);
     g.moveTo(hx, hy - 9); g.lineTo(hx, hy - 3); g.moveTo(hx, hy + 3); g.lineTo(hx, hy + 9); g.stroke();
   }
+  satDraw(g, P, W, H, halo);
+  if (satInView && !satTimer) satTimer = setTimeout(() => { satTimer = 0; frRedraw(); }, 200);  /* they move fast */
   if (!fr || !fr.ac) return;
 
   const list = fr.ac.filter(frShown), labels = frLabels && list.length <= 60;
@@ -2294,7 +2325,8 @@ function frNoMem(j) {
 
 async function frPoll() {
   if (activeTab !== 'flights') return;
-  const r = await fetch('/api/flights?r=' + frRadiusNm(), {cache: 'no-store'});
+  const c = !frFollow && frCtr ? `&c=${frCtr[0].toFixed(4)},${frCtr[1].toFixed(4)}` : '';
+  const r = await fetch('/api/flights?r=' + frRadiusNm() + c, {cache: 'no-store'});
   let j = {};
   try { j = await r.json(); } catch (e) {}
   if (r.status === 503) return frNoMem(j);
@@ -2316,8 +2348,150 @@ async function frPoll() {
     frGlide = g; frGlideAt = performance.now();
   }
   if (frStyle < 0) $('#frstyle').value = j.style;
-  frTrack(); frInfo(); frAlerts(); frTables(); frCard(); frRedraw();
+  frTrack(); frInfo(); frFavs(); frAlerts(); frTables(); frCard(); frRedraw();
 }
+
+/* ---- favourite locations (shared with the display) ---- */
+function frFavs() {
+  const L = fr && fr.loc, favs = (fr && fr.favs) || [];
+  const on = f => L && Math.abs(L.lat - f.lat) < 5e-4 && Math.abs(L.lon - f.lon) < 5e-4;
+  const html = favs.map(f => `<span class="frfav${on(f) ? ' on' : ''}" title="${f.lat.toFixed(4)}, ${f.lon.toFixed(4)}"><a href="#" data-fav="${f.i}">★ ${esc(f.n)}</a><span class="x" data-del="${f.i}" title="Remove">✕</span></span>`).join('')
+    || '<span class="dim">none yet – set a location and save it</span>';
+  const el = $('#frfavs');
+  if (el.innerHTML !== html) el.innerHTML = html;
+  $('#frfavsave').disabled = !L || favs.length >= 8;
+}
+$('#frfavs').addEventListener('click', e => {
+  const u = e.target.closest('[data-fav]'), d = e.target.closest('[data-del]');
+  if (u) { e.preventDefault(); frFollow = true; frOp('fav_use&i=' + u.dataset.fav, 'Location: ' + u.textContent.replace('★ ', '')); }
+  else if (d) { const f = (fr.favs || []).find(x => x.i === +d.dataset.del); if (f && confirm(`Remove “${f.n}” from favourites?`)) frOp('fav_del&i=' + d.dataset.del, 'Removed'); }
+});
+$('#frfavsave').addEventListener('click', () => {
+  const L = fr && fr.loc;
+  if (!L) return;
+  const n = prompt(`Name for ${L.lat.toFixed(4)}, ${L.lon.toFixed(4)}:`, L.city || '');
+  if (n && n.trim()) frOp(`fav_add&name=${encodeURIComponent(n.trim().slice(0, 19))}&lat=${L.lat}&lon=${L.lon}`, 'Saved to favourites');
+});
+
+/* ---- satellites: positions, ground tracks and passes computed by the board ---- */
+const SAT_COL = '#ff5fb8';
+let sat = null, satAt = 0, satInView = false, satTimer = 0;
+const satAlerted = new Set();
+const satNowMs = () => sat.now + (performance.now() - satAt);          /* the board's clock */
+function satPos(p) {
+  const dt = Math.max(0, Math.min(60, (satNowMs() - sat.at) / 1000));
+  let lon = p.lon + p.dlon * dt;
+  if (lon > 180) lon -= 360; else if (lon < -180) lon += 360;
+  return [p.lat + p.dlat * dt, lon];
+}
+const satShort = n => n.split(/[ (]/)[0];
+const satHM = t => new Date(t * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+function satWhen(t) {
+  const d = new Date(t * 1000), n = new Date();
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5);
+  return (days === 0 ? 'today' : days === 1 ? 'tomorrow' : d.toLocaleDateString([], {weekday: 'short'})) + ' ' + satHM(t);
+}
+const satTitle = p => p.k === 1 ? `${p.n} (${p.tr} sats)` : p.n;
+
+function satDraw(g, P, W, H, halo) {
+  satInView = false;
+  if (!sat || !sat.on) return;
+  const nowS = satNowMs() / 1000;
+  g.strokeStyle = SAT_COL;
+  for (const t of sat.tracks) {                       /* ground tracks: faint behind, bright ahead */
+    for (let k = 1; k < t.p.length; k++) {
+      const a = t.p[k - 1], b = t.p[k];
+      if (Math.abs(b[1] - a[1]) > 180) continue;
+      const past = t.t0 + k * t.dt < nowS, [x0, y0] = P(a[0], a[1]), [x1, y1] = P(b[0], b[1]);
+      if (Math.max(x0, x1) < -20 || Math.min(x0, x1) > W + 20 || Math.max(y0, y1) < -20 || Math.min(y0, y1) > H + 20) continue;
+      g.globalAlpha = past ? .3 : .75; g.lineWidth = past ? 1 : 2;
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+    }
+  }
+  g.globalAlpha = 1;
+  const trains = new Set();
+  for (const p of sat.sats) {
+    const [la, lo] = satPos(p), [x, y] = P(la, lo);
+    const inside = x > -10 && y > -10 && x < W + 10 && y < H + 10, c = p.lit ? SAT_COL : '#8a6a7c';
+    if (p.k === 1) {                                  /* Starlink: dots, the train named once */
+      if (!inside) continue;
+      satInView = true;
+      g.fillStyle = p.lit ? '#fff' : '#777'; g.beginPath(); g.arc(x, y, 2.2, 0, 2 * Math.PI); g.fill();
+      if (!trains.has(p.l)) { trains.add(p.l); frText(g, 'Starlink ' + p.l, x + 6, y + 9, c, halo); }
+      continue;
+    }
+    const lb = satShort(p.n) + (p.el > 0 ? ` ${Math.round(p.el)}°` : '');
+    if (inside) {
+      satInView = true;
+      g.strokeStyle = c; g.lineWidth = 3; g.beginPath(); g.moveTo(x - 10, y); g.lineTo(x + 10, y); g.stroke();
+      g.fillStyle = c; g.fillRect(x - 3.5, y - 3.5, 7, 7);
+      frText(g, lb, x + 8, y + 10, c, halo);
+    } else if (p.el > 0) {                            /* above your horizon, off the map: arrow on the edge */
+      const cx = W / 2, cy = H / 2, vx = x - cx, vy = y - cy, len = Math.hypot(vx, vy);
+      const k = Math.min(Math.abs(((vx > 0 ? W - 12 : 12) - cx) / (vx || 1e-9)), Math.abs(((vy > 0 ? H - 12 : 12) - cy) / (vy || 1e-9)));
+      const ex = cx + vx * k, ey = cy + vy * k, ux = vx / len, uy = vy / len;
+      g.fillStyle = c; g.beginPath(); g.moveTo(ex + ux * 8, ey + uy * 8); g.lineTo(ex - uy * 6, ey + ux * 6); g.lineTo(ex + uy * 6, ey - ux * 6); g.closePath(); g.fill();
+      frText(g, lb, Math.max(4, Math.min(W - 70, ex - ux * 20 - 18)), Math.max(10, Math.min(H - 10, ey - uy * 20)), c, halo);
+    }
+  }
+}
+
+function satTable() {
+  if (!sat) return;
+  const sum = [];
+  if (!sat.on) sum.push('<span class="dim">off</span>');
+  else if (sat.msg) sum.push(`<span class="${sat.bad ? 'bad' : 'dim'}">${esc(sat.msg)}</span>`);
+  $('#satsum').innerHTML = sum.join(' ');
+  const rows = sat.on ? sat.passes : [];
+  $('#satpass tbody').innerHTML = rows.length ? rows.map(p => `<tr${p.vis ? '' : ' class="dim"'}>
+      <td>${satWhen(p.aos)}</td><td>${p.vis ? '<b style="color:' + SAT_COL + '">●</b> ' : ''}${esc(satTitle(p))}</td>
+      <td class="num">${Math.round(p.max)}°</td><td>${frCompass(p.az0)} → ${frCompass(p.azm)} → ${frCompass(p.az1)} <span class="dim">${satHM(p.aos)}–${satHM(p.los)}</span></td>
+      <td>${p.vis ? `<span class="satvis">${satHM(p.v0)}–${satHM(p.v1)}</span>, from ${frCompass(p.vaz0)} to ${frCompass(p.vaz1)}, up to ${Math.round(p.vmax)}°`
+                   : 'no <span class="dim">(daylight or Earth\'s shadow)</span>'}</td></tr>`).join('')
+    : `<tr><td colspan="5" class="empty">${!sat.on ? 'Satellites are off.' : sat.computed ? 'No passes above 10° in the next 30 hours.' : (sat.msg || 'Waiting for the orbits…')}</td></tr>`;
+  const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
+  $('#saton').checked = sat.on; $('#satsl').checked = sat.starlink; $('#satal').checked = sat.alerts;
+  set('#satel', sat.min_el); set('#satlead', sat.lead);
+}
+
+/* banner while a visible pass is near; a toast once per pass (the display does the same) */
+function satAlerts() {
+  const el = $('#satalert'), now = satNowMs() / 1000;
+  const soon = sat && sat.on ? sat.passes.filter(p => p.vis && p.vmax >= sat.min_el && p.v1 > now && p.v0 - now < 30 * 60) : [];
+  if (soon.length) {
+    el.innerHTML = '🛰 ' + soon.map(p => {
+      const m = Math.ceil((p.v0 - now) / 60);
+      return `<b>${esc(satTitle(p))}</b> ${m > 0 ? `in ${m} min (${satHM(p.v0)})` : '<b>now</b>'}: from ${frCompass(p.vaz0)}, up to ${Math.round(p.vmax)}°, towards ${frCompass(p.vaz1)}`;
+    }).join(' · ');
+    el.style.display = 'block';
+  } else el.style.display = 'none';
+  if (!sat || !sat.alerts) return;
+  for (const p of soon) {
+    const k = p.id + ':' + p.aos;
+    if (satAlerted.has(k) || p.v0 - now > sat.lead * 60) continue;
+    satAlerted.add(k);
+    toast(`${satTitle(p)} visible ${p.v0 > now ? 'at ' + satHM(p.v0) : 'now'}: look ${frCompass(p.vaz0)}, up to ${Math.round(p.vmax)}°`);
+    break;
+  }
+}
+
+async function satPoll() {
+  const r = await fetch('/api/sats', {cache: 'no-store'});
+  if (!r.ok) throw new Error(r.status);
+  sat = await r.json(); satAt = performance.now();
+  satTable(); satAlerts(); frRedraw();
+}
+const satOp = (q, ok) => post('/api/flights?op=' + q).then(() => { if (ok) toast(ok); return satPoll(); }).catch(e => toast(e.message, true));
+$('#saton').addEventListener('change', e => satOp('sat&on=' + (e.target.checked ? 1 : 0), e.target.checked ? 'Satellites on' : 'Satellites off'));
+$('#satsl').addEventListener('change', e => satOp('starlink&on=' + (e.target.checked ? 1 : 0), 'Saved – downloading orbits'));
+$('#satal').addEventListener('change', e => satOp('satalert&on=' + (e.target.checked ? 1 : 0), e.target.checked ? 'Pass alerts on' : 'Pass alerts off'));
+$('#satel').addEventListener('change', e => satOp('satel&v=' + e.target.value, 'Saved'));
+$('#satlead').addEventListener('change', e => satOp('satlead&v=' + e.target.value, 'Saved'));
+$('#satids').addEventListener('click', () => {
+  const v = prompt('NORAD catalogue numbers to track, comma separated (up to 8).\n25544 = ISS, 48274 = Tiangong (CSS), 20580 = Hubble.\nFind others on celestrak.org.', sat ? sat.ids : '');
+  if (v === null) return;
+  satOp('satids&v=' + encodeURIComponent(v.replace(/[^0-9,]/g, '')).replace(/%2C/gi, ','), 'Saved – downloading orbits');
+});
 
 /* banner while an emergency or a watched aircraft is in range; a toast for each new one and for
    aircraft entering the watch zone (the display does the same on its own) */
@@ -2421,12 +2595,16 @@ $('#frlocate').addEventListener('click', async () => {
 });
 $('#frset').addEventListener('click', async () => {
   const L = fr && fr.loc;
-  const v = prompt('Your position as "latitude, longitude" (e.g. 50.0875, 14.4213):', L ? `${L.lat.toFixed(4)}, ${L.lon.toFixed(4)}` : '');
+  const v = prompt('Your position as "latitude, longitude", optionally followed by a name to keep it in the favourites\n(e.g. 50.0875, 14.4213 Praha):', L ? `${L.lat.toFixed(4)}, ${L.lon.toFixed(4)}` : '');
   if (v === null) return;
-  const m = v.match(/(-?\d+(?:[.]\d+)?)\s*[,; ]\s*(-?\d+(?:[.]\d+)?)/);
+  const m = v.match(/(-?\d+(?:[.]\d+)?)\s*[,; ]\s*(-?\d+(?:[.]\d+)?)\s*[,;]?\s*(.*)$/);
   if (!m) { toast('Could not read that. Use e.g. 50.0875, 14.4213', true); return; }
-  try { await post(`/api/flights?op=set&lat=${m[1]}&lon=${m[2]}`); frFollow = true; toast('Position saved'); }
-  catch (e) { toast('Could not set the position: ' + e.message, true); }
+  try {
+    await post(`/api/flights?op=set&lat=${m[1]}&lon=${m[2]}`); frFollow = true;
+    const name = m[3].trim().slice(0, 19);
+    if (name) { await post(`/api/flights?op=fav_add&name=${encodeURIComponent(name)}&lat=${m[1]}&lon=${m[2]}`); toast('Position set and saved to favourites'); }
+    else toast('Position saved');
+  } catch (e) { toast('Could not set the position: ' + e.message, true); }
   frPoll().catch(() => {});
 });
 $('#frrefresh').addEventListener('click', () => post('/api/flights?op=refresh').then(() => frPoll()).catch(e => toast(e.message, true)));
@@ -2459,6 +2637,7 @@ window.addEventListener('resize', frRedraw);
 /* polls only while the tab is open (that is also what keeps the board querying adsb.lol);
    between polls the aircraft keep moving along their tracks */
 every(frPoll, () => activeTab === 'flights' ? 3000 : 1000);
+every(satPoll, () => activeTab === 'flights' ? 10000 : 60000);              /* other tabs: still for the pass alerts */
 setInterval(() => { if (activeTab === 'flights' && fr) frDraw(); }, 1000);
 </script>
 </body>

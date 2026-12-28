@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <sys/time.h>
 
 #include "app_settings.h"
 #include "esp_heap_caps.h"
@@ -10,8 +12,10 @@
 #include "flights.h"
 #include "maptiles.h"
 #include "resman.h"
+#include "sats.h"
 #include "ui.h"
 #include "esp_attr.h"
+#include "wifi_mgr.h"
 
 #define MAP_W 320
 #define MAP_H UI_CONTENT_H
@@ -22,6 +26,9 @@
 #define GLIDE_S 4.0f    /* a new report slides an aircraft over this long instead of jumping */
 #define ZOOM_SAVE_TICKS 12 /* zoom written to NVS ~3 s after the last change */
 #define ALERT_N 64
+#define DRAG_START_PX 8 /* finger travel before a press becomes a pan (resistive panels jitter) */
+#define REFETCH_TICKS 4 /* ask adsb.lol ~1 s after a pan ends, if the view left the covered area */
+#define SAT_COL 0xff5fb8 /* satellites: pink, away from the altitude ramp */
 
 /* one glide offset per aircraft of the current list (same order) */
 typedef struct {
@@ -45,7 +52,30 @@ static struct {
     uint32_t zoom_tick; /* tick of the last zoom change, 0 = saved */
     uint32_t ticks;
     bool start_failed;
+    lv_obj_t *home_btn;
+    int img_scale;        /* current scale of the map image (256 = 1:1) */
+    /* panning: press, then drag the map */
+    struct {
+        bool down, moved;
+        lv_point_t p0;
+        double cx0, cy0;  /* view centre (world px) when the press started */
+    } drag;
+    uint32_t refetch_tick; /* 0 = none pending */
+    /* satellites (copied from the worker) */
+    sat_pos_t *sats;      /* SAT_MAX, PSRAM */
+    int nsats;
+    int64_t sats_ms;
+    sat_track_t *trk;     /* SAT_TRACK_MAX, PSRAM */
+    int ntrk;
+    uint32_t trk_gen;
 } S EXT_RAM_BSS_ATTR;
+
+/* where the map looks: kept while the firmware runs, so the keyboard or a
+   trip to another screen does not throw the panned view away */
+static struct {
+    bool panned;
+    double lat, lon;
+} s_view = {false, 0, 0};
 
 /* aircraft already announced (kept across visits of the screen, so leaving and
    coming back does not repeat them; an aircraft that leaves the list is
@@ -125,36 +155,66 @@ static uint16_t bg565(void)
     return map_rgb565(c.red, c.green, c.blue);
 }
 
+static bool view_center(double *lat, double *lon);
+
 /* radius (nm) the current view needs: its half diagonal */
 static int view_radius_nm(void)
 {
-    flights_status_t st;
-    flights_status(&st);
-    double lat = st.have_loc ? st.lat : 50;
+    double lat = 50, lon = 0;
+    view_center(&lat, &lon);
     double half_diag_px = sqrt((MAP_W / 2.0) * (MAP_W / 2.0) + (MAP_H / 2.0) * (MAP_H / 2.0));
     double km = half_diag_px * map_m_per_px(lat, S.zoom) / 1000.0;
     return std::clamp((int)(km / 1.852) + 1, 5, FL_RADIUS_MAX_NM);
 }
 
-/* Projection of the frame on screen (same origin the worker used), falling
-   back to the requested view before the first frame exists. */
-static bool view_origin(double *ox, double *oy, int *z)
+/* Middle of the view: your location, or wherever the map was dragged to. */
+static bool view_center(double *lat, double *lon)
 {
-    if (S.have_frame) {
-        *ox = S.frame.ox;
-        *oy = S.frame.oy;
-        *z = S.frame.z;
+    if (s_view.panned) {
+        *lat = s_view.lat;
+        *lon = s_view.lon;
         return true;
     }
     flights_status_t st;
     flights_status(&st);
     if (!st.have_loc) return false;
-    double x, y;
-    map_world_px(st.lat, st.lon, S.zoom, &x, &y);
+    *lat = st.lat;
+    *lon = st.lon;
+    return true;
+}
+
+/* World-pixel origin of the screen (same rule the worker renders frames with).
+   The map image is moved / scaled to match it, so a pan or zoom shows at once
+   and the new frame replaces it when the worker has drawn it. */
+static bool view_origin(double *ox, double *oy, int *z)
+{
+    double lat, lon, x, y;
+    if (!view_center(&lat, &lon)) return false;
+    map_world_px(lat, lon, S.zoom, &x, &y);
     *ox = floor(x) - MAP_W / 2;
     *oy = floor(y) - MAP_H / 2;
     *z = S.zoom;
     return true;
+}
+
+static void place_image(void)
+{
+    double ox, oy;
+    int z;
+    if (!S.have_frame || !view_origin(&ox, &oy, &z)) return;
+    int dz = z - S.frame.z;
+    if (dz < -2 || dz > 2) {
+        lv_obj_add_flag(S.img, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    double k = ldexp(1.0, dz);
+    int scale = (int)(256 * k);
+    if (scale != S.img_scale) {
+        lv_image_set_scale(S.img, (uint32_t)scale);
+        S.img_scale = scale;
+    }
+    lv_obj_set_pos(S.img, (int32_t)lround(S.frame.ox * k - ox), (int32_t)lround(S.frame.oy * k - oy));
+    lv_obj_remove_flag(S.img, LV_OBJ_FLAG_HIDDEN);
 }
 
 static float since_fetch_s(void)
@@ -245,6 +305,174 @@ static void draw_text(lv_layer_t *layer, int32_t x, int32_t y, const char *txt, 
     lv_draw_label(layer, &d, &a);
 }
 
+/* ---------------- satellites on the map ---------------- */
+
+static int64_t unix_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+/* "ISS (ZARYA)" -> "ISS", "CSS (TIANHE)" -> "CSS" */
+static void sat_short(const char *name, char *b, size_t n)
+{
+    size_t k = 0;
+    for (const char *c = name; *c && *c != ' ' && *c != '(' && k + 1 < n; c++) b[k++] = *c;
+    b[k] = 0;
+}
+
+/* moved on from the worker's last update (it refreshes them every 2 s) */
+static void sat_now(const sat_pos_t &p, double dt, double *lat, double *lon)
+{
+    dt = std::clamp(dt, 0.0, 60.0);
+    *lat = p.lat + p.dlat * dt;
+    double lo = p.lon + p.dlon * dt;
+    *lon = lo > 180 ? lo - 360 : lo < -180 ? lo + 360 : lo;
+}
+
+/* Liang-Barsky: cuts a segment to a rectangle; false when it misses it (keeps
+   the coordinates small: a 30 s track step is ~20000 px at zoom 13) */
+static bool clip_seg(double &x0, double &y0, double &x1, double &y1, double xmin, double ymin, double xmax, double ymax)
+{
+    double t0 = 0, t1 = 1, dx = x1 - x0, dy = y1 - y0;
+    const double P[4] = {-dx, dx, -dy, dy}, Q[4] = {x0 - xmin, xmax - x0, y0 - ymin, ymax - y0};
+    for (int i = 0; i < 4; i++) {
+        if (P[i] == 0) {
+            if (Q[i] < 0) return false;
+            continue;
+        }
+        double r = Q[i] / P[i];
+        if (P[i] < 0) {
+            if (r > t1) return false;
+            t0 = std::max(t0, r);
+        } else {
+            if (r < t0) return false;
+            t1 = std::min(t1, r);
+        }
+    }
+    double nx = x0 + t0 * dx, ny = y0 + t0 * dy;
+    x1 = x0 + t1 * dx;
+    y1 = y0 + t1 * dy;
+    x0 = nx;
+    y0 = ny;
+    return true;
+}
+
+static bool s_sats_in_view; /* something fast is on screen: redraw every tick */
+
+static void draw_sats(lv_layer_t *layer, const lv_area_t &area, double ox, double oy, int z)
+{
+    s_sats_in_view = false;
+    if (!g_settings.sat_on || !S.sats || !S.trk) return;
+    lv_color_t sc = lv_color_hex(SAT_COL), dim = lv_color_mix(sc, lv_color_hex(0x30343a), 120);
+    auto proj = [&](double lat, double lon, double *x, double *y) {
+        map_world_px(lat, lon, z, x, y);
+        *x += area.x1 - ox;
+        *y += area.y1 - oy;
+    };
+    int64_t now_ms = unix_ms();
+
+    /* ground tracks of the listed objects: faint behind, brighter ahead */
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.color = sc;
+    d.round_start = d.round_end = 1;
+    for (int t = 0; t < S.ntrk; t++) {
+        const sat_track_t &tr = S.trk[t];
+        for (int k = 1; k < tr.n; k++) {
+            if (fabsf(tr.pt[k][1] - tr.pt[k - 1][1]) > 180) continue; /* antimeridian */
+            double x0, y0, x1, y1;
+            proj(tr.pt[k - 1][0], tr.pt[k - 1][1], &x0, &y0);
+            proj(tr.pt[k][0], tr.pt[k][1], &x1, &y1);
+            if (!clip_seg(x0, y0, x1, y1, area.x1 - 4, area.y1 - 4, area.x2 + 4, area.y2 + 4)) continue;
+            bool past = (tr.t0 + (int64_t)k * SAT_TRACK_STEP) * 1000 < now_ms;
+            d.opa = past ? LV_OPA_30 : LV_OPA_70;
+            d.width = past ? 1 : 2;
+            d.p1.x = (int32_t)lround(x0);
+            d.p1.y = (int32_t)lround(y0);
+            d.p2.x = (int32_t)lround(x1);
+            d.p2.y = (int32_t)lround(y1);
+            lv_draw_line(layer, &d);
+        }
+    }
+
+    double dt = (now_ms - S.sats_ms) / 1000.0;
+    const char *labelled[8];
+    int nlab = 0;
+    lv_draw_rect_dsc_t r;
+    lv_draw_rect_dsc_init(&r);
+    for (int i = 0; i < S.nsats; i++) {
+        const sat_pos_t &p = S.sats[i];
+        double lat, lon, x, y;
+        sat_now(p, dt, &lat, &lon);
+        proj(lat, lon, &x, &y);
+        bool in = x >= area.x1 - 10 && x <= area.x2 + 10 && y >= area.y1 - 10 && y <= area.y2 + 10;
+        lv_color_t c = p.sunlit ? sc : dim;
+        int32_t X = (int32_t)lround(std::clamp(x, -30000.0, 30000.0)), Y = (int32_t)lround(std::clamp(y, -30000.0, 30000.0));
+        if (p.kind == SAT_K_STARLINK) {
+            if (!in) continue;
+            s_sats_in_view = true;
+            r.bg_color = p.sunlit ? lv_color_white() : dim;
+            r.radius = LV_RADIUS_CIRCLE;
+            lv_area_t a = {X - 2, Y - 2, X + 2, Y + 2};
+            lv_draw_rect(layer, &r, &a);
+            bool seen = false;
+            for (int k = 0; k < nlab && !seen; k++) seen = !strcmp(labelled[k], p.launch);
+            if (!seen && nlab < 8) {
+                labelled[nlab++] = p.launch;
+                draw_text(layer, X + 5, Y + 2, "Starlink train", c);
+            }
+            continue;
+        }
+        char nm[12], lb[24];
+        sat_short(p.name, nm, sizeof(nm));
+        if (p.el > 0) snprintf(lb, sizeof(lb), "%s %d\xC2\xB0", nm, (int)p.el);
+        else snprintf(lb, sizeof(lb), "%s", nm);
+        if (in) {
+            /* body and solar panels */
+            s_sats_in_view = true;
+            lv_draw_line_dsc_t pl;
+            lv_draw_line_dsc_init(&pl);
+            pl.color = c;
+            pl.width = 3;
+            pl.p1.x = X - 9;
+            pl.p1.y = Y;
+            pl.p2.x = X + 9;
+            pl.p2.y = Y;
+            lv_draw_line(layer, &pl);
+            r.bg_color = c;
+            r.radius = 1;
+            lv_area_t a = {X - 3, Y - 3, X + 3, Y + 3};
+            lv_draw_rect(layer, &r, &a);
+            draw_text(layer, X + 6, Y + 4, lb, c);
+        } else if (p.el > 0) {
+            /* above your horizon but off the map: a marker on the edge, pointing at it */
+            double cx = (area.x1 + area.x2) / 2.0, cy = (area.y1 + area.y2) / 2.0, vx = x - cx, vy = y - cy;
+            double len = sqrt(vx * vx + vy * vy);
+            if (len < 1) continue;
+            double kx = vx ? ((vx > 0 ? area.x2 - 10 : area.x1 + 10) - cx) / vx : 1e9;
+            double ky = vy ? ((vy > 0 ? area.y2 - 10 : area.y1 + 10) - cy) / vy : 1e9;
+            double k = std::min(fabs(kx), fabs(ky));
+            double ex = cx + vx * k, ey = cy + vy * k, ux = vx / len, uy = vy / len;
+            lv_draw_triangle_dsc_t tr;
+            lv_draw_triangle_dsc_init(&tr);
+            tr.bg_color = c;
+            tr.bg_opa = LV_OPA_COVER;
+            tr.p[0].x = (int32_t)lround(ex + ux * 7);
+            tr.p[0].y = (int32_t)lround(ey + uy * 7);
+            tr.p[1].x = (int32_t)lround(ex - uy * 5);
+            tr.p[1].y = (int32_t)lround(ey + ux * 5);
+            tr.p[2].x = (int32_t)lround(ex + uy * 5);
+            tr.p[2].y = (int32_t)lround(ey - ux * 5);
+            lv_draw_triangle(layer, &tr);
+            int32_t lx = std::clamp((int32_t)lround(ex - ux * 14) - 24, area.x1 + 2, area.x2 - 62);
+            int32_t ly = std::clamp((int32_t)lround(ey - uy * 14) - 6, area.y1 + 14, area.y2 - 26);
+            draw_text(layer, lx, ly, lb, c);
+        }
+    }
+}
+
 static void on_overlay_draw(lv_event_t *e)
 {
     lv_layer_t *layer = lv_event_get_layer(e);
@@ -306,6 +534,8 @@ static void on_overlay_draw(lv_event_t *e)
     lv_draw_line(layer, &ld);
     ld.p1.x = hx; ld.p1.y = hy - 6; ld.p2.x = hx; ld.p2.y = hy + 6;
     lv_draw_line(layer, &ld);
+
+    draw_sats(layer, area, ox, oy, z);
 
     float dt = since_fetch_s();
     bool labels = g_settings.fl_labels && S.n <= LABEL_MAX;
@@ -419,11 +649,8 @@ static void update_card(void)
     }
 }
 
-static void on_overlay_click(lv_event_t *e)
+static void pick_at(lv_obj_t *obj, lv_point_t p)
 {
-    lv_obj_t *obj = (lv_obj_t *)lv_event_get_target(e);
-    lv_point_t p;
-    lv_indev_get_point(lv_indev_active(), &p);
     lv_area_t area;
     lv_obj_get_coords(obj, &area);
     double ox, oy;
@@ -447,6 +674,65 @@ static void on_overlay_click(lv_event_t *e)
     S.sel = best >= 0 ? S.list[best].icao : 0;
     update_card();
     lv_obj_invalidate(S.overlay);
+}
+
+/* After the view moved: ask adsb.lol again only if it now shows more than the
+   last query covered (saves the 500/day anonymous quota on zoom-in / small pans). */
+static void refetch_if_needed(void)
+{
+    double lat, lon;
+    if (!view_center(&lat, &lon)) return;
+    if (!flights_covers(s_view.panned ? lat : NAN, s_view.panned ? lon : NAN, view_radius_nm())) flights_refresh_now();
+}
+
+static void set_panned(bool on)
+{
+    s_view.panned = on;
+    if (on) lv_obj_remove_flag(S.home_btn, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(S.home_btn, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Press and drag pans the map (the image follows the finger, the worker
+   renders the new view once the finger lifts); a tap without moving picks the
+   nearest aircraft. */
+static void on_overlay_event(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_indev_active();
+    lv_point_t p = {0, 0};
+    if (indev) lv_indev_get_point(indev, &p);
+    if (code == LV_EVENT_PRESSED) {
+        double lat, lon;
+        S.drag.moved = false;
+        S.drag.down = view_center(&lat, &lon);
+        S.drag.p0 = p;
+        if (S.drag.down) map_world_px(lat, lon, S.zoom, &S.drag.cx0, &S.drag.cy0);
+    } else if (code == LV_EVENT_PRESSING) {
+        if (!S.drag.down) return;
+        int32_t dx = p.x - S.drag.p0.x, dy = p.y - S.drag.p0.y;
+        if (!S.drag.moved && dx * dx + dy * dy < DRAG_START_PX * DRAG_START_PX) return;
+        S.drag.moved = true;
+        double lat, lon;
+        map_latlon(S.drag.cx0 - dx, S.drag.cy0 - dy, S.zoom, &lat, &lon);
+        s_view.lat = std::clamp(lat, -84.0, 84.0);
+        s_view.lon = lon > 180 ? lon - 360 : lon < -180 ? lon + 360 : lon;
+        set_panned(true);
+        place_image();
+        lv_obj_invalidate(S.overlay);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (S.drag.down && S.drag.moved) S.refetch_tick = S.ticks + REFETCH_TICKS;
+        S.drag.down = false;
+    } else if (code == LV_EVENT_CLICKED) {
+        if (!S.drag.moved) pick_at((lv_obj_t *)lv_event_get_target(e), p);
+    }
+}
+
+static void on_home(lv_event_t *)
+{
+    set_panned(false);
+    place_image();
+    lv_obj_invalidate(S.overlay);
+    refetch_if_needed();
 }
 
 /* ---------------- sheets ---------------- */
@@ -530,9 +816,102 @@ static int cmp_cpa(const void *a, const void *b)
     return ta < tb ? -1 : ta > tb;
 }
 
+/* "today 18:32" / "tomorrow 05:07" / "Wed 18:32" (local time) */
+static void fmt_when(char *b, size_t n, int64_t t)
+{
+    time_t now = time(nullptr), tt = (time_t)t;
+    struct tm a, c;
+    localtime_r(&now, &a);
+    localtime_r(&tt, &c);
+    struct tm a0 = a, c0 = c;
+    a0.tm_hour = c0.tm_hour = 12;
+    a0.tm_min = c0.tm_min = a0.tm_sec = c0.tm_sec = 0;
+    int days = (int)lround(difftime(mktime(&c0), mktime(&a0)) / 86400.0);
+    char hm[8];
+    strftime(hm, sizeof(hm), "%H:%M", &c);
+    if (days == 0) snprintf(b, n, "today %s", hm);
+    else if (days == 1) snprintf(b, n, "tomorrow %s", hm);
+    else {
+        char wd[8];
+        strftime(wd, sizeof(wd), "%a", &c);
+        snprintf(b, n, "%s %s", wd, hm);
+    }
+}
+
+static void fmt_hm(char *b, size_t n, int64_t t)
+{
+    time_t tt = (time_t)t;
+    struct tm c;
+    localtime_r(&tt, &c);
+    strftime(b, n, "%H:%M", &c);
+}
+
+static void pass_title(const sat_pass_t &p, char *b, size_t n)
+{
+    if (p.kind == SAT_K_STARLINK) snprintf(b, n, "%s (%d)", p.name, p.train);
+    else snprintf(b, n, "%s", p.name);
+}
+
+static void sat_passes_section(lv_obj_t *body)
+{
+    if (!g_settings.sat_on) return;
+    sats_status_t ss;
+    sats_status(&ss);
+    ui_caption(body, "SATELLITES - VISIBLE PASSES");
+    auto *ps = (sat_pass_t *)heap_caps_malloc(sizeof(sat_pass_t) * SAT_PASS_MAX, MALLOC_CAP_SPIRAM);
+    if (!ps) return;
+    int n = sats_passes(ps, SAT_PASS_MAX), shown = 0;
+    for (int i = 0; i < n; i++) {
+        const sat_pass_t &p = ps[i];
+        if (!p.visible) continue;
+        char when[24], t1[8], left[64], right[24], sub[72], title[32];
+        fmt_when(when, sizeof(when), p.vis_start);
+        fmt_hm(t1, sizeof(t1), p.vis_end);
+        pass_title(p, title, sizeof(title));
+        snprintf(left, sizeof(left), "%s  %s", when, title);
+        snprintf(right, sizeof(right), "max %d\xC2\xB0", (int)p.vis_max_el);
+        snprintf(sub, sizeof(sub), "visible until %s, from %s to %s%s", t1, sats_compass(p.vis_az0),
+                 sats_compass(p.vis_az1), p.vis_max_el >= g_settings.sat_min_el ? "  - worth a look" : "");
+        list_row(body, 0, left, right, sub, lv_color_hex(SAT_COL));
+        shown++;
+    }
+    if (!shown) {
+        lv_obj_t *l = ui_label(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
+                               ss.passes_unix ? "No visible pass in the next 30 h: the passes fall in daylight or in "
+                                                "the Earth's shadow."
+                                              : ss.msg[0] ? ss.msg : "Predicting passes...");
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(l, LV_PCT(100));
+    }
+    if (n > 0) {
+        ui_caption(body, "ALL PASSES ABOVE 10\xC2\xB0");
+        int k = 0;
+        for (int i = 0; i < n && k < 12; i++) {
+            const sat_pass_t &p = ps[i];
+            if (p.visible) continue;
+            char when[24], t1[8], left[64], right[24], sub[72], title[32];
+            fmt_when(when, sizeof(when), p.aos);
+            fmt_hm(t1, sizeof(t1), p.los);
+            pass_title(p, title, sizeof(title));
+            snprintf(left, sizeof(left), "%s  %s", when, title);
+            snprintf(right, sizeof(right), "max %d\xC2\xB0", (int)p.max_el);
+            snprintf(sub, sizeof(sub), "until %s, %s to %s - not visible (daylight or shadow)", t1,
+                     sats_compass(p.az_aos), sats_compass(p.az_los));
+            list_row(body, 0, left, right, sub, UI_COL_BORDER);
+            k++;
+        }
+    }
+    free(ps);
+    lv_obj_t *note = ui_label(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
+                              "Visible = the satellite is in sunlight while your sky is dark (Sun 6\xC2\xB0 below "
+                              "the horizon), above 10\xC2\xB0. Orbits: CelesTrak, computed on the board (SGP4).");
+    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(note, LV_PCT(100));
+}
+
 static void on_passes(lv_event_t *)
 {
-    lv_obj_t *body = ui_sheet(S.content, "Overflight prediction");
+    lv_obj_t *body = ui_sheet(S.content, "Overflights: aircraft, satellites");
     lv_obj_set_style_pad_row(body, 4, 0);
     char it[200];
     snprintf(it, sizeof(it),
@@ -568,6 +947,7 @@ static void on_passes(lv_event_t *)
         list_row(body, f.icao, left, right, sub, f.cpa_km < 2 ? UI_COL_BAD : alt_color(f));
     }
     free(tmp);
+    sat_passes_section(body);
 }
 
 /* ---- settings sheet ---- */
@@ -575,15 +955,73 @@ static void on_passes(lv_event_t *)
 static void on_manual_done(const char *text, void *)
 {
     double lat, lon;
-    if (text && (sscanf(text, "%lf , %lf", &lat, &lon) == 2 || sscanf(text, "%lf %lf", &lat, &lon) == 2) &&
+    int used = 0;
+    if (text && (sscanf(text, "%lf , %lf%n", &lat, &lon, &used) == 2 || sscanf(text, "%lf %lf%n", &lat, &lon, &used) == 2) &&
         fabs(lat) <= 85 && fabs(lon) <= 180) {
         flights_set_manual(lat, lon);
         flights_persist();
-        ui_toast("Location set", UI_COL_GOOD);
+        s_view.panned = false;
+        /* "50.0755, 14.4378 Praha": a name after the numbers saves it as a favourite */
+        const char *name = text + used;
+        while (*name == ' ' || *name == ',' || *name == ';') name++;
+        if (*name) {
+            if (fl_fav_add(name, lat, lon)) ui_toast("Location set and saved to favourites", UI_COL_GOOD);
+            else ui_toast("Location set (favourites full - delete one)", UI_COL_ACCENT);
+        } else {
+            ui_toast("Location set", UI_COL_GOOD);
+        }
     } else if (text && text[0]) {
-        ui_toast("Use: 50.0755, 14.4378", UI_COL_BAD);
+        ui_toast("Use: 50.0755, 14.4378 (optional name after it)", UI_COL_BAD);
     }
     ui_go(UI_SCR_FLIGHTS);
+}
+
+static void on_settings(lv_event_t *);
+
+static void on_fav_use(lv_event_t *e)
+{
+    const fl_fav_t &f = g_settings.fl_fav[(int)(intptr_t)lv_event_get_user_data(e)];
+    flights_set_manual(f.lat, f.lon);
+    flights_persist();
+    set_panned(false);
+    char b[48];
+    snprintf(b, sizeof(b), "Location: %s", f.name);
+    ui_toast(b, UI_COL_GOOD);
+    ui_sheet_close((lv_obj_t *)lv_event_get_target(e));
+}
+
+static void on_fav_del(lv_event_t *e)
+{
+    fl_fav_del((int)(intptr_t)lv_event_get_user_data(e));
+    ui_sheet_close((lv_obj_t *)lv_event_get_target(e));
+    on_settings(nullptr); /* show the shorter list */
+}
+
+static void on_fav_save_done(const char *text, void *)
+{
+    flights_status_t st;
+    flights_status(&st);
+    if (text && text[0] && st.have_loc) {
+        if (fl_fav_add(text, st.lat, st.lon)) ui_toast("Saved to favourites", UI_COL_GOOD);
+        else ui_toast("Favourites are full - delete one first", UI_COL_BAD);
+    }
+    ui_go(UI_SCR_FLIGHTS);
+}
+
+static void on_fav_save(lv_event_t *)
+{
+    flights_status_t st;
+    flights_status(&st);
+    if (!st.have_loc) {
+        ui_toast("No location yet", UI_COL_BAD);
+        return;
+    }
+    int used = 0;
+    for (const fl_fav_t &f : g_settings.fl_fav) used += f.name[0] != 0;
+    char def[20];
+    if (st.city[0]) strlcpy(def, st.city, sizeof(def));
+    else snprintf(def, sizeof(def), "Place %d", used + 1);
+    ui_text_input("Name for this location", "e.g. Home", def, false, on_fav_save_done, nullptr, UI_SCR_FLIGHTS);
 }
 
 static void on_manual(lv_event_t *)
@@ -592,7 +1030,8 @@ static void on_manual(lv_event_t *)
     flights_status(&st);
     char cur[40] = "";
     if (st.have_loc) snprintf(cur, sizeof(cur), "%.4f, %.4f", st.lat, st.lon);
-    ui_text_input("Location (lat, lon)", "50.0755, 14.4378", cur, false, on_manual_done, nullptr, UI_SCR_FLIGHTS);
+    ui_text_input("Location: lat, lon [name]", "50.0755, 14.4378 Praha", cur, false, on_manual_done, nullptr,
+                  UI_SCR_FLIGHTS);
 }
 
 static void on_locate(lv_event_t *e)
@@ -678,6 +1117,46 @@ static void on_watch(lv_event_t *)
                   on_watch_done, nullptr, UI_SCR_FLIGHTS);
 }
 
+static const uint8_t SAT_ELS[] = {10, 20, 30, 45, 60};
+static const uint8_t SAT_LEADS[] = {2, 5, 10, 15};
+
+static void on_sat_el(lv_event_t *e)
+{
+    unsigned i = lv_dropdown_get_selected((lv_obj_t *)lv_event_get_target(e));
+    if (i < sizeof(SAT_ELS)) g_settings.sat_min_el = SAT_ELS[i];
+    app_settings_save();
+}
+
+static void on_sat_lead(lv_event_t *e)
+{
+    unsigned i = lv_dropdown_get_selected((lv_obj_t *)lv_event_get_target(e));
+    if (i < sizeof(SAT_LEADS)) g_settings.sat_lead_min = SAT_LEADS[i];
+    app_settings_save();
+}
+
+static void on_sat_ids_done(const char *text, void *)
+{
+    if (text) {
+        /* keep digits and commas only */
+        char clean[sizeof(g_settings.sat_ids)];
+        size_t k = 0;
+        for (const char *p = text; *p && k + 1 < sizeof(clean); p++)
+            if ((*p >= '0' && *p <= '9') || (*p == ',' && k && clean[k - 1] != ',')) clean[k++] = *p;
+        clean[k] = 0;
+        strlcpy(g_settings.sat_ids, clean, sizeof(g_settings.sat_ids));
+        app_settings_save();
+        sats_reload();
+        ui_toast("Satellite list saved - downloading orbits", UI_COL_GOOD);
+    }
+    ui_go(UI_SCR_FLIGHTS);
+}
+
+static void on_sat_ids(lv_event_t *)
+{
+    ui_text_input("NORAD numbers, comma separated", "25544 = ISS, 48274 = Tiangong", g_settings.sat_ids, false,
+                  on_sat_ids_done, nullptr, UI_SCR_FLIGHTS);
+}
+
 static lv_obj_t *set_row(lv_obj_t *body, const char *title)
 {
     lv_obj_t *row = ui_card(body);
@@ -736,6 +1215,45 @@ static void on_settings(lv_event_t *)
     lv_obj_set_height(b2, 30);
     lv_obj_add_event_cb(b2, on_manual, LV_EVENT_CLICKED, nullptr);
 
+    ui_caption(body, "FAVOURITE LOCATIONS");
+    int nfav = 0;
+    for (int i = 0; i < FL_FAV_MAX; i++) {
+        const fl_fav_t &f = g_settings.fl_fav[i];
+        if (!f.name[0]) continue;
+        nfav++;
+        lv_obj_t *row = lv_button_create(body);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, LV_PCT(100), 32);
+        lv_obj_set_style_bg_color(row, UI_COL_CARD, 0);
+        lv_obj_set_style_bg_color(row, UI_COL_CARD_HI, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(row, UI_RADIUS, 0);
+        lv_obj_set_style_pad_hor(row, 6, 0);
+        lv_obj_add_event_cb(row, on_fav_use, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        bool here = st.have_loc && fabs(st.lat - f.lat) < 0.0005 && fabs(st.lon - f.lon) < 0.0005;
+        lv_obj_t *l = ui_label(row, &lv_font_montserrat_12, here ? UI_COL_ACCENT : UI_COL_TEXT, f.name);
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, -6);
+        lv_obj_t *c = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
+        lv_label_set_text_fmt(c, "%.4f, %.4f%s", f.lat, f.lon, here ? "  (in use)" : "");
+        lv_obj_align(c, LV_ALIGN_LEFT_MID, 0, 8);
+        lv_obj_t *x = ui_button_outline(row, LV_SYMBOL_TRASH);
+        lv_obj_set_size(x, 36, 24);
+        lv_obj_align(x, LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_obj_add_event_cb(x, on_fav_del, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+    if (nfav < FL_FAV_MAX) {
+        lv_obj_t *fs = ui_button_outline(body, LV_SYMBOL_PLUS " Save current location");
+        lv_obj_set_size(fs, LV_PCT(100), 28);
+        lv_obj_add_event_cb(fs, on_fav_save, LV_EVENT_CLICKED, nullptr);
+    }
+    if (!nfav) {
+        lv_obj_t *h = ui_label(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
+                               "Tip: \"Set by hand\" takes a name after the numbers (50.08, 14.42 Praha) and "
+                               "saves the place here.");
+        lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(h, LV_PCT(100));
+    }
+
     ui_caption(body, "MAP AND DATA");
     char opts[64] = "";
     for (int i = 0; i < MAP_STYLE_COUNT; i++) {
@@ -783,6 +1301,37 @@ static void on_settings(lv_event_t *)
     lv_obj_align(wb, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_add_event_cb(wb, on_watch, LV_EVENT_CLICKED, nullptr);
 
+    ui_caption(body, "SATELLITES");
+    add_switch("ISS & satellites on the map", &g_settings.sat_on);
+    add_switch("Starlink trains (last 30 days)", &g_settings.sat_starlink);
+    add_switch("Alert before a visible pass", &g_settings.sat_alerts);
+    int esel = 2, lsel = 1;
+    for (int i = 0; i < (int)sizeof(SAT_ELS); i++)
+        if (SAT_ELS[i] == g_settings.sat_min_el) esel = i;
+    for (int i = 0; i < (int)sizeof(SAT_LEADS); i++)
+        if (SAT_LEADS[i] == g_settings.sat_lead_min) lsel = i;
+    lv_obj_add_event_cb(set_dropdown(set_row(body, "Alert if higher than"),
+                                     "10\xC2\xB0\n20\xC2\xB0\n30\xC2\xB0\n45\xC2\xB0\n60\xC2\xB0", esel, 70),
+                        on_sat_el, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_add_event_cb(set_dropdown(set_row(body, "Alert ahead"), "2 min\n5 min\n10 min\n15 min", lsel, 80),
+                        on_sat_lead, LV_EVENT_VALUE_CHANGED, nullptr);
+    char it[48];
+    snprintf(it, sizeof(it), "NORAD: %.26s%s", g_settings.sat_ids[0] ? g_settings.sat_ids : "none",
+             strlen(g_settings.sat_ids) > 26 ? "..." : "");
+    lv_obj_t *ir = set_row(body, it);
+    lv_obj_t *ib = ui_button_outline(ir, "Edit");
+    lv_obj_set_size(ib, 70, 28);
+    lv_obj_align(ib, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_add_event_cb(ib, on_sat_ids, LV_EVENT_CLICKED, nullptr);
+    sats_status_t ss;
+    sats_status(&ss);
+    if (ss.msg[0]) {
+        lv_obj_t *sm = ui_label(body, &lv_font_montserrat_10, ss.msg_bad ? UI_COL_BAD : UI_COL_TEXT_DIM, ss.msg);
+        lv_label_set_long_mode(sm, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(sm, LV_PCT(100));
+    }
+
+    ui_caption(body, "ADSB.LOL");
     lv_obj_t *kr = set_row(body, g_settings.fl_key[0] ? "API key: set" : "API key: none");
     lv_obj_t *kb = ui_button_outline(kr, "Edit");
     lv_obj_set_size(kb, 70, 28);
@@ -805,7 +1354,7 @@ static void on_settings(lv_event_t *)
                               "levels of nearby Wi-Fi (no SSIDs, no hidden or _nomap networks) to beaconDB; "
                               "falls back to IP geolocation (ipwho.is). The position sent to adsb.lol is rounded "
                               "to ~1 km. Map tiles (c) OpenStreetMap contributors; cached on the SD card "
-                              "when one is mounted.");
+                              "when one is mounted. Satellite orbits: CelesTrak, twice a day.");
     lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(note, LV_PCT(100));
 }
@@ -974,9 +1523,33 @@ static void poll(lv_timer_t *)
             S.start_failed = r != FL_START_OK;
         }
     }
-    flights_ui_active(true, view_radius_nm());
+    bool dragging = S.drag.down && S.drag.moved;
+    double vlat = s_view.panned ? s_view.lat : NAN, vlon = s_view.panned ? s_view.lon : NAN;
+    flights_ui_active(true, view_radius_nm(), vlat, vlon);
     flights_persist();
-    flights_map_request(S.zoom, S.style, MAP_W, MAP_H, bg565());
+    /* while a finger drags the map only the image moves; the new view is
+       rendered when it lifts */
+    if (!dragging) flights_map_request(S.zoom, S.style, MAP_W, MAP_H, bg565(), vlat, vlon);
+    if (S.refetch_tick && (int32_t)(S.ticks - S.refetch_tick) >= 0 && !dragging) {
+        S.refetch_tick = 0;
+        refetch_if_needed();
+    }
+
+    /* satellites: positions every second (they move fast), tracks when they change */
+    bool sats_moved = false;
+    if (S.sats && S.ticks % 4 == 1) {
+        int64_t at = 0;
+        int n = g_settings.sat_on ? sats_positions(S.sats, SAT_MAX, &at) : 0;
+        sats_moved = n != S.nsats || at != S.sats_ms;
+        S.nsats = n;
+        S.sats_ms = at;
+        uint32_t gen = 0;
+        sats_tracks(nullptr, 0, &gen);
+        if (gen != S.trk_gen) {
+            S.ntrk = sats_tracks(S.trk, SAT_TRACK_MAX, &S.trk_gen);
+            sats_moved = true;
+        }
+    }
 
     /* new map frame? */
     const uint16_t *buf = nullptr;
@@ -993,11 +1566,12 @@ static void poll(lv_timer_t *)
         d.data_size = (uint32_t)meta.w * meta.h * 2;
         d.data = (const uint8_t *)buf;
         lv_image_set_src(S.img, &d);
-        lv_obj_remove_flag(S.img, LV_OBJ_FLAG_HIDDEN);
+        lv_image_set_pivot(S.img, 0, 0); /* scaled previews grow from the top-left corner */
         S.frame = meta;
         S.have_frame = true;
         lv_obj_invalidate(S.overlay);
     }
+    place_image(); /* follows pans, zooms and a moved location until the next frame */
 
     /* new aircraft data? (fetched into the spare list, compared, then swapped) */
     int64_t fetched = 0;
@@ -1010,9 +1584,10 @@ static void poll(lv_timer_t *)
         check_alerts();
         update_card();
         lv_obj_invalidate(S.overlay);
-    } else if (S.ticks % 4 == 0 || since_fetch_s() < GLIDE_S + 0.3f) {
+    } else if (S.ticks % 4 == 0 || since_fetch_s() < GLIDE_S + 0.3f || (s_sats_in_view && g_settings.sat_on) ||
+               sats_moved) {
         /* dead reckoning: let them move between queries (4x as often while
-           they glide to a new report) */
+           they glide to a new report, or while a satellite crosses the view) */
         lv_obj_invalidate(S.overlay);
         if (S.sel && S.ticks % 4 == 0) update_card();
     }
@@ -1069,7 +1644,7 @@ static void poll(lv_timer_t *)
     lv_label_set_text(S.credit, credit);
     if (S.view_changed) {
         S.view_changed = false;
-        flights_refresh_now(); /* the radius changed with the zoom */
+        refetch_if_needed(); /* zooming out may need a wider query, zooming in does not */
     }
 }
 
@@ -1084,8 +1659,12 @@ static void on_delete(lv_event_t *)
     free(S.next);
     free(S.glide);
     free(s_glide_old);
+    free(S.sats);
+    free(S.trk);
     S.list = S.next = nullptr;
     S.glide = s_glide_old = nullptr;
+    S.sats = nullptr;
+    S.trk = nullptr;
 }
 
 lv_obj_t *ui_flights_create(void)
@@ -1097,6 +1676,9 @@ lv_obj_t *ui_flights_create(void)
     S.next = (flight_t *)heap_caps_calloc(FL_MAX, sizeof(flight_t), MALLOC_CAP_SPIRAM);
     S.glide = (glide_t *)heap_caps_calloc(FL_MAX, sizeof(glide_t), MALLOC_CAP_SPIRAM);
     s_glide_old = (glide_t *)heap_caps_calloc(FL_MAX, sizeof(glide_t), MALLOC_CAP_SPIRAM);
+    S.sats = (sat_pos_t *)heap_caps_calloc(SAT_MAX, sizeof(sat_pos_t), MALLOC_CAP_SPIRAM);
+    S.trk = (sat_track_t *)heap_caps_calloc(SAT_TRACK_MAX, sizeof(sat_track_t), MALLOC_CAP_SPIRAM);
+    S.img_scale = 256;
 
     lv_obj_t *content = ui_screen_create("Flight radar", true);
     S.content = content;
@@ -1108,6 +1690,7 @@ lv_obj_t *ui_flights_create(void)
     lv_obj_set_pos(S.img, 0, 0);
     lv_obj_set_size(S.img, MAP_W, MAP_H);
     lv_obj_add_flag(S.img, LV_OBJ_FLAG_HIDDEN);
+    lv_image_set_antialias(S.img, false); /* zoom previews: nearest pixel is plenty and much faster */
 
     S.overlay = lv_obj_create(content);
     lv_obj_remove_style_all(S.overlay);
@@ -1116,7 +1699,8 @@ lv_obj_t *ui_flights_create(void)
     lv_obj_add_flag(S.overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(S.overlay, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(S.overlay, on_overlay_draw, LV_EVENT_DRAW_MAIN, nullptr);
-    lv_obj_add_event_cb(S.overlay, on_overlay_click, LV_EVENT_CLICKED, nullptr);
+    for (lv_event_code_t c : {LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST, LV_EVENT_CLICKED})
+        lv_obj_add_event_cb(S.overlay, on_overlay_event, c, nullptr);
 
     S.status = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT, "");
     lv_obj_set_pos(S.status, 4, 3);
@@ -1156,6 +1740,11 @@ lv_obj_t *ui_flights_create(void)
     map_btn(col, LV_SYMBOL_EYE_OPEN, on_passes);
     map_btn(col, LV_SYMBOL_SETTINGS, on_settings);
 
+    /* back to your location after panning (bottom right corner, under the tools) */
+    S.home_btn = map_btn(content, LV_SYMBOL_HOME, on_home);
+    lv_obj_align(S.home_btn, LV_ALIGN_BOTTOM_RIGHT, -4, -4);
+    if (!s_view.panned) lv_obj_add_flag(S.home_btn, LV_OBJ_FLAG_HIDDEN);
+
     /* selected aircraft */
     S.card = ui_card(content);
     lv_obj_set_size(S.card, MAP_W - BTN - 16, LV_SIZE_CONTENT);
@@ -1172,4 +1761,51 @@ lv_obj_t *ui_flights_create(void)
     lv_timer_t *t = ui_screen_timer(content, poll, 250, nullptr);
     poll(t);
     return lv_obj_get_screen(content);
+}
+
+/* ---------------- satellite pass alerts (any screen) ---------------- */
+
+void ui_flights_bg_tick(void)
+{
+    static uint32_t n;
+    static bool seen_running;
+    static struct {
+        uint32_t norad;
+        int64_t aos;
+    } done[8] EXT_RAM_BSS_ATTR; /* passes already announced */
+    static int done_next;
+    if (++n % 5) return; /* every 5 s */
+    if (!g_settings.sat_on || !g_settings.sat_alerts) return;
+
+    /* The radar task computes the passes. Start it once for the alerts (it only
+       asks adsb.lol while the radar is on screen); if it ran and was stopped
+       (e.g. to free memory), leave it stopped until the radar is opened. */
+    if (flights_running()) seen_running = true;
+    else if (!seen_running && n >= 60 && n % 300 == 0 && wifi_mgr_state() == WIFI_ST_CONNECTED) flights_start();
+
+    sat_pass_t p[6];
+    int k = sats_passes(p, 6);
+    int64_t now = time(nullptr);
+    for (int i = 0; i < k; i++) {
+        const sat_pass_t &a = p[i];
+        if (!a.visible || a.vis_max_el < g_settings.sat_min_el) continue;
+        if (now < a.vis_start - g_settings.sat_lead_min * 60 || now > a.vis_end) continue;
+        bool already = false;
+        for (auto &d : done) already = already || (d.norad == a.norad && llabs(d.aos - a.aos) < 600);
+        if (already) continue;
+        done[done_next] = {a.norad, a.aos};
+        done_next = (done_next + 1) % 8;
+        char title[32], t0[8], msg[140];
+        pass_title(a, title, sizeof(title));
+        fmt_hm(t0, sizeof(t0), a.vis_start);
+        int mins = (int)((a.vis_start - now + 59) / 60);
+        if (mins > 0)
+            snprintf(msg, sizeof(msg), "%s visible in %d min (%s): from %s, up to %d\xC2\xB0, towards %s", title, mins, t0,
+                     sats_compass(a.vis_az0), (int)a.vis_max_el, sats_compass(a.vis_az1));
+        else
+            snprintf(msg, sizeof(msg), "%s visible now: look %s, up to %d\xC2\xB0, towards %s", title,
+                     sats_compass(a.vis_az0), (int)a.vis_max_el, sats_compass(a.vis_az1));
+        ui_toast(msg, lv_color_hex(SAT_COL));
+        break; /* one at a time */
+    }
 }

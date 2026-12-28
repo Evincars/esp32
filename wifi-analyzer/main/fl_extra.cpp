@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>
 
+#include "app_settings.h"
 #include "flights.h"
 
 /* ---------------- airlines ---------------- */
@@ -233,4 +235,35 @@ void fl_position_at(const flight_t &f, float t_s, double *lat, double *lon, floa
         double d = fmod(th1 * 180.0 / M_PI, 360.0);
         *trk = (float)(d < 0 ? d + 360 : d);
     }
+}
+
+/* ---------------- favourite locations ---------------- */
+
+bool fl_fav_add(const char *name, double lat, double lon)
+{
+    if (!name || !name[0] || std::isnan(lat) || std::isnan(lon)) return false;
+    int slot = -1;
+    for (int i = 0; i < FL_FAV_MAX; i++) {
+        fl_fav_t &f = g_settings.fl_fav[i];
+        if (f.name[0] && !strncasecmp(f.name, name, sizeof(f.name) - 1)) {
+            slot = i;
+            break;
+        }
+        if (!f.name[0] && slot < 0) slot = i;
+    }
+    if (slot < 0) return false;
+    fl_fav_t &f = g_settings.fl_fav[slot];
+    strlcpy(f.name, name, sizeof(f.name));
+    f.lat = (float)lat;
+    f.lon = (float)lon;
+    app_settings_save();
+    return true;
+}
+
+void fl_fav_del(int i)
+{
+    if (i < 0 || i >= FL_FAV_MAX) return;
+    for (int k = i; k + 1 < FL_FAV_MAX; k++) g_settings.fl_fav[k] = g_settings.fl_fav[k + 1];
+    g_settings.fl_fav[FL_FAV_MAX - 1] = {};
+    app_settings_save();
 }

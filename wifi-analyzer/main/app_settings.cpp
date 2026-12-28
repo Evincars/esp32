@@ -39,6 +39,13 @@ app_settings_t g_settings = {
     .fl_hide_gnd = false,
     .fl_alerts = true,
     .fl_watch = "",
+    .fl_fav = {},
+    .sat_on = true,
+    .sat_starlink = true,
+    .sat_alerts = true,
+    .sat_min_el = 30,
+    .sat_lead_min = 5,
+    .sat_ids = "25544,48274,20580", /* ISS, Tiangong, Hubble */
 };
 
 void app_settings_load(void)

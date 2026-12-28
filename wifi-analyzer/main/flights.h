@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -62,6 +63,7 @@ typedef struct {
     int count;         /* aircraft in the list */
     int total;         /* aircraft in the last response */
     int radius_nm;     /* radius of the last query */
+    double q_lat, q_lon; /* centre of the last query (your location unless a view was panned away) */
     int64_t updated_us;/* esp_timer time of the last good fetch, 0 = never */
     int quota_left;    /* adsb.lol requests left today, -1 = unknown */
     int quota_reset_s; /* seconds until the quota window resets, -1 = unknown */
@@ -85,9 +87,12 @@ const char *flights_loc_src_name(int src);
 int flights_get(flight_t *out, int max, int64_t *fetched_us);
 
 /* Watchers: the worker queries adsb.lol only while one of these is fresh.
-   `radius_nm` is what that viewer needs to fill its view. */
-void flights_ui_active(bool on, int radius_nm);
-void flights_web_touch(int radius_nm);
+   `radius_nm` around (lat, lon) is what that viewer needs to fill its view
+   (NAN = around your location). With both watching, one query covers both. */
+void flights_ui_active(bool on, int radius_nm, double lat = NAN, double lon = NAN);
+void flights_web_touch(int radius_nm, double lat = NAN, double lon = NAN);
+/* True when the last query covered `radius_nm` around (lat, lon). */
+bool flights_covers(double lat, double lon, int radius_nm);
 
 void flights_locate(void);                          /* re-estimate from Wi-Fi now */
 void flights_set_manual(double lat, double lon);    /* fixed location */
@@ -104,8 +109,9 @@ typedef struct {
     int missing;       /* tiles that could not be loaded */
 } fl_frame_t;
 
-/* What the device screen wants drawn (centred on the location). */
-void flights_map_request(int z, int style, int w, int h, uint16_t bg);
+/* What the device screen wants drawn: centred on (clat, clon), or on your
+   location when clat is NAN. */
+void flights_map_request(int z, int style, int w, int h, uint16_t bg, double clat = NAN, double clon = NAN);
 /* Latest finished frame; also tells the worker the screen switched to it, so the
    other buffer may be reused. Returns false while no frame exists. */
 bool flights_map_frame(const uint16_t **buf, fl_frame_t *meta);
@@ -122,6 +128,12 @@ const char *fl_airline(const char *callsign);
    a prefix of the callsign or registration (case and dashes ignored), or a hex
    address written as "#4b1814" / "4B1814". */
 bool fl_watch_match(const flight_t &f, const char *list);
+
+/* Favourite locations (g_settings.fl_fav, shared by the display and the web
+   page). A name already saved is updated. fl_fav_add returns false when all
+   slots are taken. Both write NVS: call them from the LVGL or httpd task. */
+bool fl_fav_add(const char *name, double lat, double lon);
+void fl_fav_del(int i);
 
 /* Great-circle helpers shared with the UI. */
 float fl_distance_km(double lat1, double lon1, double lat2, double lon2);

@@ -73,12 +73,23 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   the overflight list uses it), **alerts** for emergency squawks, aircraft from a **watch list** (callsign /
   registration prefixes or hex addresses) coming into range and aircraft entering the zone, a hide-on-ground
   filter and airline names from the callsign. Between queries the aircraft move on along their tracks (bending
-  with a reported turn rate) and slide to each new report instead of jumping. adsb.lol is asked only while the radar screen or the
+  with a reported turn rate) and slide to each new report instead of jumping. Press and drag pans the map on the
+  display too (the home button brings it back); a new query is made only when the view leaves the area the last one
+  covered. Locations can be kept as **favourites** (shared by the display and the web page; "Set by hand" takes a
+  name after the numbers). adsb.lol is asked only while the radar screen or the
   Flights tab is open; anonymous use is limited to 500 requests a day per IP, so the board slows itself down when
   the quota gets low, and an optional API key can be set. The position sent to adsb.lol is rounded to ~1 km.
   Needs about 2 MB of free PSRAM and a few KB of internal RAM; if either is short, the screen and the web tab say
   so and offer to stop the features that are using it. Map tile, TLS, watch list and alert ideas from
   [OWLOS-FLIGHT-RADAR](https://github.com/KirinDenis/OWLOS-FLIGHT-RADAR) (MIT).
+- **Satellites on the radar map** - the ISS, Tiangong and Hubble by default (any NORAD numbers can be listed) plus
+  the Starlink "trains" launched in the last 30 days, drawn on the same map in real time with the ground tracks of
+  the listed objects and edge arrows for those above your horizon but off the map. Mean elements come from
+  [CelesTrak](https://celestrak.org) (no key) twice a day and are cached under `/sdcard/sats/`; positions and passes
+  are computed on the board with SGP4 (`main/sgp4.*`, checked against python-sgp4 and Skyfield). The overflight
+  sheet / web table lists the passes of the next 30 h and marks the **visible** ones (satellite in sunlight, your
+  sky dark, above 10°); an alert pops up on any screen and in the browser a few minutes before a visible pass
+  higher than the threshold you set (the radar task is started once for that when the board is online).
 - **Browser file manager** - the HTTP dashboard's **SD card files** section lists the card at `/sdcard` with
   a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads use a plain `POST` body so
   very large files (gigabytes on a 256 GB card) stream through without ever living in RAM.
@@ -191,7 +202,8 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 | `main/pkt_decode.*` | protocol dissectors: summary line and per-OSI-layer fields |
 | `main/oui.*` | small MAC vendor table |
 | `main/flights.*` | flight radar worker: geolocation, adsb.lol queries, closest-approach prediction, map frames |
-| `main/fl_extra.cpp` | flight radar helpers: airline names, watch list match, drawn (turning) position |
+| `main/fl_extra.cpp` | flight radar helpers: airline names, watch list match, drawn (turning) position, favourites |
+| `main/sats.*`, `main/sgp4.*` | satellites: CelesTrak elements, SGP4 propagation, ground tracks, visible-pass prediction |
 | `main/maptiles.*` | OSM tile download, PSRAM/SD cache, PNG decode, style filters, Web Mercator helpers |
 | `main/net_https.*` | small keep-alive HTTPS client (certificate bundle, body into PSRAM, rate-limit headers) |
 | `main/ui/ui_flights.cpp` | Flight radar screen (map, list, overflights, settings) |
@@ -202,6 +214,9 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 
 All `GET`, served by the dashboard: `/api/status`, `/api/aps`, `/api/hosts`, `/api/ports`,
 `/api/packets?since=<seq>`, `/api/packet?seq=<seq>`. `POST /api/scan` starts a Wi-Fi scan.
-`GET /api/flights?r=<nm>` returns the radar status, location and aircraft (nearest first, with the predicted
-closest approach, airline `al`, watch-list hit `w`, turn rate `tr`); `POST /api/flights?op=locate|refresh|
-set&lat=&lon=|key&key=|interval&s=|style&s=|zone&km=|gnd&on=|alerts&on=|watch&v=` controls it. Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.
+`GET /api/flights?r=<nm>&c=<lat,lon>` returns the radar status, location, favourites (`favs`) and aircraft
+(nearest first, with the predicted closest approach, airline `al`, watch-list hit `w`, turn rate `tr`); `r`/`c` are
+the radius and centre the browser view needs. `POST /api/flights?op=locate|refresh|set&lat=&lon=|key&key=|
+interval&s=|style&s=|zone&km=|gnd&on=|alerts&on=|watch&v=|fav_add&name=[&lat=&lon=]|fav_del&i=|fav_use&i=|
+sat&on=|starlink&on=|satalert&on=|satel&v=|satlead&v=|satids&v=` controls it. `GET /api/sats` returns satellite
+positions (with their drift per second), ground tracks and the upcoming passes (Unix times). Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.
