@@ -2,11 +2,13 @@
 #include <cstdio>
 #include <cstring>
 
+#include "app_settings.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "netping.h"
 #include "pkt_decode.h"
 #include "resman.h"
+#include "sdcard.h"
 #include "sniffer.h"
 #include "ui.h"
 #include "wifi_mgr.h"
@@ -14,7 +16,7 @@
 #define ROWS 40
 #define ROW_H 28
 #define TOOLBAR_H 24
-#define LIST_Y 42
+#define LIST_Y 48
 #define COL0_W 40 /* direction / signal + time column */
 
 static sniff_mode_t s_mode = SNIFF_MODE_LAN; /* survives screen rebuilds */
@@ -23,6 +25,7 @@ static bool s_open_ping; /* show the ping panel when the sniffer screen is rebui
 
 static struct {
     lv_obj_t *mode_btn, *filter_dd, *ch_btn, *ping_btn, *run_btn, *stats, *list, *empty;
+    lv_obj_t *rec_btn, *rec_info;
     lv_obj_t *rows[ROWS];
     uint32_t row_seq[ROWS];
     int nrows;
@@ -89,6 +92,99 @@ static void refresh_toolbar(void)
     lv_obj_set_style_bg_color(S.ping_btn, UI_COL_GOOD, 0);
     lv_obj_set_style_bg_opa(S.ping_btn, pinging ? LV_OPA_20 : LV_OPA_TRANSP, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(S.ping_btn, 0), pinging ? UI_COL_GOOD : UI_COL_TEXT, 0);
+}
+
+/* ---- PCAP recording (keep every frame to a file, not just the RAM ring) ---- */
+
+static bool start_capture(void); /* fwd */
+
+static void refresh_rec(void)
+{
+    if (!S.rec_btn) return;
+    pcap_state_t pc;
+    sniffer_pcap_state(&pc);
+    bool rec = pc.recording;
+    set_btn_text(S.rec_btn, rec ? LV_SYMBOL_STOP " REC" : LV_SYMBOL_DOWNLOAD " Save");
+    lv_obj_set_style_bg_color(S.rec_btn, rec ? UI_COL_BAD : ui_col_neutral(1), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(S.rec_btn, 0), rec ? UI_COL_ON_FILL : UI_COL_TEXT, 0);
+    if (rec) {
+        const char *tgt = strstr(pc.path, "/sdcard") ? "SD" : "flash";
+        lv_label_set_text_fmt(S.rec_info, "%s %lldKB", tgt, (long long)(pc.bytes / 1024));
+        lv_obj_remove_flag(S.rec_info, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(S.rec_info, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void rec_start(bool flash)
+{
+    g_settings.capture_target = flash ? CAPTURE_TO_FLASH : CAPTURE_TO_SD;
+    app_settings_save();
+    if (!flash) {
+        sd_status_t sd;
+        sdcard_status(&sd);
+        if (!sd.mounted && sd.state != SD_ST_READY) sdcard_probe_async();
+    }
+    if (!sniffer_running()) start_capture(); /* best effort: give the recording frames to write */
+    if (!sniffer_pcap_start()) {
+        pcap_state_t pc;
+        sniffer_pcap_state(&pc);
+        ui_toast(pc.last_err[0] ? pc.last_err : "Could not start recording", UI_COL_BAD);
+    } else {
+        ui_toast(flash ? "Recording to internal flash" : "Recording to SD card", UI_COL_GOOD);
+    }
+    refresh_rec();
+}
+
+static void on_rec_flash(lv_event_t *e)
+{
+    lv_msgbox_close((lv_obj_t *)lv_event_get_user_data(e));
+    rec_start(true);
+}
+static void on_rec_sd(lv_event_t *e)
+{
+    lv_msgbox_close((lv_obj_t *)lv_event_get_user_data(e));
+    rec_start(false);
+}
+
+/* Explains the RAM ring vs. a file, then offers a destination. Shown both from the
+   Save button and when the user taps a frame that has already left the buffer. */
+static void record_dialog(void)
+{
+    pcap_state_t pc;
+    sniffer_pcap_state(&pc);
+    if (pc.recording) {
+        static char body[320];
+        snprintf(body, sizeof(body),
+                 "Already saving every frame to:\n%s\n\nDownload it over FTP (Files screen / web Files tab) "
+                 "and open it in Wireshark. Tap REC to stop.",
+                 pc.path);
+        ui_info("Saving to .pcap", body);
+        return;
+    }
+    lv_obj_t *mb = ui_dialog("Save frames to a file", 290, LV_SIZE_CONTENT);
+    ui_dialog_add_close(mb);
+    lv_msgbox_add_text(mb,
+                       "The live list only keeps the most recent frames in RAM, so older ones can't be opened. "
+                       "Record to a Wireshark .pcap file to keep every frame - then download it over FTP and "
+                       "open it on your computer.\n\nWhere should it be written?");
+    lv_obj_t *bf = ui_dialog_button(mb, "Internal flash", UI_BTN_PRIMARY);
+    lv_obj_add_event_cb(bf, on_rec_flash, LV_EVENT_CLICKED, mb);
+    lv_obj_t *bs = ui_dialog_button(mb, "SD card", UI_BTN_PRIMARY);
+    lv_obj_add_event_cb(bs, on_rec_sd, LV_EVENT_CLICKED, mb);
+}
+
+static void on_rec(lv_event_t *)
+{
+    pcap_state_t pc;
+    sniffer_pcap_state(&pc);
+    if (pc.recording) {
+        sniffer_pcap_stop();
+        ui_toast("Recording stopped", UI_COL_GOOD);
+        refresh_rec();
+    } else {
+        record_dialog();
+    }
 }
 
 static bool start_capture(void)
@@ -337,6 +433,7 @@ static void poll(lv_timer_t *)
 
     refresh_list();
     refresh_toolbar();
+    refresh_rec();
     bool any = S.nrows && !lv_obj_has_flag(S.rows[0], LV_OBJ_FLAG_HIDDEN);
     if (any) {
         lv_obj_add_flag(S.empty, LV_OBJ_FLAG_HIDDEN);
@@ -400,10 +497,29 @@ lv_obj_t *ui_sniffer_create(void)
     lv_obj_set_flex_grow(S.run_btn, 1);
     lv_obj_add_event_cb(S.run_btn, on_run, LV_EVENT_CLICKED, nullptr);
 
-    S.stats = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
+    /* second row: a Save (PCAP record) toggle, its live size, then the stats text */
+    lv_obj_t *row2 = lv_obj_create(content);
+    lv_obj_remove_style_all(row2);
+    lv_obj_set_size(row2, LV_PCT(100), 18);
+    lv_obj_align(row2, LV_ALIGN_TOP_LEFT, 0, TOOLBAR_H + 3);
+    lv_obj_set_flex_flow(row2, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row2, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row2, 6, 0);
+
+    S.rec_btn = ui_button_outline(row2, LV_SYMBOL_DOWNLOAD " Save");
+    lv_obj_set_height(S.rec_btn, 18);
+    lv_obj_set_style_pad_hor(S.rec_btn, 6, 0);
+    lv_obj_set_style_pad_ver(S.rec_btn, 0, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(S.rec_btn, 0), &lv_font_montserrat_12, 0);
+    lv_obj_add_event_cb(S.rec_btn, on_rec, LV_EVENT_CLICKED, nullptr);
+
+    S.rec_info = ui_label(row2, &lv_font_montserrat_10, UI_COL_BAD, "");
+    lv_obj_add_flag(S.rec_info, LV_OBJ_FLAG_HIDDEN);
+
+    S.stats = ui_label(row2, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
     lv_label_set_long_mode(S.stats, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(S.stats, LV_PCT(100));
-    lv_obj_align(S.stats, LV_ALIGN_TOP_LEFT, 0, TOOLBAR_H + 3);
+    lv_obj_set_flex_grow(S.stats, 1);
+    lv_obj_set_width(S.stats, 1);
 
     S.list = lv_obj_create(content);
     lv_obj_remove_style_all(S.list);
@@ -588,7 +704,8 @@ void ui_packet_open(uint32_t seq)
 {
     scratch_init();
     if (!sniffer_get(seq, &s_detail)) {
-        ui_toast("That frame has left the buffer", UI_COL_ACCENT);
+        /* it scrolled out of the RAM ring - offer to record future frames to a file */
+        record_dialog();
         return;
     }
     ui_go(UI_SCR_PACKET);

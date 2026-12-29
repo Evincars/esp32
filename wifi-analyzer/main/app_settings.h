@@ -64,6 +64,8 @@ typedef struct {
     uint32_t sat_pick;      /* bit N = SAT_CATALOG[N] (sats.cpp) is tracked */
     /* (appended later) */
     uint8_t fl_units;       /* units.h: 0 metric (default), 1 aviation, 2 imperial */
+    /* (appended later) */
+    uint8_t wallpaper;      /* dashboard background, index into UI_WALLPAPER_NAMES (0 = none) */
 } app_settings_t;
 
 /* capture_target values */

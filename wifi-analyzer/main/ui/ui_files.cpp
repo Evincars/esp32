@@ -93,15 +93,51 @@ static const char *part_role(const esp_partition_t *p)
     }
 }
 
+/* plain-language explanation of what a partition is for, for non-firmware folks */
+static const char *part_explain(const esp_partition_t *p)
+{
+    if (p->type == ESP_PARTITION_TYPE_APP)
+        return "The program itself - this toolkit's compiled firmware. The chip boots "
+               "from here. 'factory' is the slot flashed over USB; 'ota' slots would "
+               "hold updates installed over the air.";
+    switch (p->subtype) {
+    case ESP_PARTITION_SUBTYPE_DATA_NVS:
+        return "NVS = Non-Volatile Storage: a small key-value store that keeps your "
+               "settings across reboots - brightness, palette, saved Wi-Fi, FTP login, "
+               "radar favourites and so on.";
+    case ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS:
+        return "Encryption keys used to protect the NVS settings store when flash "
+               "encryption is enabled.";
+    case ESP_PARTITION_SUBTYPE_DATA_OTA:
+        return "otadata: a tiny marker that records which firmware slot the chip "
+               "should boot next, used when updating over the air.";
+    case ESP_PARTITION_SUBTYPE_DATA_PHY:
+        return "phy_init: factory radio-calibration data for the Wi-Fi and Bluetooth "
+               "PHY (transmit power, frequency trim). Set once, read at every boot.";
+    case ESP_PARTITION_SUBTYPE_DATA_COREDUMP:
+        return "Space reserved for a crash dump: if the firmware panics, a snapshot "
+               "of memory is written here so the fault can be analysed later.";
+    case ESP_PARTITION_SUBTYPE_DATA_SPIFFS:
+        return "SPIFFS file system - the on-board 'internal flash' drive you see in "
+               "this browser. It holds files directly on the chip, no SD card needed "
+               "(captures, the Rogue-AP portal, etc).";
+    case ESP_PARTITION_SUBTYPE_DATA_FAT:
+        return "A FAT file system stored in the chip's own flash (not the SD card).";
+    default:
+        return "A reserved data region of the on-board flash.";
+    }
+}
+
 static void on_part_row(lv_event_t *e)
 {
     const esp_partition_t *p = (const esp_partition_t *)lv_event_get_user_data(e);
-    static char body[260];
+    static char body[600];
     char sz[16];
     fmt_part_size(sz, sizeof(sz), p->size);
     snprintf(body, sizeof(body),
-             "%s\n\nType: %s / %s\nSize: %s (%lu bytes)\nStart: 0x%06lx\nEnd: 0x%06lx\nEncrypted: %s%s",
-             part_role(p), p->type == ESP_PARTITION_TYPE_APP ? "app" : "data", subtype_name(p), sz,
+             "%s\n\n%s\n\nThis is a region of the chip's internal flash memory, not a file.\n\n"
+             "Type: %s / %s\nSize: %s (%lu bytes)\nStart: 0x%06lx\nEnd: 0x%06lx\nEncrypted: %s%s",
+             part_explain(p), part_role(p), p->type == ESP_PARTITION_TYPE_APP ? "app" : "data", subtype_name(p), sz,
              (unsigned long)p->size, (unsigned long)p->address, (unsigned long)(p->address + p->size - 1),
              p->encrypted ? "yes" : "no", p->readonly ? "\nRead-only" : "");
     static char title[24];
@@ -154,6 +190,9 @@ static void add_partitions(lv_obj_t *list)
         lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
         lv_obj_remove_flag(seg, LV_OBJ_FLAG_CLICKABLE);
     }
+
+    lv_obj_t *hint = ui_label(list, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "tap a row for what it is");
+    lv_obj_set_style_pad_bottom(hint, 2, 0);
 
     const esp_partition_t *running = esp_ota_get_running_partition();
     for (int i = 0; i < n; i++) {
@@ -232,7 +271,7 @@ static void set_info(void)
     if (S.root == 0) {
         size_t total = 0, used = 0;
         if (flashfs_info(&total, &used))
-            snprintf(buf, sizeof(buf), "internal flash  ·  %u / %u KB used",
+            snprintf(buf, sizeof(buf), "internal flash  \xe2\x80\xa2  %u / %u KB used",
                      (unsigned)(used / 1024), (unsigned)(total / 1024));
         else
             snprintf(buf, sizeof(buf), "internal flash not mounted");
@@ -240,7 +279,7 @@ static void set_info(void)
         sd_status_t sd;
         sdcard_status(&sd);
         if (sd.mounted)
-            snprintf(buf, sizeof(buf), "SD %s  ·  %.1f / %.1f GB free",
+            snprintf(buf, sizeof(buf), "SD %s  \xe2\x80\xa2  %.1f / %.1f GB free",
                      sd.fs, sd.free / 1e9, sd.total / 1e9);
         else
             snprintf(buf, sizeof(buf), "no SD card mounted");

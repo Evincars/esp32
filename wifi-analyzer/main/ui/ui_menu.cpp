@@ -60,7 +60,9 @@ static const tile_def_t TILES[] = {
 #define TILE_COUNT (int)(sizeof(TILES) / sizeof(TILES[0]))
 
 static lv_obj_t *s_values[TILE_COUNT];
-static lv_obj_t *s_fl_stop; /* stop button on the Flight radar tile, shown while it runs */
+/* Per-tile stop button, shown on long-running services (flight radar, web, FTP,
+   SSH, VPN) while they run, so the user can kill them straight from the dashboard. */
+static lv_obj_t *s_stop_btn[TILE_COUNT];
 /* Category body container per tile: tiles with the same category share one, so
    collapsing the header hides exactly those tiles. nullptr before the layout
    is built. */
@@ -79,12 +81,39 @@ static void on_menu_delete(lv_event_t *e)
     s_scroll_y = lv_obj_get_scroll_y((lv_obj_t *)lv_event_get_user_data(e));
 }
 
-static void on_fl_stop(lv_event_t *e)
+/* which tiles carry a dashboard stop button */
+static bool tile_has_stop(ui_screen_id_t t)
 {
-    lv_event_stop_bubbling(e);
-    ui_flights_kill();
-    lv_obj_add_flag(s_fl_stop, LV_OBJ_FLAG_HIDDEN);
-    ui_toast("Flight radar stopped", UI_COL_GOOD);
+    return t == UI_SCR_FLIGHTS || t == UI_SCR_WEB || t == UI_SCR_FTP || t == UI_SCR_SSH || t == UI_SCR_WG;
+}
+
+static bool feature_running(ui_screen_id_t t)
+{
+    switch (t) {
+    case UI_SCR_FLIGHTS: { flights_status_t st; flights_status(&st); return st.running; }
+    case UI_SCR_WEB: return web_server_running();
+    case UI_SCR_FTP: { ftp_stats_t st; ftp_server_stats(&st); return st.running; }
+    case UI_SCR_SSH: return ssh_server_running();
+    case UI_SCR_WG: return wg_running();
+    default: return false;
+    }
+}
+
+static void on_tile_stop(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e); /* don't let the tap fall through and open the screen */
+    ui_screen_id_t t = (ui_screen_id_t)(intptr_t)lv_event_get_user_data(e);
+    const char *msg = "Stopped";
+    switch (t) {
+    case UI_SCR_FLIGHTS: ui_flights_kill(); msg = "Flight radar stopped"; break;
+    case UI_SCR_WEB: web_server_stop(); msg = "Web server stopped"; break;
+    case UI_SCR_FTP: ftp_server_stop(); msg = "FTP server stopped"; break;
+    case UI_SCR_SSH: ssh_server_stop(); msg = "SSH server stopped"; break;
+    case UI_SCR_WG: wg_stop(); msg = "WireGuard stopping"; break;
+    default: break;
+    }
+    lv_obj_add_flag((lv_obj_t *)lv_event_get_target(e), LV_OBJ_FLAG_HIDDEN);
+    ui_toast(msg, UI_COL_GOOD);
 }
 
 static void on_tile_clicked(lv_event_t *e)
@@ -279,10 +308,6 @@ static void update(lv_timer_t *)
         case UI_SCR_FLIGHTS: {
             flights_status_t st;
             flights_status(&st);
-            if (s_fl_stop) {
-                if (st.running) lv_obj_remove_flag(s_fl_stop, LV_OBJ_FLAG_HIDDEN);
-                else lv_obj_add_flag(s_fl_stop, LV_OBJ_FLAG_HIDDEN);
-            }
             if (!st.running) set_value(i, dim, "%s", st.have_loc ? "off" : "adsb.lol");
             else if (st.updated_us) set_value(i, UI_COL_GOOD, "%d aircraft", st.count);
             else if (st.locating) set_value(i, UI_COL_ACCENT, "locating");
@@ -356,7 +381,117 @@ static void update(lv_timer_t *)
             set_value(i, dim, "Evincars");
             break;
         }
+        if (s_stop_btn[i]) {
+            if (feature_running(TILES[i].target)) lv_obj_remove_flag(s_stop_btn[i], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(s_stop_btn[i], LV_OBJ_FLAG_HIDDEN);
+        }
     }
+}
+
+/* ---------------- dashboard wallpaper (procedural, no image assets) ---------------- */
+
+const char *const UI_WALLPAPER_NAMES[UI_WALLPAPER_COUNT] = {
+    "None", "Code", "Matrix", "Hex dump", "Circuit",
+};
+
+static uint32_t wp_rnd(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s; }
+
+static lv_obj_t *wp_label(lv_obj_t *wp, int x, int y, const char *txt, lv_color_t col, lv_opa_t opa)
+{
+    lv_obj_t *l = lv_label_create(wp);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(l, col, 0);
+    lv_obj_set_style_text_opa(l, opa, 0);
+    lv_label_set_text(l, txt);
+    lv_obj_set_pos(l, x, y);
+    return l;
+}
+
+/* A faint backdrop drawn behind the (slightly translucent) tiles. Built from a
+   handful of LVGL labels / thin rectangles so it costs no image memory. */
+static void build_wallpaper(lv_obj_t *scr)
+{
+    int style = g_settings.wallpaper;
+    if (style <= 0 || style >= UI_WALLPAPER_COUNT) return;
+
+    lv_obj_t *wp = lv_obj_create(scr);
+    lv_obj_remove_style_all(wp);
+    lv_obj_set_pos(wp, 0, UI_HEADER_H);
+    lv_obj_set_size(wp, 320, UI_CONTENT_H);
+    lv_obj_remove_flag(wp, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(wp, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_clip_corner(wp, true, 0);
+
+    uint32_t s = 0xC0FFEEu ^ (uint32_t)style;
+
+    if (style == 1) { /* Code */
+        static const char *CODE[] = {
+            "for (int i = 0; i < n; i++) {", "wifi_scan_start(&cfg);", "if (rssi > -70) connect();",
+            "esp_now_send(peer, buf, len);", "pkt_dissect(&p, layers);", "return ESP_OK;",
+            "xTaskCreate(worker, 4096);", "heap_caps_malloc(sz, CAP);", "} else { retry(); }",
+            "const char *ssid = ap.ssid;", "lv_obj_t *scr = active();", "memcpy(dst, src, n);",
+            "0x3C6759  A320  DLH03C", "vTaskDelay(pdMS_TO_TICKS(20));", "flights_poll(now_us);",
+            "#define TILE_H 46", "while (sniffer_running()) {", "sgp4(tle, t, &pos);",
+        };
+        const int NC = (int)(sizeof(CODE) / sizeof(CODE[0]));
+        lv_color_t cols[] = {UI_COL_TEXT_DIM, UI_COL_ACCENT, UI_COL_GOOD};
+        for (int y = 2, k = 0; y < UI_CONTENT_H - 10; y += 14, k++) {
+            const char *line = CODE[wp_rnd(&s) % NC];
+            int x = 4 + (int)(wp_rnd(&s) % 4) * 12;
+            wp_label(wp, x, y, line, cols[k % 3], LV_OPA_30);
+        }
+    } else if (style == 2) { /* Matrix */
+        static const char GL[] = "0123456789ABCDEF<>/=+*";
+        for (int x = 2; x < 316; x += 15) {
+            char buf[40];
+            int len = 5 + (int)(wp_rnd(&s) % 10);
+            int p = 0;
+            for (int j = 0; j < len && p < (int)sizeof(buf) - 2; j++) {
+                buf[p++] = GL[wp_rnd(&s) % (sizeof(GL) - 1)];
+                if (j < len - 1) buf[p++] = '\n';
+            }
+            buf[p] = 0;
+            int y = (int)(wp_rnd(&s) % 50);
+            wp_label(wp, x, y, buf, UI_COL_GOOD, LV_OPA_30);
+        }
+    } else if (style == 3) { /* Hex dump */
+        uint32_t addr = 0x3FFB0000u;
+        for (int y = 2; y < UI_CONTENT_H - 10; y += 14) {
+            char buf[56];
+            int p = snprintf(buf, sizeof(buf), "%06lX  ", (unsigned long)(addr & 0xFFFFFF));
+            for (int b = 0; b < 11; b++) p += snprintf(buf + p, sizeof(buf) - p, "%02lX ", (unsigned long)(wp_rnd(&s) & 0xFF));
+            wp_label(wp, 4, y, buf, UI_COL_TEXT_DIM, LV_OPA_30);
+            addr += 0x10;
+        }
+    } else if (style == 4) { /* Circuit */
+        for (int x = 0; x <= 320; x += 40) {
+            lv_obj_t *v = lv_obj_create(wp);
+            lv_obj_remove_style_all(v);
+            lv_obj_set_pos(v, x, 0);
+            lv_obj_set_size(v, 1, UI_CONTENT_H);
+            lv_obj_set_style_bg_color(v, UI_COL_BORDER, 0);
+            lv_obj_set_style_bg_opa(v, LV_OPA_40, 0);
+        }
+        for (int y = 0; y <= UI_CONTENT_H; y += 36) {
+            lv_obj_t *h = lv_obj_create(wp);
+            lv_obj_remove_style_all(h);
+            lv_obj_set_pos(h, 0, y);
+            lv_obj_set_size(h, 320, 1);
+            lv_obj_set_style_bg_color(h, UI_COL_BORDER, 0);
+            lv_obj_set_style_bg_opa(h, LV_OPA_40, 0);
+        }
+        for (int i = 0; i < 10; i++) { /* solder nodes on the grid intersections */
+            lv_obj_t *node = lv_obj_create(wp);
+            lv_obj_remove_style_all(node);
+            lv_obj_set_size(node, 5, 5);
+            lv_obj_set_pos(node, (int)(wp_rnd(&s) % 8) * 40 - 2, (int)(wp_rnd(&s) % 6) * 36 - 2);
+            lv_obj_set_style_radius(node, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(node, UI_COL_ACCENT, 0);
+            lv_obj_set_style_bg_opa(node, LV_OPA_50, 0);
+        }
+    }
+
+    lv_obj_move_background(wp); /* sit behind the header and the tile grid */
 }
 
 lv_obj_t *ui_menu_create(void)
@@ -369,11 +504,11 @@ lv_obj_t *ui_menu_create(void)
     lv_obj_set_style_pad_column(content, GAP, 0);
 
     s_collapse_all_btn = nullptr;
-    s_fl_stop = nullptr;
     for (int i = 0; i < MAX_CATS; i++) s_cat_arrow[i] = nullptr;
     for (int i = 0; i < TILE_COUNT; i++) {
         s_values[i] = nullptr;
         s_tile_bodies[i] = nullptr;
+        s_stop_btn[i] = nullptr;
     }
 
     /* a collapse/expand-all button in the top-right of the header */
@@ -406,7 +541,12 @@ lv_obj_t *ui_menu_create(void)
             lv_obj_set_width(hdr, LV_PCT(100));
             lv_obj_set_height(hdr, 20);
             lv_obj_set_style_pad_top(hdr, i ? 6 : 0, 0);
+            lv_obj_set_style_radius(hdr, UI_RADIUS_S, 0);
             lv_obj_set_style_bg_opa(hdr, LV_OPA_TRANSP, 0);
+            /* press feedback so it reads as a tappable heading (fold / unfold) */
+            lv_obj_set_style_bg_color(hdr, ui_col_neutral(1), LV_STATE_PRESSED);
+            lv_obj_set_style_bg_opa(hdr, LV_OPA_COVER, LV_STATE_PRESSED);
+            lv_obj_set_ext_click_area(hdr, 3);
             lv_obj_add_event_cb(hdr, on_cat_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)cat_idx);
 
             lv_obj_t *arrow = ui_label(hdr, &lv_font_montserrat_10, UI_COL_ACCENT, LV_SYMBOL_DOWN);
@@ -421,7 +561,8 @@ lv_obj_t *ui_menu_create(void)
         lv_obj_set_size(tile, tile_w, TILE_H);
         lv_obj_set_style_bg_color(tile, UI_COL_CARD, 0);
         lv_obj_set_style_bg_color(tile, UI_COL_CARD_HI, LV_STATE_PRESSED);
-        lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
+        /* slightly translucent when a wallpaper is on, so it shows through faintly */
+        lv_obj_set_style_bg_opa(tile, g_settings.wallpaper ? 236 : LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(tile, UI_COL_BORDER, 0);
         lv_obj_set_style_border_color(tile, UI_COL_ACCENT, LV_STATE_PRESSED);
         lv_obj_set_style_border_width(tile, 1, 0);
@@ -443,8 +584,8 @@ lv_obj_t *ui_menu_create(void)
         lv_obj_set_width(s_values[i], tile_w - 16);
         lv_obj_align(s_values[i], LV_ALIGN_BOTTOM_LEFT, 0, -5);
 
-        if (TILES[i].target == UI_SCR_FLIGHTS && !TILES[i].disabled) {
-            /* kill switch, in case the radar ever bogs the board down */
+        if (tile_has_stop(TILES[i].target) && !TILES[i].disabled) {
+            /* kill switch for a running service, straight from the dashboard */
             lv_obj_t *b = lv_button_create(tile);
             lv_obj_remove_style_all(b);
             lv_obj_set_size(b, 24, 24);
@@ -456,10 +597,10 @@ lv_obj_t *ui_menu_create(void)
             lv_obj_set_ext_click_area(b, 8);
             lv_obj_t *bi = ui_label(b, &lv_font_montserrat_12, UI_COL_BAD, LV_SYMBOL_STOP);
             lv_obj_center(bi);
-            lv_obj_add_event_cb(b, on_fl_stop, LV_EVENT_CLICKED, nullptr);
+            lv_obj_add_event_cb(b, on_tile_stop, LV_EVENT_CLICKED, (void *)(intptr_t)TILES[i].target);
             lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_width(s_values[i], tile_w - 16 - 24);
-            s_fl_stop = b;
+            s_stop_btn[i] = b;
         }
     }
     s_cat_count = cat_idx + 1;
@@ -477,5 +618,6 @@ lv_obj_t *ui_menu_create(void)
     lv_obj_add_event_cb(content, on_menu_delete, LV_EVENT_DELETE, content);
     lv_obj_update_layout(content);
     lv_obj_scroll_to_y(content, s_scroll_y, LV_ANIM_OFF);
+    build_wallpaper(lv_obj_get_screen(content)); /* after the tiles: moved to the back so it stays behind them */
     return lv_obj_get_screen(content);
 }

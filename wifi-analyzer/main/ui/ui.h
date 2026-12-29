@@ -21,6 +21,11 @@ extern const ui_palette_t *g_pal;
 /* Switches the palette and the LVGL theme; screens built afterwards use it. */
 void ui_theme_apply(int index);
 
+/* Dashboard background wallpapers (procedural, drawn with LVGL - no image assets).
+   Index 0 is "None"; g_settings.wallpaper selects one. */
+#define UI_WALLPAPER_COUNT 5
+extern const char *const UI_WALLPAPER_NAMES[UI_WALLPAPER_COUNT];
+
 #define UI_COL_BG lv_color_hex(g_pal->bg)
 #define UI_COL_HEADER lv_color_hex(g_pal->header)
 #define UI_COL_CARD lv_color_hex(g_pal->surface)
@@ -135,6 +140,9 @@ lv_color_t ui_heat_color(int v);
 lv_obj_t *ui_dialog(const char *title, int32_t w, int32_t h);
 typedef enum { UI_BTN_PRIMARY, UI_BTN_SECONDARY, UI_BTN_DANGER } ui_btn_kind_t;
 lv_obj_t *ui_dialog_button(lv_obj_t *mb, const char *text, ui_btn_kind_t kind);
+/* Adds an always-visible close "X" to a dialog's header (the header stays put
+   while a long body scrolls), so the user never scrolls to the bottom to close. */
+void ui_dialog_add_close(lv_obj_t *mb);
 /* Simple yes/no dialog; `on_yes` runs when the confirm button is pressed. */
 void ui_confirm(const char *title, const char *text, const char *yes, lv_color_t yes_color, void (*on_yes)(void));
 /* Scrollable, dismissable explanation popup (one "Got it" button). */

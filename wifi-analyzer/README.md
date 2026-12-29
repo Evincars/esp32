@@ -25,6 +25,10 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
     headers as key/value rows, and the body with JSON pretty-printed (XML/text shown as-is). TLS is only
     labelled when a real TLS record is present, not merely because the port is 443. Up to 1 KB per frame is
     captured, so most headers and small bodies fit (a request and its response are separate frames).
+  - Only the most recent frames are kept in a PSRAM ring, so an older one can scroll out. Tap **Save** (or tap a
+    frame that has already gone) to record **every** frame to a Wireshark **.pcap** file on internal flash or the
+    SD card; download it over FTP (or the web **Files** tab) and open it on a computer. The web Capture view shows
+    the same offer when a frame or reassembled HTTP message has left RAM.
 - **Repeater** - range extender: stays joined to the home Wi-Fi as a station and opens its own SoftAP,
   forwarding client traffic through a custom NAT (lwIP NAPT) so Wi-Fi reaches the next room. Editable SSID
   (default `repeater-esp32-s3`) and password (default `hesloheslo`, blank = open), per-side throughput counters
@@ -129,9 +133,12 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   replay, spoofed source, rate limit, bad MAC). The lwIP task stack is 5120 B (`sdkconfig.defaults`) for the
   handshake's crypto. **Security:** the web dashboard has no password, so anyone on your LAN can download client
   configs; keep the web server off when you don't need it.
-- **Browser file manager** - the HTTP dashboard's **SD card files** section lists the card at `/sdcard` with
-  a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads use a plain `POST` body so
-  very large files (gigabytes on a 256 GB card) stream through without ever living in RAM.
+- **Browser file manager** - the HTTP dashboard's **Files & SD** tab switches between **Internal flash** and the
+  **SD card** with a sub-tab, and shows a usage bar for each drive (how full it is) that doubles as the switcher.
+  Each drive lists its files with a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads
+  use a plain `POST` body so very large files (gigabytes on a 256 GB card) stream through without ever living in RAM.
+  The on-device **Files** screen shows the same two drives, and at the internal-flash root the partition table with
+  a flash map; tap a partition for a plain-language explanation (what NVS, phy_init, factory, storage... are for).
 - **Web server** - HTTP dashboard on port 80 (QR code on the device) for any phone/PC on the same network: system
   metrics with a history chart, Wi-Fi details, AP table, LAN hosts, port scan results and a live packet list with
   per-layer detail. Read-only, plus a "Rescan" button. Optionally started at boot.
@@ -139,16 +146,21 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   app flash usage, 60 s history chart, chip and firmware details.
 - **Clock** - NTP time with a 60-tick seconds ring; time zone in Settings.
 - **Settings** - color palette (Graphite, Midnight, Ember, Nord, Dracula, Ocean, Forest, Synthwave, Terminal,
-  Rose, Daylight, a neon **Cyberpunk** and **Taiga Light / Dark**), brightness, auto-connect, scan interval, time zone, web dashboard at
+  Rose, Daylight, a neon **Cyberpunk** and **Taiga Light / Dark**), a **dashboard wallpaper** (None / Code / Matrix /
+  Hex dump / Circuit - drawn procedurally, so no image assets, and the tiles turn slightly translucent over it),
+  brightness, auto-connect, scan interval, time zone, web dashboard at
   boot, RST shortcuts, touch calibration, forget saved networks, sleep now. The dashboard's category headers
-  are collapsible and the collapse state is remembered across reboots.
+  are collapsible (they highlight when pressed) and the collapse state is remembered across reboots. Long-running
+  services (Flight radar, Web, FTP, SSH, WireGuard) show a small stop button on their tile while they run, so you
+  can kill them straight from the dashboard.
 - **About** - author and website with a QR code.
 
 The display UI follows [Taiga UI](https://taiga-ui.dev)'s component style in every palette: 8 px rounded
 controls, filled primary and soft tinted secondary buttons (about 24 px tall with 12 px text), pill toggles with a
-white knob, quiet outlined fields and compact dialogs (slim title, small buttons on the right). The on-screen
-keyboard opens as a layer over the current page, so Back / Cancel return to exactly where you were (e.g. the
-radar settings sheet), not out of it.
+white knob, quiet outlined fields and compact dialogs (slim title, small buttons on the right). Scrollable info
+popups keep a close **X** in the title bar, so you never have to scroll to the bottom to dismiss a long one. The
+on-screen keyboard opens as a layer over the current page, so Back / Cancel return to exactly where you were (e.g.
+the radar settings sheet), not out of it.
 
 ### RF lab / offensive tools
 

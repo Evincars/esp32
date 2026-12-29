@@ -49,6 +49,7 @@ app_settings_t g_settings = {
     .sat_ids = "",          /* extras beyond the built-in list */
     .sat_pick = 0x1f,       /* ISS, Tiangong, Hubble, BlueWalker 3, Envisat */
     .fl_units = 0,          /* metric */
+    .wallpaper = 0,         /* no dashboard wallpaper */
 };
 
 void app_settings_load(void)

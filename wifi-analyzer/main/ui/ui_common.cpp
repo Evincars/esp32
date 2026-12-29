@@ -483,6 +483,18 @@ static void on_screen_delete(lv_event_t *e)
     }
 }
 
+/* Centre a single glyph/letter inside an icon button. lv_obj_center() centres the
+   label's tight bounding box, which leaves FontAwesome symbols (and a narrow "i")
+   looking a pixel or two off because of their side bearings; stretching the label
+   to the button width and centring the text instead lands the glyph on the middle. */
+static void icon_center(lv_obj_t *lbl)
+{
+    lv_obj_set_width(lbl, LV_PCT(100));
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_pad_all(lbl, 0, 0);
+    lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
+}
+
 static void on_back_clicked(lv_event_t *)
 {
     ui_back();
@@ -522,7 +534,7 @@ lv_obj_t *ui_screen_create(const char *title, bool with_back)
         lv_obj_set_ext_click_area(back, 6);
         lv_obj_add_event_cb(back, on_back_clicked, LV_EVENT_CLICKED, nullptr);
         lv_obj_t *arrow = ui_label(back, &lv_font_montserrat_14, UI_COL_TEXT_DIM, LV_SYMBOL_LEFT);
-        lv_obj_center(arrow);
+        icon_center(arrow);
     }
 
     /* breadcrumb: the screen title takes the leftover width and is the last thing to
@@ -599,7 +611,7 @@ lv_obj_t *ui_sheet(lv_obj_t *on, const char *title, lv_obj_t **title_out)
     lv_obj_set_style_bg_color(x, ui_col_neutral(2), LV_STATE_PRESSED);
     lv_obj_set_ext_click_area(x, 6);
     lv_obj_add_event_cb(x, on_sheet_close, LV_EVENT_CLICKED, nullptr);
-    lv_obj_center(ui_label(x, &lv_font_montserrat_10, UI_COL_TEXT_DIM, LV_SYMBOL_CLOSE));
+    icon_center(ui_label(x, &lv_font_montserrat_10, UI_COL_TEXT_DIM, LV_SYMBOL_CLOSE));
 
     lv_obj_t *body = lv_obj_create(sh);
     lv_obj_remove_style_all(body);
@@ -771,9 +783,35 @@ lv_obj_t *ui_dialog(const char *title, int32_t w, int32_t h)
     if (title && title[0]) {
         lv_obj_t *t = lv_msgbox_add_title(mb, title);
         lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+        lv_obj_set_flex_grow(t, 1); /* fill the header so a close "X" can sit at the far right */
+        lv_obj_set_width(t, 1);
         lv_obj_set_height(lv_msgbox_get_header(mb), 24); /* LVGL's default is DPI/3 = 43 px */
     }
     return mb;
+}
+
+static void on_dialog_x(lv_event_t *e)
+{
+    lv_msgbox_close((lv_obj_t *)lv_event_get_user_data(e));
+}
+
+/* A close "X" in the dialog's header, so it stays visible while the body scrolls
+   (the header is fixed; only the content area scrolls). For long info popups this
+   means the user never has to scroll to the bottom to find a way out. */
+void ui_dialog_add_close(lv_obj_t *mb)
+{
+    lv_obj_t *hdr = lv_msgbox_get_header(mb);
+    if (!hdr) return;
+    lv_obj_t *x = lv_button_create(hdr);
+    lv_obj_remove_style_all(x);
+    lv_obj_set_size(x, 20, 20);
+    lv_obj_set_style_radius(x, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(x, ui_col_neutral(1), 0);
+    lv_obj_set_style_bg_opa(x, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(x, ui_col_neutral(2), LV_STATE_PRESSED);
+    lv_obj_set_ext_click_area(x, 6);
+    lv_obj_add_event_cb(x, on_dialog_x, LV_EVENT_CLICKED, mb);
+    icon_center(ui_label(x, &lv_font_montserrat_10, UI_COL_TEXT_DIM, LV_SYMBOL_CLOSE));
 }
 
 lv_obj_t *ui_dialog_button(lv_obj_t *mb, const char *text, ui_btn_kind_t kind)
@@ -833,6 +871,7 @@ void ui_info(const char *title, const char *body)
 {
     /* sized to the text, up to almost the whole screen (then it scrolls) */
     lv_obj_t *mb = ui_dialog(title, 300, LV_SIZE_CONTENT);
+    ui_dialog_add_close(mb); /* always-visible close, so long text needs no scroll-to-bottom */
     lv_obj_t *txt = lv_msgbox_add_text(mb, body);
     lv_label_set_long_mode(txt, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(txt, LV_PCT(100));
@@ -878,7 +917,7 @@ lv_obj_t *ui_info_btn(lv_obj_t *parent, const char *title, const char *body)
     lv_obj_add_event_cb(b, on_info_btn_click, LV_EVENT_CLICKED, d);
     lv_obj_add_event_cb(b, on_info_btn_del, LV_EVENT_DELETE, d);
     lv_obj_t *l = ui_label(b, &lv_font_montserrat_12, UI_COL_ACCENT, "i");
-    lv_obj_center(l);
+    icon_center(l);
     return b;
 }
 

@@ -82,6 +82,14 @@ static void on_palette(lv_event_t *e)
     lv_async_call(reload_async, nullptr);
 }
 
+static void on_wallpaper(lv_event_t *e)
+{
+    g_settings.wallpaper = selected(e);
+    app_settings_save();
+    /* the dashboard is rebuilt from scratch next time it is opened, so it picks
+       the wallpaper up on its own - nothing to reload here */
+}
+
 static void on_brightness(lv_event_t *e)
 {
     lv_obj_t *slider = lv_event_get_current_target_obj(e);
@@ -181,6 +189,15 @@ lv_obj_t *ui_settings_create(void)
     }
     lv_obj_t *row = setting_row(content, "Color theme", "14 palettes, incl. Taiga UI light / dark");
     lv_obj_add_event_cb(row_dropdown(row, opts, g_settings.palette, 110), on_palette, LV_EVENT_VALUE_CHANGED, nullptr);
+
+    opts[0] = 0;
+    for (int i = 0; i < UI_WALLPAPER_COUNT; i++) {
+        strlcat(opts, UI_WALLPAPER_NAMES[i], sizeof(opts));
+        if (i < UI_WALLPAPER_COUNT - 1) strlcat(opts, "\n", sizeof(opts));
+    }
+    row = setting_row(content, "Dashboard wallpaper", "faint backdrop behind the tiles");
+    lv_obj_add_event_cb(row_dropdown(row, opts, g_settings.wallpaper < UI_WALLPAPER_COUNT ? g_settings.wallpaper : 0, 110),
+                        on_wallpaper, LV_EVENT_VALUE_CHANGED, nullptr);
 
     row = setting_row(content, "Brightness", "backlight");
     lv_obj_t *slider = lv_slider_create(row);

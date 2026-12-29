@@ -62,6 +62,7 @@ static void open_detail(const bt_dev_t *d)
         k += snprintf(body + k, sizeof(body) - k, "%02X ", d->adv[i]);
 
     lv_obj_t *mb = ui_dialog(d->name[0] ? d->name : "(no name)", 300, 220);
+    ui_dialog_add_close(mb);
     lv_obj_t *txt = lv_msgbox_add_text(mb, body);
     lv_obj_set_style_text_font(txt, &lv_font_montserrat_12, 0);
     lv_obj_t *close = ui_dialog_button(mb, "Close", UI_BTN_SECONDARY);
