@@ -125,7 +125,7 @@ static void on_custom(lv_event_t *)
 static lv_obj_t *app_btn(lv_obj_t *parent, const char *label, const char *app_name)
 {
     lv_obj_t *b = ui_button_outline(parent, label);
-    lv_obj_set_size(b, 98, 34);
+    lv_obj_set_size(b, 98, 28);
     lv_obj_add_event_cb(b, on_app, LV_EVENT_CLICKED, (void *)app_name);
     return b;
 }
@@ -211,7 +211,7 @@ lv_obj_t *ui_tvcast_create(void)
     lv_obj_set_flex_grow(S.status, 1);
     lv_obj_set_width(S.status, 1);
     lv_obj_t *disc = ui_button(hdr, "Discover", UI_COL_ACCENT);
-    lv_obj_set_size(disc, 96, 28);
+    lv_obj_set_size(disc, 96, 24);
     lv_obj_add_event_cb(disc, on_discover, LV_EVENT_CLICKED, nullptr);
 
     bool sel = s_sel >= 0 && s_sel < s_count;
@@ -280,13 +280,13 @@ lv_obj_t *ui_tvcast_create(void)
         app_btn(grid, "Spotify", "Spotify");
 
         lv_obj_t *cu = ui_button_outline(grid, "App...");
-        lv_obj_set_size(cu, 98, 34);
+        lv_obj_set_size(cu, 98, 28);
         lv_obj_add_event_cb(cu, on_custom, LV_EVENT_CLICKED, nullptr);
         lv_obj_t *stt = ui_button_outline(grid, "Status");
-        lv_obj_set_size(stt, 98, 34);
+        lv_obj_set_size(stt, 98, 28);
         lv_obj_add_event_cb(stt, on_status, LV_EVENT_CLICKED, nullptr);
         lv_obj_t *stp = ui_button_outline(grid, "Stop");
-        lv_obj_set_size(stp, 98, 34);
+        lv_obj_set_size(stp, 98, 28);
         lv_obj_add_event_cb(stp, on_stop, LV_EVENT_CLICKED, nullptr);
 
         S.result = ui_label(content, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "");

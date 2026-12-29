@@ -246,6 +246,27 @@ canvas#frmap.drag{cursor:grabbing}
 .frtip b{color:var(--accent)}
 .frtip.sat b{color:#ff5fb8}
 .satcat{display:flex;flex-wrap:wrap;gap:4px 14px;margin:0 0 8px}
+.iconbtn.prim{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+.ibtn{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;font:600 11px/1 serif;font-style:italic;cursor:pointer;
+  background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent);vertical-align:1px}
+.ibtn:hover{background:var(--accent);color:var(--bg)}
+.ainfo{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;margin-bottom:10px}
+.apic{width:300px;max-width:100%;min-height:120px;border-radius:10px;background:color-mix(in srgb,var(--text) 6%,transparent);display:grid;place-items:center;overflow:hidden}
+.apic.has{background:none;display:block}
+.apic img{display:block;width:100%;border-radius:10px}
+.apic .cred{font-size:11px;color:var(--dim);margin-top:3px}
+.ahead{flex:1;min-width:180px;display:flex;flex-direction:column;gap:3px;font-size:14px}
+.ahead .an{font-size:22px;font-weight:700;color:var(--accent)}
+.agrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px}
+.agrid section{border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.agrid h4{margin:0 0 6px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.agrid p{margin:6px 0 0;font-size:13px;line-height:1.5}
+.agrid .afact{color:var(--text)}
+#ai-wikis{grid-column:1/-1}
+.agloss{margin:10px 0 4px;font-size:13px}.agloss summary{cursor:pointer;color:var(--accent)}
+.agl{margin-top:8px}.agl dd{margin:0}
+.agrid .kv dd{margin:0;text-align:right}
+.small{font-size:11px}
 .satcat .chk span{color:var(--dim);font-size:11px}
 .frlegend{display:inline-block;width:120px;height:7px;border-radius:2px;vertical-align:middle;
   background:linear-gradient(90deg,#ffb000,#3ccb8b 25%,#4cc3ff 62%,#c58bff)}
@@ -2342,8 +2363,144 @@ function frCard() {
       ${a.sq ? `<dt>Squawk</dt><dd${a.em ? ' class="bad"' : ''}>${esc(a.sq)}</dd>` : ''}
       <dt>Last seen</dt><dd>${Math.round(a.age + (fr.since || 0))} s ago${a.mlat ? ' · MLAT' : ''}</dd>
     </dl>
-    <a class="iconbtn" href="https://globe.adsb.lol/?icao=${encodeURIComponent(a.hex)}" target="_blank" rel="noopener">Open on adsb.lol ↗</a>`;
+    <span class="iconbtn prim" onclick="acInfo('${a.hex}')">ⓘ What is it?</span>
+    <a class="iconbtn" href="https://globe.adsb.lol/?icao=${encodeURIComponent(a.hex)}" target="_blank" rel="noopener">adsb.lol ↗</a>`;
   el.style.display = 'block';
+}
+
+/* ---- "what is it?" windows: the board's built-in explanation (/api/explain)
+   plus adsbdb.com (model, owner, route), Planespotters (photo) and Wikipedia,
+   fetched by the browser itself (all three allow cross-origin requests) ---- */
+let infoTok = 0;
+const AC_GLOSSARY = `<dl class="kv agl">
+  <dt>Callsign</dt><dd>The flight's radio name. Airlines use their 3-letter code + flight number (RYR4TK = Ryanair), private planes their registration.</dd>
+  <dt>Registration</dt><dd>The aircraft's number plate. The prefix is the country: OK- Czech Republic, OM- Slovakia, D- Germany, G- UK, N USA.</dd>
+  <dt>Type code</dt><dd>4 characters for the model (ICAO designator): A20N = Airbus A320neo, B738 = Boeing 737-800, AT76 = ATR 72-600.</dd>
+  <dt>ICAO hex</dt><dd>The transponder's unique 24-bit address; it stays the same whatever the callsign.</dd>
+  <dt>Squawk</dt><dd>4-digit code from air traffic control. 7700 emergency, 7600 radio failure, 7500 hijacking, 7000 flying by sight (VFR).</dd>
+  <dt>Altitude</dt><dd>Barometric (from air pressure). FL350 = flight level 350 = 35 000 ft ≈ 10.7 km.</dd>
+  <dt>ADS-B / MLAT</dt><dd>The aircraft broadcasts its own GPS position about once a second; volunteers' receivers collect it. MLAT = position worked out from the timing at several receivers.</dd>
+  <dt>Closest</dt><dd>Where the aircraft passes nearest to you if it keeps flying straight.</dd></dl>`;
+const jget = async url => { const r = await fetch(url, {cache: 'no-store'}); if (!r.ok) throw new Error(r.status); return r.json(); };
+const wikiSum = title => jget('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title));
+function infoSet(tok, id, html) { if (tok !== infoTok) return null; const el = $(id); if (el) el.innerHTML = html; return el; }
+const kvRow = (k, v) => v ? `<dt>${k}</dt><dd>${v}</dd>` : '';
+const airportTxt = p => p ? `${esc(p.municipality || p.name)}${p.iata_code ? ` (${esc(p.iata_code)})` : ''}${p.country_name ? ', ' + esc(p.country_name) : ''}<br><span class="dim">${esc(p.name || '')}</span>` : '';
+function infoPic(tok, html) { const el = infoSet(tok, '#ai-pic', html); if (el) el.classList.add('has'); }
+
+function acInfo(hex) {
+  const a = fr && fr.ac ? fr.ac.find(x => x.hex === hex) : null;
+  if (!a) return;
+  const tok = ++infoTok, cs = (a.fl || '').trim();
+  const vr = a.vr && !a.gnd && Math.abs(a.vr) >= 150 ? `${a.vr > 0 ? 'climbing' : 'descending'} ${uVr(Math.abs(a.vr))}` : '';
+  openModal(esc(frName(a)) + ' <span class="dim">– what is it?</span>', `
+    <div class="ainfo">
+      <div class="apic" id="ai-pic"><span class="dim">Loading photo…</span></div>
+      <div class="ahead"><div class="an">${esc(frName(a))}</div><div id="ai-al">${esc(a.al || '')}</div>
+        <div id="ai-type">${esc(a.t || 'type unknown')}</div><div class="dim" id="ai-reg">${esc(a.r || '')}</div></div>
+    </div>
+    <div class="agrid">
+      <section><h4>What is it</h4><div id="ai-what" class="dim">…</div></section>
+      <section><h4>This flight</h4><dl class="kv" id="ai-flight">
+        <dt>From</dt><dd id="ai-from" class="dim">looking it up…</dd><dt>To</dt><dd id="ai-to" class="dim">…</dd>
+        ${kvRow('Altitude', a.gnd ? 'on the ground' : frAlt(a))}${kvRow('Speed', uSpd(a.gs))}${kvRow('Vertical', vr)}
+        ${kvRow('Distance', `${uDist(a.d)} ${frCompass(a.b)} of you`)}</dl></section>
+      <section><h4>The aircraft</h4><dl class="kv" id="ai-plane">${kvRow('ICAO hex', a.hex.toUpperCase() + (a.mlat ? ' <span class="dim">(MLAT)</span>' : ''))}</dl></section>
+      <section id="ai-wikis" style="display:none"><h4>About the type <span class="dim">(Wikipedia)</span></h4><p id="ai-wiki"></p></section>
+    </div>
+    <details class="agloss"><summary>What do these words mean?</summary>${AC_GLOSSARY}</details>
+    <p class="dim small" id="ai-credit">Data: adsb.lol, adsbdb.com, Wikipedia · <a href="https://globe.adsb.lol/?icao=${encodeURIComponent(a.hex)}" target="_blank" rel="noopener">open on adsb.lol ↗</a></p>`, 'acinfo');
+
+  let gotPhoto = false, wikiThumb = '';
+  const q = new URLSearchParams({t: a.t || '', cat: a.cat || '', reg: a.r || '', sq: a.sq || ''});
+  jget('/api/explain?' + q).then(x => {
+    if (tok !== infoTok) return;
+    const ty = x.type;
+    if (ty) infoSet(tok, '#ai-type', `${esc(ty.name)} <span class="tag">${esc(ty.code)}</span>`);
+    infoSet(tok, '#ai-what', `<b>${esc(x.cls_name)}</b><p>${esc(x.cls_text)}</p>${ty && ty.fact ? `<p class="afact">${esc(ty.fact)}</p>` : ''}`);
+    const pl = $('#ai-plane');
+    if (pl) pl.insertAdjacentHTML('beforeend', kvRow('Registered', esc(x.country)) + kvRow('Size class', x.cat ? `${esc(x.cat)} <span class="dim">(${esc(a.cat)})</span>` : ''));
+    const fl = $('#ai-flight');
+    if (x.squawk && fl) fl.insertAdjacentHTML('beforeend', kvRow('Squawk', `<b${a.em ? ' class="bad"' : ''}>${esc(a.sq)}</b> – ${esc(x.squawk.replace(a.sq + ' = ', ''))}`));
+    if (ty && ty.wiki) wikiSum(ty.wiki).then(w => {
+      if (tok !== infoTok || !w.extract) return;
+      const s = infoSet(tok, '#ai-wiki', `${esc(w.extract)} <a href="${esc(w.content_urls && w.content_urls.desktop ? w.content_urls.desktop.page : '#')}" target="_blank" rel="noopener">Wikipedia ↗</a>`);
+      if (s) $('#ai-wikis').style.display = '';
+      wikiThumb = w.thumbnail ? w.thumbnail.source : '';
+      if (!gotPhoto && wikiThumb) infoPic(tok, `<img src="${esc(wikiThumb)}" alt=""><div class="cred">${esc(w.title)} · Wikipedia</div>`);
+    }).catch(() => {});
+  }).catch(() => infoSet(tok, '#ai-what', 'The board did not answer.'));
+
+  /* the very aircraft: Planespotters photo, else the adsbdb (airport-data.com) one */
+  jget('https://api.planespotters.net/pub/photos/hex/' + a.hex).then(p => {
+    const ph = p.photos && p.photos[0];
+    if (!ph || tok !== infoTok) throw 0;
+    gotPhoto = true;
+    infoPic(tok, `<a href="${esc(ph.link)}" target="_blank" rel="noopener"><img src="${esc((ph.thumbnail_large || ph.thumbnail).src)}" alt=""></a><div class="cred">© ${esc(ph.photographer)} · Planespotters.net</div>`);
+  }).catch(() => {});
+  jget(`https://api.adsbdb.com/v0/aircraft/${a.hex}${cs ? '?callsign=' + encodeURIComponent(cs) : ''}`).catch(() => null).then(async d => {
+    if (tok !== infoTok) return;
+    const r = d && typeof d.response === 'object' ? d.response : {};
+    const ac = r.aircraft;
+    let rt = r.flightroute;
+    if (!rt && cs) rt = await jget('https://api.adsbdb.com/v0/callsign/' + encodeURIComponent(cs)).then(x => x.response && x.response.flightroute).catch(() => null);
+    if (tok !== infoTok) return;
+    if (ac) {
+      const pl = $('#ai-plane');
+      if (pl) pl.insertAdjacentHTML('afterbegin', kvRow('Model', esc(`${ac.manufacturer || ''} ${ac.type || ''}`.trim())) + kvRow('Owner', esc(ac.registered_owner || '')));
+      if (ac.registered_owner_country_name) infoSet(tok, '#ai-reg', `${esc(a.r || ac.registration || '')} – ${esc(ac.registered_owner_country_name)}`);
+      setTimeout(() => {           /* give Planespotters a moment, it has the nicer photos */
+        if (!gotPhoto && tok === infoTok && (ac.url_photo || ac.url_photo_thumbnail)) {
+          gotPhoto = true;
+          infoPic(tok, `<img src="${esc(ac.url_photo || ac.url_photo_thumbnail)}" alt=""><div class="cred">airport-data.com</div>`);
+        }
+      }, 1500);
+    }
+    if (rt) {
+      if (rt.airline && rt.airline.name) infoSet(tok, '#ai-al', `${esc(rt.airline.name)}${rt.airline.country ? ` <span class="dim">(${esc(rt.airline.country)})</span>` : ''}`);
+      const f = infoSet(tok, '#ai-from', airportTxt(rt.origin)), t = infoSet(tok, '#ai-to', airportTxt(rt.destination));
+      if (f) f.classList.remove('dim');
+      if (t) t.classList.remove('dim');
+    } else {
+      infoSet(tok, '#ai-from', 'unknown <span class="dim">(not in the route database)</span>');
+      infoSet(tok, '#ai-to', '—');
+    }
+  });
+  setTimeout(() => { if (!gotPhoto && !wikiThumb && tok === infoTok) infoSet(tok, '#ai-pic', '<span class="dim">No photo</span>'); }, 6000);
+}
+
+function satInfo(id) {
+  const p = sat && sat.sats ? sat.sats.find(x => x.id === id) : null;
+  if (!p) return;
+  const tok = ++infoTok, sl = p.k === 1, r = 6371 + p.alt;
+  const per = 2 * Math.PI * Math.sqrt(r * r * r / 398600.4) / 60, q = satNext(id);
+  const c = (sat.cat || []).find(c => c.id === id);
+  openModal(`<span style="color:${SAT_COL}">${esc(p.n)}</span> <span class="dim">– what is it?</span>`, `
+    <div class="ainfo">
+      <div class="apic" id="ai-pic"><span class="dim">Loading picture…</span></div>
+      <div class="ahead"><div class="an" style="color:${SAT_COL}">${esc(p.n)}</div>
+        <div>${sl ? `Starlink train, launched ${esc(p.l)}` : `NORAD #${id}`}</div><div class="dim">${esc(c ? c.d : '')}</div></div>
+    </div>
+    <div class="agrid">
+      <section><h4>What is it</h4><div id="ai-what" class="dim">…</div></section>
+      <section><h4>Right now</h4><dl class="kv">
+        ${kvRow('Height', uDist(p.alt, 0))}${kvRow('Speed', uSpd(Math.sqrt(398600.4 / r) * 3600 / 1.852))}
+        ${kvRow('One orbit', `${Math.round(per)} min <span class="dim">(${(1440 / per).toFixed(1)}× a day)</span>`)}
+        ${kvRow('Light', p.lit ? 'in sunlight (can shine)' : 'in Earth\'s shadow (dark)')}
+        ${kvRow('Above you', p.el > 0 ? `<b>yes</b>, ${Math.round(p.el)}° up, look ${frCompass(p.az)}` : 'no – below your horizon')}
+        ${q ? kvRow(q.vis ? 'Visible' : 'Next pass', `${satWhen(q.vis ? q.v0 : q.aos)}, up to ${Math.round(q.vis ? q.vmax : q.max)}°${q.vis ? `, from ${frCompass(q.vaz0)} to ${frCompass(q.vaz1)}` : ' <span class="dim">(not visible)</span>'}`) : ''}
+      </dl></section>
+      <section id="ai-wikis" style="display:none"><h4>From Wikipedia</h4><p id="ai-wiki"></p></section>
+    </div>
+    <p class="dim small">Orbits: CelesTrak · text and picture: Wikipedia</p>`, 'satinfo');
+  jget(`/api/explain?sat=${id}&sl=${sl ? 1 : 0}`).then(x => {
+    infoSet(tok, '#ai-what', `<p>${esc(x.text)}</p>`);
+    if (!x.wiki) { infoSet(tok, '#ai-pic', '<span class="dim">No picture</span>'); return; }
+    return wikiSum(x.wiki).then(w => {
+      if (w.extract && infoSet(tok, '#ai-wiki', `${esc(w.extract)} <a href="${esc(w.content_urls && w.content_urls.desktop ? w.content_urls.desktop.page : '#')}" target="_blank" rel="noopener">Wikipedia ↗</a>`)) $('#ai-wikis').style.display = '';
+      infoPic(tok, w.thumbnail ? `<img src="${esc(w.thumbnail.source)}" alt=""><div class="cred">${esc(w.title)} · Wikipedia</div>` : '<span class="dim">No picture</span>');
+    });
+  }).catch(() => infoSet(tok, '#ai-pic', '<span class="dim">No picture</span>'));
 }
 
 function frTables() {
@@ -2579,7 +2736,7 @@ function satTable() {
   $('#satsum').innerHTML = sum.join(' ');
   const rows = sat.on ? sat.passes : [];
   $('#satpass tbody').innerHTML = rows.length ? rows.map(p => `<tr${p.vis ? '' : ' class="dim"'}>
-      <td>${satWhen(p.aos)}</td><td>${p.vis ? '<b style="color:' + SAT_COL + '">●</b> ' : ''}${esc(satTitle(p))}</td>
+      <td>${satWhen(p.aos)}</td><td>${p.vis ? '<b style="color:' + SAT_COL + '">●</b> ' : ''}${esc(satTitle(p))} <span class="ibtn" title="What is it?" onclick="satInfo(${p.id})">i</span></td>
       <td class="num">${Math.round(p.max)}°</td><td>${frCompass(p.az0)} → ${frCompass(p.azm)} → ${frCompass(p.az1)} <span class="dim">${satHM(p.aos)}–${satHM(p.los)}</span></td>
       <td>${p.vis ? `<span class="satvis">${satHM(p.v0)}–${satHM(p.v1)}</span>, from ${frCompass(p.vaz0)} to ${frCompass(p.vaz1)}, up to ${Math.round(p.vmax)}°`
                    : 'no <span class="dim">(daylight or Earth\'s shadow)</span>'}</td></tr>`).join('')
@@ -2702,8 +2859,10 @@ frCv.addEventListener('pointerup', e => {
   frDrag = null; frCv.classList.remove('drag');
   if (!d || d.moved) return;
   const r = frCv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
-  let best = '', bd = 18;
+  let best = '', bd = 18, bs = null;
   for (const [x, y, hex] of frHits) { const dd = Math.hypot(x - mx, y - my); if (dd < bd) { bd = dd; best = hex; } }
+  for (const [x, y, p] of satHits) { const dd = Math.hypot(x - mx, y - my); if (dd < bd) { bd = dd; bs = p; } }
+  if (bs) { satInfo(bs.id); return; }             /* a satellite: straight to its "what is it?" */
   frSelect(best);
 });
 /* hover tooltip: the nearest aircraft or satellite under the mouse */
@@ -2725,7 +2884,8 @@ function frTip(mx, my) {
       + (c ? `<br><span class="dim">${esc(c.d)}</span>` : p.k === 1 ? `<br><span class="dim">Starlink, launched ${esc(p.l)}</span>` : '')
       + `<br>${uDist(p.alt, 0)} high · ${uSpd(v * 3600 / 1.852)} · ${p.lit ? 'sunlit' : 'in shadow'}`
       + (p.el > 0 ? `<br><b>above you</b>: ${Math.round(p.el)}° ${frCompass(p.az)}` : '')
-      + (q ? `<br>${q.vis ? 'Visible' : 'Next pass'} ${satWhen(q.vis ? q.v0 : q.aos)}, up to ${Math.round(q.vis ? q.vmax : q.max)}°` : '');
+      + (q ? `<br>${q.vis ? 'Visible' : 'Next pass'} ${satWhen(q.vis ? q.v0 : q.aos)}, up to ${Math.round(q.vis ? q.vmax : q.max)}°` : '')
+      + '<br><span class="dim">click: what is it?</span>';
   } else {
     const a = fr.ac.find(x => x.hex === best);
     if (!a) { tip.style.display = 'none'; return; }

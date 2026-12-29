@@ -186,7 +186,7 @@ lv_obj_t *ui_locate_create(void)
 
     S.btn = ui_button(content, "", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_size(S.btn, 320 - 12 - rx, 30);
+    lv_obj_set_size(S.btn, 320 - 12 - rx, 26);
     lv_obj_align(S.btn, LV_ALIGN_TOP_LEFT, rx, 130);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 

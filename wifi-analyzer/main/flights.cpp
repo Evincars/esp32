@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "acinfo.h"
 #include "maptiles.h"
 #include "net_https.h"
 #include "resman.h"
@@ -93,6 +94,8 @@ static void wake(void)
 {
     if (s_task) xTaskNotifyGive(s_task);
 }
+
+void flights_kick(void) { wake(); }
 
 /* ---------------- geometry ---------------- */
 
@@ -777,10 +780,11 @@ static void worker(void *)
 {
     https_conn_t *api = https_conn_new();   /* adsb.lol + geolocation */
     https_conn_t *tiles = https_conn_new(); /* tile server */
-    int64_t next_fetch = 0, last_api_use = 0, last_tile_use = 0, last_render_try = 0;
+    https_conn_t *info = https_conn_new();  /* adsbdb / Wikipedia for the info screens */
+    int64_t next_fetch = 0, last_api_use = 0, last_tile_use = 0, last_render_try = 0, last_info_use = 0;
     bool upgrade_tried = false; /* a saved IP-level position is re-tried once per run */
 
-    while (!s_stop && api && tiles) {
+    while (!s_stop && api && tiles && info) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
         if (s_stop) break;
         int64_t now = esp_timer_get_time();
@@ -805,6 +809,9 @@ static void worker(void *)
             if (watching) set_msg(true, "Connect to Wi-Fi with internet access");
             continue;
         }
+
+        /* "what is that?" lookups from the info screens (adsbdb, Wikipedia) */
+        if (acinfo_service(info)) last_info_use = esp_timer_get_time();
 
         /* auto location: first run, on request, or after moving to another network */
         bool moved = have_loc && src != FL_LOC_MANUAL && ssid[0] && g_settings.fl_loc_ssid[0] &&
@@ -848,10 +855,15 @@ static void worker(void *)
             https_conn_close(tiles);
             last_tile_use = 0;
         }
+        if (last_info_use && now - last_info_use > IDLE_CLOSE_US) {
+            https_conn_close(info);
+            last_info_use = 0;
+        }
     }
 
     https_conn_free(api);
     https_conn_free(tiles);
+    https_conn_free(info);
     lock();
     s_st.running = false;
     s_st.fetching = s_st.locating = s_st.rendering = false;

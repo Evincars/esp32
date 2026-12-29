@@ -166,7 +166,7 @@ lv_obj_t *ui_ping_create(void)
     lv_obj_set_width(S.log, LV_PCT(100));
 
     S.run = ui_button(content, "", UI_COL_ACCENT);
-    lv_obj_set_size(S.run, LV_PCT(100), 30);
+    lv_obj_set_size(S.run, LV_PCT(100), 26);
     lv_obj_add_event_cb(S.run, on_run, LV_EVENT_CLICKED, nullptr);
 
     lv_timer_t *t = ui_screen_timer(content, refresh, 500, nullptr);

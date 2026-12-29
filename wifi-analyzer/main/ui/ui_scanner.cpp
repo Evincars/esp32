@@ -170,7 +170,7 @@ static void open_sheet(const wifi_ap_record_t *ap)
     lv_label_set_text(ui_kv_row(body, "FTM responder"), ap->ftm_responder ? "yes" : "no");
 
     lv_obj_t *close = ui_button_outline(sheet, "Close");
-    lv_obj_set_size(close, 120, 32);
+    lv_obj_set_size(close, 120, 26);
     lv_obj_align(close, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_add_event_cb(close, on_sheet_close, LV_EVENT_CLICKED, backdrop);
 
@@ -178,7 +178,7 @@ static void open_sheet(const wifi_ap_record_t *ap)
                       ap->authmode == WIFI_AUTH_WPA2_WPA3_ENTERPRISE || ap->authmode == WIFI_AUTH_WPA_ENTERPRISE ||
                       ap->authmode == WIFI_AUTH_WPA3_ENT_192;
     lv_obj_t *conn = ui_button(sheet, "Connect", UI_COL_ACCENT);
-    lv_obj_set_size(conn, 160, 32);
+    lv_obj_set_size(conn, 160, 26);
     lv_obj_align(conn, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
     lv_obj_add_event_cb(conn, on_sheet_connect, LV_EVENT_CLICKED, backdrop);
     if (enterprise) lv_obj_add_state(conn, LV_STATE_DISABLED); /* EAP needs a username; out of scope */
@@ -313,7 +313,7 @@ static lv_obj_t *small_button(lv_obj_t *parent, const char *text, lv_color_t col
     lv_obj_remove_style_all(b);
     lv_obj_set_height(b, 24);
     lv_obj_set_style_pad_hor(b, 10, 0);
-    lv_obj_set_style_radius(b, 3, 0);
+    lv_obj_set_style_radius(b, UI_RADIUS_S, 0);
     lv_obj_set_style_border_color(b, UI_COL_BORDER, 0);
     lv_obj_set_style_border_width(b, 1, 0);
     lv_obj_set_style_bg_color(b, UI_COL_CARD_HI, 0);

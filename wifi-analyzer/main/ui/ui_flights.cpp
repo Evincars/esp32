@@ -9,6 +9,7 @@
 #include "app_settings.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "acinfo.h"
 #include "flights.h"
 #include "maptiles.h"
 #include "resman.h"
@@ -20,7 +21,7 @@
 
 #define MAP_W 320
 #define MAP_H UI_CONTENT_H
-#define BTN 30
+#define BTN 26
 #define HIT_PX 20       /* tap radius for picking an aircraft */
 #define LABEL_MAX 30    /* above this many aircraft only the selected one is labelled */
 #define VECTOR_S 60     /* velocity vector length: where it will be in a minute */
@@ -962,6 +963,367 @@ static void on_home(lv_event_t *)
     refetch_if_needed();
 }
 
+/* ---------------- "what is that?" info sheet ---------------- */
+
+/* One sheet at a time: the aircraft or satellite selected on the map, with the
+   built-in plain-language description, then whatever the worker looks up
+   (adsbdb.com, Wikipedia, a photo) as it arrives. */
+static struct {
+    lv_obj_t *body;  /* nullptr when closed */
+    uint32_t key;    /* ICAO or NORAD */
+    bool sat;
+    uint32_t gen;    /* acinfo generation shown */
+    uint16_t *px;    /* picture (taken from acinfo), PSRAM */
+    int pw, ph;
+    lv_image_dsc_t dsc;
+    flight_t f;      /* the aircraft as it was when the sheet opened */
+    sat_pos_t sp;
+    acinfo_t a;      /* latest lookup result */
+} IN EXT_RAM_BSS_ATTR;
+
+static const char GLOSSARY[] =
+    "Callsign - the flight's radio name. Airlines use their 3-letter code and the flight number (RYR4TK = "
+    "Ryanair), private planes their registration.\n\n"
+    "Registration - the aircraft's number plate. The prefix is the country: OK- Czech Republic, OM- Slovakia, "
+    "D- Germany, G- United Kingdom, N United States.\n\n"
+    "Type code - 4 characters for the model: A20N = Airbus A320neo, B738 = Boeing 737-800, AT76 = ATR 72-600.\n\n"
+    "ICAO address (hex) - the transponder's unique 24-bit number; it stays the same whatever the callsign.\n\n"
+    "Squawk - 4-digit code set by air traffic control. 7700 = emergency, 7600 = radio failure, 7500 = "
+    "hijacking, 7000 = flying by sight (VFR).\n\n"
+    "Altitude - from air pressure; FL350 = flight level 350 = 35 000 ft (10.7 km).\n\n"
+    "ADS-B - the aircraft itself broadcasts its GPS position about once a second; volunteers' receivers "
+    "collect it (adsb.lol). MLAT = position worked out from the timing at several receivers.\n\n"
+    "Closest approach - where the aircraft passes nearest to you if it keeps flying straight.";
+
+static void info_free_photo(void)
+{
+    if (IN.px) {
+        lv_image_cache_drop(&IN.dsc);
+        free(IN.px);
+    }
+    IN.px = nullptr;
+}
+
+static void on_info_delete(lv_event_t *e)
+{
+    if (lv_event_get_target(e) != IN.body) return;
+    IN.body = nullptr;
+    info_free_photo();
+    acinfo_cancel();
+}
+
+static void on_glossary(lv_event_t *) { ui_info("Radar words explained", GLOSSARY); }
+
+static lv_obj_t *info_card(lv_obj_t *body)
+{
+    lv_obj_t *c = ui_card(body);
+    lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(c, 3, 0);
+    lv_obj_set_style_pad_all(c, 8, 0);
+    return c;
+}
+
+static lv_obj_t *info_text(lv_obj_t *parent, const lv_font_t *font, lv_color_t col, const char *txt)
+{
+    lv_obj_t *l = ui_label(parent, font, col, txt);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, LV_PCT(100));
+    return l;
+}
+
+/* key on the left, value wrapping in the space on the right */
+static void info_row(lv_obj_t *card, const char *key, const char *val)
+{
+    if (!val || !val[0]) return;
+    lv_obj_t *row = lv_obj_create(card);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, 6, 0);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *k = ui_label(row, &lv_font_montserrat_12, UI_COL_TEXT_DIM, key);
+    lv_obj_set_width(k, 74);
+    lv_obj_t *v = ui_label(row, &lv_font_montserrat_12, UI_COL_TEXT, val);
+    lv_label_set_long_mode(v, LV_LABEL_LONG_WRAP);
+    lv_obj_set_flex_grow(v, 1);
+}
+
+/* top block: picture (or a placeholder while it loads) beside the headline */
+static lv_obj_t *info_head(lv_obj_t *body, const char *loading)
+{
+    lv_obj_t *top = lv_obj_create(body);
+    lv_obj_remove_style_all(top);
+    lv_obj_set_size(top, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(top, 8, 0);
+    lv_obj_remove_flag(top, LV_OBJ_FLAG_SCROLLABLE);
+    if (IN.px) {
+        IN.dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        IN.dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+        IN.dsc.header.w = (uint32_t)IN.pw;
+        IN.dsc.header.h = (uint32_t)IN.ph;
+        IN.dsc.header.stride = (uint32_t)IN.pw * 2;
+        IN.dsc.data = (const uint8_t *)IN.px;
+        IN.dsc.data_size = (uint32_t)IN.pw * IN.ph * 2;
+        lv_obj_t *img = lv_image_create(top);
+        lv_image_set_src(img, &IN.dsc);
+        lv_obj_set_style_radius(img, UI_RADIUS, 0);
+        lv_obj_set_style_clip_corner(img, true, 0);
+    } else {
+        lv_obj_t *ph = lv_obj_create(top);
+        lv_obj_remove_style_all(ph);
+        lv_obj_set_size(ph, 120, 80);
+        lv_obj_set_style_radius(ph, UI_RADIUS, 0);
+        lv_obj_set_style_bg_color(ph, ui_col_neutral(1), 0);
+        lv_obj_set_style_bg_opa(ph, LV_OPA_COVER, 0);
+        lv_obj_t *l = ui_label(ph, &lv_font_montserrat_10, UI_COL_TEXT_DIM, loading);
+        lv_obj_set_width(l, 110);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_center(l);
+    }
+    lv_obj_t *col = lv_obj_create(top);
+    lv_obj_remove_style_all(col);
+    lv_obj_set_height(col, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(col, 1);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(col, 2, 0);
+    lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    return col;
+}
+
+static void info_credit(lv_obj_t *body, const char *txt)
+{
+    lv_obj_t *l = info_text(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM, txt);
+    lv_obj_set_style_pad_top(l, 2, 0);
+}
+
+static const char *info_loading_text(void)
+{
+    if (!flights_running()) return "Radar is not running";
+    if (IN.a.state == ACI_LOADING) return "Loading picture...";
+    return "No picture";
+}
+
+static void build_aircraft_info(void)
+{
+    const flight_t &f = IN.f;
+    const acinfo_t &a = IN.a;
+    const ac_type_t *t = actype_find(f.type);
+    lv_obj_t *body = IN.body;
+
+    /* headline */
+    lv_obj_t *col = info_head(body, info_loading_text());
+    char nb[12];
+    info_text(col, &lv_font_montserrat_16, UI_COL_ACCENT, name_of(f, nb, sizeof(nb)));
+    const char *al = a.airline[0] ? a.airline : fl_airline(f.flight);
+    if (al[0]) info_text(col, &lv_font_montserrat_12, UI_COL_TEXT, al);
+    char b[96];
+    snprintf(b, sizeof(b), "%s%s%s", t ? t->name : a.maker[0] ? a.maker : "", t || a.maker[0] ? "  " : "",
+             f.type[0] ? f.type : "type unknown");
+    info_text(col, &lv_font_montserrat_12, UI_COL_TEXT, b);
+    const char *ctry = a.owner_country[0] ? a.owner_country : ac_reg_country(f.reg);
+    if (f.reg[0]) {
+        snprintf(b, sizeof(b), "%s%s%s", f.reg, ctry[0] ? " - " : "", ctry);
+        info_text(col, &lv_font_montserrat_10, UI_COL_TEXT_DIM, b);
+    }
+    if (a.state == ACI_LOADING) info_text(col, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "looking it up...");
+
+    /* what kind of aircraft */
+    ui_caption(body, "WHAT IS IT");
+    lv_obj_t *c = info_card(body);
+    int cls = t ? (int)t->cls : (int)ACC_UNKNOWN;
+    if (!t && !strcmp(f.cat, "A7")) cls = ACC_HELI;
+    info_text(c, &lv_font_montserrat_14, UI_COL_TEXT, actype_class_name(cls));
+    info_text(c, &lv_font_montserrat_12, UI_COL_TEXT_DIM, actype_class_text(cls));
+    if (t && t->fact) info_text(c, &lv_font_montserrat_12, UI_COL_TEXT, t->fact);
+
+    /* this flight */
+    ui_caption(body, "THIS FLIGHT");
+    c = info_card(body);
+    info_row(c, "From", a.from);
+    info_row(c, "To", a.to);
+    if (!a.from[0] && !a.to[0])
+        info_row(c, "Route", a.state == ACI_LOADING ? "looking it up..." : "unknown (not in the route database)");
+    char v[40], w[24];
+    if (f.ground) {
+        info_row(c, "Altitude", "on the ground");
+    } else {
+        fmt_alt(v, sizeof(v), f);
+        info_row(c, "Altitude", v);
+    }
+    u_speed_kt(v, sizeof(v), f.gs_kt);
+    info_row(c, "Speed", v);
+    if (!f.ground && fabsf(f.vrate_fpm) >= 150) {
+        u_vrate_fpm(w, sizeof(w), f.vrate_fpm);
+        snprintf(v, sizeof(v), "%s (%s)", f.vrate_fpm > 0 ? "climbing" : "descending", w);
+        info_row(c, "Vertical", v);
+    }
+    u_dist(w, sizeof(w), f.dist_km);
+    snprintf(v, sizeof(v), "%s %s of you", w, compass(f.brg));
+    info_row(c, "Distance", v);
+    if (f.squawk[0]) {
+        const char *sqt = ac_squawk_text(f.squawk);
+        size_t sl = strlen(f.squawk);
+        if (!strncmp(sqt, f.squawk, sl) && !strncmp(sqt + sl, " = ", 3)) sqt += sl + 3; /* "7700 = EMERGENCY..." */
+        snprintf(b, sizeof(b), "%s - %s", f.squawk, sqt);
+        info_row(c, "Squawk", b);
+    }
+
+    /* the airframe */
+    ui_caption(body, "THE AIRCRAFT");
+    c = info_card(body);
+    if (a.model[0]) {
+        snprintf(b, sizeof(b), "%s%s%s", a.maker, a.maker[0] ? " " : "", a.model);
+        info_row(c, "Model", b);
+    }
+    info_row(c, "Owner", a.owner);
+    info_row(c, "Registered", ctry);
+    const char *ct = ac_category_text(f.cat);
+    if (ct[0]) {
+        snprintf(b, sizeof(b), "%s (%s)", ct, f.cat);
+        info_row(c, "Size class", b);
+    }
+    snprintf(b, sizeof(b), "%06lX%s", (unsigned long)f.icao, f.mlat ? "  (position by MLAT)" : "");
+    info_row(c, "ICAO hex", b);
+    if (a.msg[0]) info_text(c, &lv_font_montserrat_10, UI_COL_TEXT_DIM, a.msg);
+
+    if (a.text[0]) {
+        snprintf(b, sizeof(b), "ABOUT THE %s (WIKIPEDIA)", t ? "TYPE" : "AIRCRAFT");
+        ui_caption(body, b);
+        c = info_card(body);
+        info_text(c, &lv_font_montserrat_12, UI_COL_TEXT, a.text);
+    }
+
+    lv_obj_t *gb = ui_button_outline(body, "What do these words mean?");
+    lv_obj_set_width(gb, LV_PCT(100));
+    lv_obj_add_event_cb(gb, on_glossary, LV_EVENT_CLICKED, nullptr);
+    snprintf(b, sizeof(b), "Data: adsb.lol, adsbdb.com, Wikipedia%s%s", a.photo_credit[0] ? ". " : "",
+             a.photo_credit);
+    info_credit(body, b);
+}
+
+static void build_sat_info(void)
+{
+    const sat_pos_t &p = IN.sp;
+    const acinfo_t &a = IN.a;
+    bool starlink = p.kind == SAT_K_STARLINK;
+    const sat_info_t *si = satinfo_find(p.norad, starlink);
+    lv_obj_t *body = IN.body;
+
+    lv_obj_t *col = info_head(body, info_loading_text());
+    info_text(col, &lv_font_montserrat_16, lv_color_hex(SAT_COL), p.name);
+    char b[96];
+    if (starlink) snprintf(b, sizeof(b), "Starlink train, launched %s", p.launch);
+    else snprintf(b, sizeof(b), "NORAD #%lu", (unsigned long)p.norad);
+    info_text(col, &lv_font_montserrat_12, UI_COL_TEXT, b);
+    const char *what = sats_describe(p.norad);
+    if (what[0]) info_text(col, &lv_font_montserrat_10, UI_COL_TEXT_DIM, what);
+
+    ui_caption(body, "WHAT IS IT");
+    lv_obj_t *c = info_card(body);
+    info_text(c, &lv_font_montserrat_12, UI_COL_TEXT, si ? si->text : satinfo_generic());
+
+    /* where it is: live values from the latest positions */
+    const sat_pos_t *now = nullptr;
+    for (int i = 0; i < S.nsats && !now; i++)
+        if (S.sats[i].norad == p.norad) now = &S.sats[i];
+    if (!now) now = &p;
+    ui_caption(body, "RIGHT NOW");
+    c = info_card(body);
+    char v[48], w[24];
+    float r_km = 6371.0f + now->alt_km;
+    u_dist(v, sizeof(v), now->alt_km, 0);
+    info_row(c, "Height", v);
+    u_speed_kmh(w, sizeof(w), sqrtf(398600.4f / r_km) * 3600.0);
+    info_row(c, "Speed", w);
+    float period_min = 2 * (float)M_PI * sqrtf(r_km * r_km * r_km / 398600.4f) / 60.0f;
+    snprintf(v, sizeof(v), "%.0f min (%.1f times a day)", period_min, 1440.0f / period_min);
+    info_row(c, "One orbit", v);
+    info_row(c, "Light", now->sunlit ? "in sunlight (can shine)" : "in Earth's shadow (dark)");
+    if (now->el > 0) {
+        snprintf(v, sizeof(v), "%d\xC2\xB0 above the horizon, look %s", (int)now->el, sats_compass(now->az));
+        info_row(c, "Above you", v);
+    } else {
+        info_row(c, "Above you", "no - below your horizon");
+    }
+
+    if (a.text[0]) {
+        ui_caption(body, "FROM WIKIPEDIA");
+        c = info_card(body);
+        info_text(c, &lv_font_montserrat_12, UI_COL_TEXT, a.text);
+    } else if (a.state == ACI_LOADING && si) {
+        info_text(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "Loading the Wikipedia article...");
+    }
+    if (a.msg[0]) info_text(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM, a.msg);
+    info_credit(body, a.photo_credit[0] ? "Orbits: CelesTrak. Text and picture: Wikipedia" : "Orbits: CelesTrak");
+}
+
+static void info_rebuild(void)
+{
+    if (!IN.body) return;
+    int32_t y = lv_obj_get_scroll_y(IN.body);
+    lv_obj_clean(IN.body);
+    if (IN.sat) build_sat_info();
+    else build_aircraft_info();
+    lv_obj_update_layout(IN.body);
+    lv_obj_scroll_to_y(IN.body, y, LV_ANIM_OFF);
+}
+
+/* from the poll timer: new lookup results */
+static void info_poll(void)
+{
+    if (!IN.body) return;
+    acinfo_get(&IN.a);
+    if (IN.a.gen == IN.gen || IN.a.key != IN.key) return;
+    if (IN.a.has_photo) {
+        int w = 0, h = 0;
+        if (uint16_t *px = acinfo_take_photo(IN.key, &w, &h)) {
+            info_free_photo();
+            IN.px = px;
+            IN.pw = w;
+            IN.ph = h;
+        }
+        acinfo_get(&IN.a);
+    }
+    IN.gen = IN.a.gen;
+    info_rebuild();
+}
+
+static void open_info(void)
+{
+    const flight_t *f = S.sel ? find_sel() : nullptr;
+    const sat_pos_t *p = nullptr;
+    for (int i = 0; i < S.nsats && S.sel_sat && !p; i++)
+        if (S.sats[i].norad == S.sel_sat) p = &S.sats[i];
+    if (!f && !p) return;
+    /* an older sheet goes now (not async): its image must not outlive the picture */
+    if (IN.body) lv_obj_delete(lv_obj_get_parent(IN.body));
+    info_free_photo();
+    IN.sat = p != nullptr;
+    char title[40];
+    if (p) {
+        IN.sp = *p;
+        IN.key = p->norad;
+        snprintf(title, sizeof(title), "%s", p->name);
+        acinfo_request_sat(p->norad, p->kind == SAT_K_STARLINK, g_pal->surface);
+    } else {
+        IN.f = *f;
+        IN.key = f->icao;
+        char nb[12];
+        snprintf(title, sizeof(title), "%s - what is it?", name_of(*f, nb, sizeof(nb)));
+        acinfo_request_aircraft(f->icao, f->flight, f->type, g_pal->surface);
+    }
+    IN.body = ui_sheet(S.content, title);
+    lv_obj_add_event_cb(IN.body, on_info_delete, LV_EVENT_DELETE, nullptr);
+    acinfo_get(&IN.a);
+    IN.gen = IN.a.gen;
+    info_rebuild();
+}
+
+static void on_info(lv_event_t *) { open_info(); }
+
 /* ---------------- sheets ---------------- */
 
 static void on_row_pick(lv_event_t *e)
@@ -1189,6 +1551,40 @@ static void on_passes(lv_event_t *)
 
 /* ---- settings sheet ---- */
 
+static void on_settings(lv_event_t *);
+static lv_obj_t *s_set_body; /* body of the open settings sheet, nullptr when closed */
+
+static void on_set_body_delete(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == s_set_body) s_set_body = nullptr;
+}
+
+/* Builds the settings sheet again (values changed), at the same scroll
+   position and without the entrance animation. */
+static void settings_reopen(void)
+{
+    int32_t y = 0;
+    if (s_set_body) {
+        y = lv_obj_get_scroll_y(s_set_body);
+        ui_sheet_close(s_set_body);
+    }
+    on_settings(nullptr);
+    if (!s_set_body) return;
+    lv_anim_delete(s_set_body, nullptr);
+    lv_obj_set_style_opa(s_set_body, LV_OPA_COVER, 0);
+    lv_obj_set_style_translate_y(s_set_body, 0, 0);
+    lv_obj_update_layout(s_set_body);
+    lv_obj_scroll_to_y(s_set_body, y, LV_ANIM_OFF);
+}
+
+/* A field typed on the keyboard from the settings sheet is done: one step back,
+   to the sheet (showing the new value), not out of the settings. */
+static void settings_back(void)
+{
+    ui_text_input_close();
+    if (s_set_body) settings_reopen();
+}
+
 static void on_manual_done(const char *text, void *)
 {
     double lat, lon;
@@ -1209,11 +1605,10 @@ static void on_manual_done(const char *text, void *)
         }
     } else if (text && text[0]) {
         ui_toast("Use: 50.0755, 14.4378 (optional name after it)", UI_COL_BAD);
+        return; /* keep the keyboard open to fix it */
     }
-    ui_go(UI_SCR_FLIGHTS);
+    settings_back();
 }
-
-static void on_settings(lv_event_t *);
 
 static void on_fav_use(lv_event_t *e)
 {
@@ -1230,8 +1625,7 @@ static void on_fav_use(lv_event_t *e)
 static void on_fav_del(lv_event_t *e)
 {
     fl_fav_del((int)(intptr_t)lv_event_get_user_data(e));
-    ui_sheet_close((lv_obj_t *)lv_event_get_target(e));
-    on_settings(nullptr); /* show the shorter list */
+    settings_reopen(); /* show the shorter list */
 }
 
 static void on_fav_save_done(const char *text, void *)
@@ -1242,7 +1636,7 @@ static void on_fav_save_done(const char *text, void *)
         if (fl_fav_add(text, st.lat, st.lon)) ui_toast("Saved to favourites", UI_COL_GOOD);
         else ui_toast("Favourites are full - delete one first", UI_COL_BAD);
     }
-    ui_go(UI_SCR_FLIGHTS);
+    settings_back();
 }
 
 static void on_fav_save(lv_event_t *)
@@ -1287,7 +1681,7 @@ static void on_key_done(const char *text, void *)
         flights_refresh_now();
         ui_toast(text[0] ? "API key saved" : "API key cleared", UI_COL_GOOD);
     }
-    ui_go(UI_SCR_FLIGHTS);
+    settings_back();
 }
 
 static void on_key(lv_event_t *)
@@ -1330,8 +1724,7 @@ static void on_units(lv_event_t *e)
     app_settings_save();
     redraw();
     /* the sheet's own labels (zone sizes) are in the old units: build it again */
-    ui_sheet_close(dd);
-    on_settings(nullptr);
+    settings_reopen();
 }
 
 static void on_zone(lv_event_t *e)
@@ -1369,7 +1762,7 @@ static void on_watch_done(const char *text, void *)
         app_settings_save();
         ui_toast(text[0] ? "Watch list saved" : "Watch list cleared", UI_COL_GOOD);
     }
-    ui_go(UI_SCR_FLIGHTS);
+    settings_back();
 }
 
 static void on_watch(lv_event_t *)
@@ -1409,7 +1802,7 @@ static void on_sat_ids_done(const char *text, void *)
         sats_reload();
         ui_toast("Satellite list saved - downloading orbits", UI_COL_GOOD);
     }
-    ui_go(UI_SCR_FLIGHTS);
+    settings_back();
 }
 
 static void on_sat_ids(lv_event_t *)
@@ -1421,7 +1814,7 @@ static void on_sat_ids(lv_event_t *)
 static lv_obj_t *set_row(lv_obj_t *body, const char *title)
 {
     lv_obj_t *row = ui_card(body);
-    lv_obj_set_size(row, LV_PCT(100), 38);
+    lv_obj_set_size(row, LV_PCT(100), 32);
     lv_obj_t *t = ui_label(row, &lv_font_montserrat_12, UI_COL_TEXT, title);
     lv_obj_align(t, LV_ALIGN_LEFT_MID, 0, 0);
     return row;
@@ -1432,9 +1825,9 @@ static lv_obj_t *set_dropdown(lv_obj_t *row, const char *opts, int sel, int w)
     lv_obj_t *dd = lv_dropdown_create(row);
     lv_dropdown_set_options(dd, opts);
     lv_dropdown_set_selected(dd, sel);
-    lv_obj_set_size(dd, w, 28);
-    lv_obj_set_style_pad_ver(dd, 5, 0);
-    lv_obj_set_style_radius(dd, 3, 0);
+    lv_obj_set_size(dd, w, 24);
+    lv_obj_set_style_pad_ver(dd, 4, 0);
+    lv_obj_set_style_radius(dd, UI_RADIUS_S, 0);
     lv_obj_set_style_bg_color(dd, UI_COL_CARD_HI, 0);
     lv_obj_set_style_border_color(dd, UI_COL_BORDER, 0);
     lv_obj_set_style_text_font(dd, &lv_font_montserrat_12, 0);
@@ -1445,6 +1838,8 @@ static lv_obj_t *set_dropdown(lv_obj_t *row, const char *opts, int sel, int w)
 static void on_settings(lv_event_t *)
 {
     lv_obj_t *body = ui_sheet(S.content, "Radar settings");
+    s_set_body = body;
+    lv_obj_add_event_cb(body, on_set_body_delete, LV_EVENT_DELETE, nullptr);
     lv_obj_set_style_pad_row(body, 5, 0);
     flights_status_t st;
     flights_status(&st);
@@ -1472,11 +1867,11 @@ static void on_settings(lv_event_t *)
     lv_obj_set_style_pad_column(br, 6, 0);
     lv_obj_t *b1 = ui_button(br, LV_SYMBOL_GPS " Locate (Wi-Fi)", UI_COL_ACCENT);
     lv_obj_set_flex_grow(b1, 1);
-    lv_obj_set_height(b1, 30);
+    lv_obj_set_height(b1, 26);
     lv_obj_add_event_cb(b1, on_locate, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *b2 = ui_button_outline(br, "Set by hand");
     lv_obj_set_flex_grow(b2, 1);
-    lv_obj_set_height(b2, 30);
+    lv_obj_set_height(b2, 26);
     lv_obj_add_event_cb(b2, on_manual, LV_EVENT_CLICKED, nullptr);
 
     ui_caption(body, "FAVOURITE LOCATIONS");
@@ -1507,7 +1902,7 @@ static void on_settings(lv_event_t *)
     }
     if (nfav < FL_FAV_MAX) {
         lv_obj_t *fs = ui_button_outline(body, LV_SYMBOL_PLUS " Save current location");
-        lv_obj_set_size(fs, LV_PCT(100), 28);
+        lv_obj_set_size(fs, LV_PCT(100), 24);
         lv_obj_add_event_cb(fs, on_fav_save, LV_EVENT_CLICKED, nullptr);
     }
     if (!nfav) {
@@ -1536,7 +1931,7 @@ static void on_settings(lv_event_t *)
                         on_interval, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_t *lr = set_row(body, "Callsign labels");
     lv_obj_t *sw = lv_switch_create(lr);
-    lv_obj_set_size(sw, 40, 22);
+    lv_obj_set_size(sw, 36, 20);
     lv_obj_align(sw, LV_ALIGN_RIGHT_MID, 0, 0);
     if (g_settings.fl_labels) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, on_labels, LV_EVENT_VALUE_CHANGED, nullptr);
@@ -1544,7 +1939,7 @@ static void on_settings(lv_event_t *)
     auto add_switch = [&](const char *title, bool *v) {
         lv_obj_t *r = set_row(body, title);
         lv_obj_t *w = lv_switch_create(r);
-        lv_obj_set_size(w, 40, 22);
+        lv_obj_set_size(w, 36, 20);
         lv_obj_align(w, LV_ALIGN_RIGHT_MID, 0, 0);
         if (*v) lv_obj_add_state(w, LV_STATE_CHECKED);
         lv_obj_add_event_cb(w, on_switch, LV_EVENT_VALUE_CHANGED, v);
@@ -1570,7 +1965,7 @@ static void on_settings(lv_event_t *)
              strlen(g_settings.fl_watch) > 24 ? "..." : "");
     lv_obj_t *wr = set_row(body, wt);
     lv_obj_t *wb = ui_button_outline(wr, "Edit");
-    lv_obj_set_size(wb, 70, 28);
+    lv_obj_set_size(wb, 70, 24);
     lv_obj_align(wb, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_add_event_cb(wb, on_watch, LV_EVENT_CLICKED, nullptr);
 
@@ -1594,7 +1989,7 @@ static void on_settings(lv_event_t *)
         lv_obj_t *d = ui_label(r, &lv_font_montserrat_10, UI_COL_TEXT_DIM, SAT_CATALOG[i].what);
         lv_obj_align(d, LV_ALIGN_BOTTOM_LEFT, 0, 2);
         lv_obj_t *w = lv_switch_create(r);
-        lv_obj_set_size(w, 40, 22);
+        lv_obj_set_size(w, 36, 20);
         lv_obj_align(w, LV_ALIGN_RIGHT_MID, 0, 0);
         if (g_settings.sat_pick & (1u << i)) lv_obj_add_state(w, LV_STATE_CHECKED);
         lv_obj_add_event_cb(w, on_sat_pick, LV_EVENT_VALUE_CHANGED, (void *)(uintptr_t)i);
@@ -1604,7 +1999,7 @@ static void on_settings(lv_event_t *)
              strlen(g_settings.sat_ids) > 20 ? "..." : "");
     lv_obj_t *ir = set_row(body, it);
     lv_obj_t *ib = ui_button_outline(ir, "Edit");
-    lv_obj_set_size(ib, 70, 28);
+    lv_obj_set_size(ib, 70, 24);
     lv_obj_align(ib, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_add_event_cb(ib, on_sat_ids, LV_EVENT_CLICKED, nullptr);
     sats_status_t ss;
@@ -1618,7 +2013,7 @@ static void on_settings(lv_event_t *)
     ui_caption(body, "ADSB.LOL");
     lv_obj_t *kr = set_row(body, g_settings.fl_key[0] ? "API key: set" : "API key: none");
     lv_obj_t *kb = ui_button_outline(kr, "Edit");
-    lv_obj_set_size(kb, 70, 28);
+    lv_obj_set_size(kb, 70, 24);
     lv_obj_align(kb, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_add_event_cb(kb, on_key, LV_EVENT_CLICKED, nullptr);
 
@@ -1804,6 +2199,7 @@ static void show_start_failure(fl_start_t r)
 static void poll(lv_timer_t *)
 {
     S.ticks++;
+    info_poll();
     if (!flights_running()) {
         /* retry every ~3 s: the user may have stopped something in the dialog */
         if (S.ticks % 12 == 1) {
@@ -2058,9 +2454,29 @@ lv_obj_t *ui_flights_create(void)
     lv_obj_set_style_pad_row(S.card, 1, 0);
     lv_obj_set_style_bg_opa(S.card, LV_OPA_90, 0);
     lv_obj_align(S.card, LV_ALIGN_BOTTOM_LEFT, 4, -16);
+    lv_obj_set_style_pad_right(S.card, 26, 0); /* room for the "i" */
     S.card_l1 = ui_label(S.card, &lv_font_montserrat_12, UI_COL_ACCENT, "");
     S.card_l2 = ui_label(S.card, &lv_font_montserrat_10, UI_COL_TEXT, "");
     S.card_l3 = ui_label(S.card, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
+    for (lv_obj_t *l : {S.card_l1, S.card_l2, S.card_l3}) {
+        lv_obj_set_width(l, LV_PCT(100));
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    }
+    /* tap the card (or its "i") for the plain-language explanation */
+    lv_obj_add_flag(S.card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(S.card, on_info, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *ib = lv_button_create(S.card);
+    lv_obj_remove_style_all(ib);
+    lv_obj_add_flag(ib, LV_OBJ_FLAG_FLOATING);
+    lv_obj_set_size(ib, 20, 20);
+    lv_obj_set_style_radius(ib, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(ib, UI_COL_ACCENT, 0);
+    lv_obj_set_style_bg_opa(ib, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(ib, lv_color_darken(UI_COL_ACCENT, LV_OPA_20), LV_STATE_PRESSED);
+    lv_obj_set_ext_click_area(ib, 6);
+    lv_obj_align(ib, LV_ALIGN_RIGHT_MID, 22, 0);
+    lv_obj_add_event_cb(ib, on_info, LV_EVENT_CLICKED, nullptr);
+    lv_obj_center(ui_label(ib, &lv_font_montserrat_12, UI_COL_ON_FILL, "i"));
     lv_obj_add_flag(S.card, LV_OBJ_FLAG_HIDDEN);
 
     lv_timer_t *t = ui_screen_timer(content, poll, 250, nullptr);

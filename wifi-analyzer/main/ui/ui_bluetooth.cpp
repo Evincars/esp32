@@ -61,16 +61,10 @@ static void open_detail(const bt_dev_t *d)
     for (int i = 0; i < d->adv_len && k < (int)sizeof(body) - 4; i++)
         k += snprintf(body + k, sizeof(body) - k, "%02X ", d->adv[i]);
 
-    lv_obj_t *mb = lv_msgbox_create(nullptr);
-    lv_obj_set_size(mb, 300, 220);
-    lv_obj_set_style_bg_color(mb, UI_COL_CARD, 0);
-    lv_obj_set_style_border_color(mb, UI_COL_ACCENT, 0);
-    lv_obj_set_style_border_width(mb, 1, 0);
-    lv_msgbox_add_title(mb, d->name[0] ? d->name : "(no name)");
+    lv_obj_t *mb = ui_dialog(d->name[0] ? d->name : "(no name)", 300, 220);
     lv_obj_t *txt = lv_msgbox_add_text(mb, body);
     lv_obj_set_style_text_font(txt, &lv_font_montserrat_12, 0);
-    lv_obj_t *close = lv_msgbox_add_footer_button(mb, "Close");
-    lv_obj_set_style_bg_color(close, UI_COL_CARD_HI, 0);
+    lv_obj_t *close = ui_dialog_button(mb, "Close", UI_BTN_SECONDARY);
     lv_obj_add_event_cb(close, detail_close, LV_EVENT_CLICKED, mb);
 }
 
@@ -137,7 +131,7 @@ static void build_scan_tab(lv_obj_t *tab)
     lv_obj_align(S.scan_lbl, LV_ALIGN_TOP_LEFT, 0, 4);
 
     S.scan_btn = ui_button(tab, "Scan", UI_COL_ACCENT);
-    lv_obj_set_size(S.scan_btn, 80, 28);
+    lv_obj_set_size(S.scan_btn, 80, 24);
     lv_obj_align(S.scan_btn, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_add_event_cb(S.scan_btn, on_scan_toggle, LV_EVENT_CLICKED, nullptr);
 
@@ -202,13 +196,13 @@ static void build_dev_tab(lv_obj_t *tab)
     lv_obj_set_style_pad_column(row, 6, 0);
     S.dev_adv_btn = ui_button(row, "Advertise", UI_COL_ACCENT);
     lv_obj_set_flex_grow(S.dev_adv_btn, 1);
-    lv_obj_set_height(S.dev_adv_btn, 30);
+    lv_obj_set_height(S.dev_adv_btn, 26);
     lv_obj_add_event_cb(S.dev_adv_btn, on_adv_toggle, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *en = ui_button_outline(row, "Name");
-    lv_obj_set_size(en, 70, 30);
+    lv_obj_set_size(en, 70, 26);
     lv_obj_add_event_cb(en, on_edit_name, LV_EVENT_CLICKED, nullptr);
     S.dev_send_btn = ui_button_outline(row, "Send");
-    lv_obj_set_size(S.dev_send_btn, 70, 30);
+    lv_obj_set_size(S.dev_send_btn, 70, 26);
     lv_obj_add_event_cb(S.dev_send_btn, on_send, LV_EVENT_CLICKED, nullptr);
 
     static const char *BLE_UART_INFO =
@@ -281,7 +275,7 @@ static void build_bcast_tab(lv_obj_t *tab)
     lv_obj_set_width(warn, LV_PCT(100));
 
     S.bc_btn = ui_button(tab, "Start", UI_COL_BAD);
-    lv_obj_set_size(S.bc_btn, LV_PCT(100), 34);
+    lv_obj_set_size(S.bc_btn, LV_PCT(100), 28);
     lv_obj_add_event_cb(S.bc_btn, on_bcast_toggle, LV_EVENT_CLICKED, nullptr);
 }
 

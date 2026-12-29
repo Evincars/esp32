@@ -298,8 +298,8 @@ static void poll(lv_timer_t *)
 static void style_dropdown(lv_obj_t *dd)
 {
     lv_obj_set_height(dd, 28);
-    lv_obj_set_style_pad_ver(dd, 5, 0);
-    lv_obj_set_style_radius(dd, 3, 0);
+    lv_obj_set_style_pad_ver(dd, 4, 0);
+    lv_obj_set_style_radius(dd, UI_RADIUS_S, 0);
     lv_obj_set_style_bg_color(dd, UI_COL_CARD, 0);
     lv_obj_set_style_border_color(dd, UI_COL_BORDER, 0);
     lv_obj_set_style_text_font(dd, &lv_font_montserrat_12, 0);
@@ -346,7 +346,7 @@ lv_obj_t *ui_ports_create(void)
 
     S.btn = ui_button(content, "Scan", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_size(S.btn, 64, 28);
+    lv_obj_set_size(S.btn, 64, 24);
     lv_obj_set_style_pad_all(S.btn, 0, 0);
     lv_obj_align(S.btn, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_add_event_cb(S.btn, on_button, LV_EVENT_CLICKED, nullptr);

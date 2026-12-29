@@ -151,11 +151,11 @@ lv_obj_t *ui_rogue_create(void)
     S.v_creds = ui_kv_row(card, "Captured");
 
     lv_obj_t *edit = ui_button_outline(content, "Edit SSID");
-    lv_obj_set_size(edit, 110, 28);
+    lv_obj_set_size(edit, 110, 24);
     lv_obj_add_event_cb(edit, on_edit, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *capbtn = ui_button_outline(content, "Capture traffic " LV_SYMBOL_RIGHT);
-    lv_obj_set_size(capbtn, LV_PCT(100), 28);
+    lv_obj_set_size(capbtn, LV_PCT(100), 24);
     lv_obj_add_event_cb(capbtn, on_capture, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *caphint = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT_DIM,
                                  "Clients are bridged through this device - open the Sniffer and start LAN capture to record their traffic.");
@@ -178,7 +178,7 @@ lv_obj_t *ui_rogue_create(void)
 
     S.btn = ui_button(content, "", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_size(S.btn, 110, 30);
+    lv_obj_set_size(S.btn, 110, 26);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 
     lv_timer_t *t = ui_screen_timer(content, update, 700, nullptr);

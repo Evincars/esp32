@@ -134,7 +134,7 @@ lv_obj_t *ui_deauth_create(void)
 
     S.btn = ui_button(content, "", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_size(S.btn, LV_PCT(100), 34);
+    lv_obj_set_size(S.btn, LV_PCT(100), 28);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 
     lv_timer_t *t = ui_screen_timer(content, update, 500, nullptr);

@@ -176,16 +176,16 @@ lv_obj_t *ui_ftp_create(void)
     lv_obj_set_flex_flow(crow, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(crow, 6, 0);
     lv_obj_t *fu = ui_button_outline(crow, "User");
-    lv_obj_set_size(fu, 64, 28);
+    lv_obj_set_size(fu, 64, 24);
     lv_obj_add_event_cb(fu, on_user_tap, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *fp = ui_button_outline(crow, "Pass");
-    lv_obj_set_size(fp, 64, 28);
+    lv_obj_set_size(fp, 64, 24);
     lv_obj_add_event_cb(fp, on_pass_tap, LV_EVENT_CLICKED, nullptr);
 
     S.btn = ui_button(crow, "", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_height(S.btn, 28);
+    lv_obj_set_height(S.btn, 24);
     lv_obj_set_flex_grow(S.btn, 1);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 
@@ -197,7 +197,7 @@ lv_obj_t *ui_ftp_create(void)
     lv_obj_set_flex_align(srow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(srow, 8, 0);
     lv_obj_t *sw = lv_switch_create(srow);
-    lv_obj_set_size(sw, 40, 22);
+    lv_obj_set_size(sw, 36, 20);
     if (g_settings.ftp_autostart) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, on_autostart, LV_EVENT_VALUE_CHANGED, nullptr);
     ui_label(srow, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "start FTP at boot");

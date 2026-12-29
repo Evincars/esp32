@@ -96,6 +96,13 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   Units (radar settings on the display or the Flights tab, shared by both): **metric** (m, km/h, m/s, km; the
   default), **aviation** (ft / flight levels, kt, fpm, NM) or **imperial** (ft, mph, ft/min, mi) - used for
   altitudes, speeds, climb rates, distances, range rings, the watch zone, alerts and satellites.
+  **"What is it?"** for non-aviation people: the **i** on the selected aircraft's card (display) or the *What is
+  it?* button / a click on a satellite (browser) opens a plain-language explanation - what the type code means
+  (about 230 ICAO designators built in, e.g. A21N = Airbus A321neo, a narrow-body airliner), the size class,
+  registration country, squawk meaning, a glossary of the radar's words - plus, looked up on demand, the exact
+  model, owner, airline and route (from / to airport) from [adsbdb.com](https://www.adsbdb.com), a photo of that
+  very aircraft (airport-data.com, on the web also Planespotters) and the Wikipedia introduction and picture of
+  the type or the satellite. Pictures are decoded on the board (JPEG with the ROM TJpgDec, PNG with lodepng).
 - **WireGuard VPN** - get into your home LAN from anywhere with the official WireGuard apps. Two modes:
   - **Server** (default): the board listens on UDP 51820 and lets up to 8 clients (phone, laptop) into the LAN
     through NAT (they appear as the board). "+ Add client" makes a key pair and a pre-shared key on the board and
@@ -132,10 +139,16 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   app flash usage, 60 s history chart, chip and firmware details.
 - **Clock** - NTP time with a 60-tick seconds ring; time zone in Settings.
 - **Settings** - color palette (Graphite, Midnight, Ember, Nord, Dracula, Ocean, Forest, Synthwave, Terminal,
-  Rose, Daylight and a neon **Cyberpunk**), brightness, auto-connect, scan interval, time zone, web dashboard at
+  Rose, Daylight, a neon **Cyberpunk** and **Taiga Light / Dark**), brightness, auto-connect, scan interval, time zone, web dashboard at
   boot, RST shortcuts, touch calibration, forget saved networks, sleep now. The dashboard's category headers
   are collapsible and the collapse state is remembered across reboots.
 - **About** - author and website with a QR code.
+
+The display UI follows [Taiga UI](https://taiga-ui.dev)'s component style in every palette: 8 px rounded
+controls, filled primary and soft tinted secondary buttons (about 24 px tall with 12 px text), pill toggles with a
+white knob, quiet outlined fields and compact dialogs (slim title, small buttons on the right). The on-screen
+keyboard opens as a layer over the current page, so Back / Cancel return to exactly where you were (e.g. the
+radar settings sheet), not out of it.
 
 ### RF lab / offensive tools
 
@@ -257,6 +270,8 @@ interval&s=|style&s=|units&v=0|1|2|zone&km=|gnd&on=|alerts&on=|watch&v=|fav_add&
 sat&on=|starlink&on=|satalert&on=|satel&v=|satlead&v=|satpick&v=<bitmask>|satids&v=` controls it. `GET /api/sats` returns satellite
 positions (with their drift per second), ground tracks, the upcoming passes (Unix times) and the built-in list
 (`cat`, with the ticked ones in the `pick` bitmask). Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.
+`GET /api/explain?t=<type>&cat=&reg=&sq=` (or `?sat=<norad>&sl=0|1`) returns the built-in plain-language
+descriptions behind the "What is it?" windows.
 `GET /api/wg` returns the VPN state, settings (`cfg`, without the DuckDNS token) and clients. `POST /api/wg?op=start|stop|
 add&name=|del&i=|enable&i=&on=|rename&i=&name=|mode&v=0|1|autostart&on=|port&v=|subnet&v=a.b.c|upnp&on=|lan&on=|full&on=|
 dns&v=0-3|host&v=|duck&d=[&t=]|regen|clshare&on=|clforget` changes it. `GET /api/wg/conf?i=<slot>` returns a client's config

@@ -157,7 +157,7 @@ static lv_obj_t *section_card(lv_obj_t *parent, const char *cap)
 static lv_obj_t *small_btn(lv_obj_t *parent, const char *txt, lv_color_t col, lv_event_cb_t cb)
 {
     lv_obj_t *b = ui_button(parent, txt, col);
-    lv_obj_set_height(b, 28);
+    lv_obj_set_height(b, 24);
     lv_obj_set_flex_grow(b, 1);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
     return b;
@@ -202,7 +202,7 @@ lv_obj_t *ui_repeater_create(void)
 
     S.btn = ui_button(content, "", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_size(S.btn, LV_PCT(100), 34);
+    lv_obj_set_size(S.btn, LV_PCT(100), 28);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 
     rebuild_clients();

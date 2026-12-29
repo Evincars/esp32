@@ -181,7 +181,7 @@ lv_obj_t *ui_system_create(void)
     ui_label(legend, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "last 60 s");
 
     lv_obj_t *tbtn = ui_button_outline(content, "Running tasks " LV_SYMBOL_RIGHT);
-    lv_obj_set_size(tbtn, LV_PCT(100), 32);
+    lv_obj_set_size(tbtn, LV_PCT(100), 26);
     lv_obj_add_event_cb(
         tbtn, [](lv_event_t *) { ui_go(UI_SCR_TASKS); }, LV_EVENT_CLICKED, nullptr);
 

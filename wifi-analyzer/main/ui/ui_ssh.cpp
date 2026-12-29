@@ -134,10 +134,10 @@ lv_obj_t *ui_ssh_create(void)
     lv_obj_set_style_pad_column(row1, 6, 0);
     S.toggle = ui_button(row1, "Enable", UI_COL_GOOD);
     lv_obj_set_flex_grow(S.toggle, 1);
-    lv_obj_set_height(S.toggle, 32);
+    lv_obj_set_height(S.toggle, 26);
     lv_obj_add_event_cb(S.toggle, on_toggle, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *kb = ui_button_outline(row1, "Host key");
-    lv_obj_set_size(kb, 92, 32);
+    lv_obj_set_size(kb, 92, 26);
     lv_obj_add_event_cb(kb, on_regen, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *row2 = lv_obj_create(content);
@@ -147,15 +147,15 @@ lv_obj_t *ui_ssh_create(void)
     lv_obj_set_style_pad_column(row2, 6, 0);
     lv_obj_t *bu = ui_button_outline(row2, "User");
     lv_obj_set_flex_grow(bu, 1);
-    lv_obj_set_height(bu, 30);
+    lv_obj_set_height(bu, 26);
     lv_obj_add_event_cb(bu, on_edit_user, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *bp = ui_button_outline(row2, "Password");
     lv_obj_set_flex_grow(bp, 1);
-    lv_obj_set_height(bp, 30);
+    lv_obj_set_height(bp, 26);
     lv_obj_add_event_cb(bp, on_edit_pass, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *bport = ui_button_outline(row2, "Port");
     lv_obj_set_flex_grow(bport, 1);
-    lv_obj_set_height(bport, 30);
+    lv_obj_set_height(bport, 26);
     lv_obj_add_event_cb(bport, on_edit_port, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *warn = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT_DIM,

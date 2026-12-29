@@ -103,12 +103,12 @@ lv_obj_t *ui_web_create(void)
 
     S.btn = ui_button(content, "", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_size(S.btn, 100, 30);
+    lv_obj_set_size(S.btn, 100, 26);
     lv_obj_align(S.btn, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *sw = lv_switch_create(content);
-    lv_obj_set_size(sw, 40, 22);
+    lv_obj_set_size(sw, 36, 20);
     lv_obj_align(sw, LV_ALIGN_BOTTOM_LEFT, 0, -4);
     if (g_settings.web_autostart) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, on_autostart, LV_EVENT_VALUE_CHANGED, nullptr);

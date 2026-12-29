@@ -314,7 +314,7 @@ static void build_lan(lv_obj_t *tab)
     lv_obj_remove_flag(tab, LV_OBJ_FLAG_SCROLLABLE);
 
     S.lan_btn = ui_button(tab, "Discover", UI_COL_ACCENT);
-    lv_obj_set_size(S.lan_btn, 90, 28);
+    lv_obj_set_size(S.lan_btn, 90, 24);
     lv_obj_set_style_pad_all(S.lan_btn, 0, 0);
     lv_obj_align(S.lan_btn, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_add_event_cb(S.lan_btn, on_lan_scan, LV_EVENT_CLICKED, nullptr);

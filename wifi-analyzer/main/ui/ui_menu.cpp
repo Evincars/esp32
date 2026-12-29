@@ -382,15 +382,14 @@ lv_obj_t *ui_menu_create(void)
     if (hdr) {
         lv_obj_t *cbtn = lv_button_create(hdr);
         lv_obj_remove_style_all(cbtn);
-        lv_obj_set_size(cbtn, 30, UI_HEADER_H - 8);
-        lv_obj_set_style_bg_color(cbtn, UI_COL_CARD, 0);
-        lv_obj_set_style_bg_color(cbtn, UI_COL_CARD_HI, LV_STATE_PRESSED);
+        lv_obj_set_size(cbtn, 26, 18);
+        lv_obj_set_style_bg_color(cbtn, ui_col_neutral(1), 0);
+        lv_obj_set_style_bg_color(cbtn, ui_col_neutral(2), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(cbtn, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(cbtn, UI_COL_BORDER, 0);
-        lv_obj_set_style_border_width(cbtn, 1, 0);
-        lv_obj_set_style_radius(cbtn, UI_RADIUS, 0);
+        lv_obj_set_style_radius(cbtn, UI_RADIUS_S, 0);
+        lv_obj_set_ext_click_area(cbtn, 6);
         lv_obj_add_event_cb(cbtn, on_collapse_all, LV_EVENT_CLICKED, nullptr);
-        lv_obj_t *ci = ui_label(cbtn, &lv_font_montserrat_14, UI_COL_ACCENT, LV_SYMBOL_UP);
+        lv_obj_t *ci = ui_label(cbtn, &lv_font_montserrat_12, UI_COL_ACCENT, LV_SYMBOL_UP);
         lv_obj_center(ci);
         s_collapse_all_btn = cbtn;
     }
@@ -448,20 +447,18 @@ lv_obj_t *ui_menu_create(void)
             /* kill switch, in case the radar ever bogs the board down */
             lv_obj_t *b = lv_button_create(tile);
             lv_obj_remove_style_all(b);
-            lv_obj_set_size(b, 30, 30);
-            lv_obj_align(b, LV_ALIGN_RIGHT_MID, 4, 0);
+            lv_obj_set_size(b, 24, 24);
+            lv_obj_align(b, LV_ALIGN_RIGHT_MID, 2, 0);
             lv_obj_set_style_bg_color(b, UI_COL_BAD, 0);
             lv_obj_set_style_bg_opa(b, LV_OPA_20, 0);
             lv_obj_set_style_bg_opa(b, LV_OPA_60, LV_STATE_PRESSED);
-            lv_obj_set_style_border_color(b, UI_COL_BAD, 0);
-            lv_obj_set_style_border_width(b, 1, 0);
-            lv_obj_set_style_radius(b, UI_RADIUS, 0);
-            lv_obj_set_ext_click_area(b, 6);
+            lv_obj_set_style_radius(b, UI_RADIUS_S, 0);
+            lv_obj_set_ext_click_area(b, 8);
             lv_obj_t *bi = ui_label(b, &lv_font_montserrat_12, UI_COL_BAD, LV_SYMBOL_STOP);
             lv_obj_center(bi);
             lv_obj_add_event_cb(b, on_fl_stop, LV_EVENT_CLICKED, nullptr);
             lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_width(s_values[i], tile_w - 16 - 30);
+            lv_obj_set_width(s_values[i], tile_w - 16 - 24);
             s_fl_stop = b;
         }
     }

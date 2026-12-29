@@ -25,6 +25,7 @@
 #include "esp_http_server.h"
 #include "esp_partition.h"
 #include "flashfs.h"
+#include "acinfo.h"
 #include "flights.h"
 #include "maptiles.h"
 #include "ftp_server.h"
@@ -1976,6 +1977,56 @@ static esp_err_t h_flights_op(httpd_req_t *req)
     return send_json(req, nullptr, "{\"ok\":true}");
 }
 
+/* GET /api/explain?t=<type>&cat=<A3>&reg=<OK-TVS>&sq=<7000> or ?sat=<norad>&sl=1:
+   the built-in plain-language descriptions (acinfo.h) for the web "what is it?"
+   window; the browser looks up adsbdb.com, Planespotters and Wikipedia itself. */
+static esp_err_t h_explain(httpd_req_t *req)
+{
+    char t[8] = "", cat[4] = "", reg[16] = "", sq[8] = "";
+    Json j(req);
+    if (query_str(req, "sat", t, sizeof(t))) {
+        uint32_t id = strtoul(t, nullptr, 10);
+        const sat_info_t *si = satinfo_find(id, query_u32(req, "sl", 0) != 0);
+        j.raw("{\"ok\":true,");
+        j.kv_str("text", si ? si->text : satinfo_generic());
+        j.raw(",");
+        j.kv_str("wiki", si ? si->wiki : "");
+        j.raw("}");
+        return j.finish();
+    }
+    query_str(req, "t", t, sizeof(t));
+    query_str(req, "cat", cat, sizeof(cat));
+    query_str(req, "reg", reg, sizeof(reg));
+    query_str(req, "sq", sq, sizeof(sq));
+    const ac_type_t *ty = actype_find(t);
+    int cls = ty ? ty->cls : (!strcmp(cat, "A7") ? (int)ACC_HELI : (int)ACC_UNKNOWN);
+    j.raw("{\"ok\":true,");
+    if (ty) {
+        char wiki[64];
+        actype_wiki_title(ty, wiki, sizeof(wiki));
+        j.raw("\"type\":{");
+        j.kv_str("code", ty->code);
+        j.raw(",");
+        j.kv_str("name", ty->name);
+        j.raw(",");
+        j.kv_str("fact", ty->fact ? ty->fact : "");
+        j.raw(",");
+        j.kv_str("wiki", wiki);
+        j.raw("},");
+    }
+    j.kv_str("cls_name", actype_class_name(cls));
+    j.raw(",");
+    j.kv_str("cls_text", actype_class_text(cls));
+    j.raw(",");
+    j.kv_str("cat", ac_category_text(cat));
+    j.raw(",");
+    j.kv_str("country", ac_reg_country(reg));
+    j.raw(",");
+    j.kv_str("squawk", sq[0] ? ac_squawk_text(sq) : "");
+    j.raw("}");
+    return j.finish();
+}
+
 /* GET /api/sats: satellite positions (with their drift per second), ground
    tracks of the listed objects and the upcoming passes over your location. */
 static esp_err_t h_sats(httpd_req_t *req)
@@ -2375,6 +2426,7 @@ bool web_server_start(void)
         {"/api/flights", HTTP_GET, h_flights, nullptr},
         {"/api/flights", HTTP_POST, h_flights_op, nullptr},
         {"/api/sats", HTTP_GET, h_sats, nullptr},
+        {"/api/explain", HTTP_GET, h_explain, nullptr},
         {"/api/wg", HTTP_GET, h_wg, nullptr},
         {"/api/wg", HTTP_POST, h_wg_op, nullptr},
         {"/api/wg/conf", HTTP_GET, h_wg_conf, nullptr},

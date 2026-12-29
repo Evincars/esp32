@@ -4,114 +4,107 @@
 #include "ui.h"
 #include "wifi_mgr.h"
 
-#define TA_H 36
+#define TA_H 32
 
 static struct {
     lv_obj_t *ta;
     lv_obj_t *eye;
     ui_text_done_cb_t on_done;
     void *user;
-    ui_screen_id_t back_to;
     char text[65];
 } S;
+
+/* the keyboard layer (a sheet over the current screen), nullptr when closed */
+static lv_obj_t *s_layer;
 
 static char s_flow_ssid[33];
 static bool s_flow_hidden;
 
+void ui_text_input_close(void)
+{
+    if (!s_layer) return;
+    ui_sheet_close(s_layer); /* async: usually called from the keyboard's own event */
+    s_layer = nullptr;
+    S.ta = S.eye = nullptr;
+}
+
+static void on_layer_delete(lv_event_t *e)
+{
+    if (lv_event_get_target(e) != s_layer) return; /* an older layer finishing its async delete */
+    s_layer = nullptr;
+    S.ta = S.eye = nullptr;
+}
+
 static void on_kb_event(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_READY) {
+    if (code == LV_EVENT_READY && S.ta) {
         strlcpy(S.text, lv_textarea_get_text(S.ta), sizeof(S.text));
+        /* the callback navigates, closes the layer, or leaves it open (bad input) */
         if (S.on_done) S.on_done(S.text, S.user);
     } else if (code == LV_EVENT_CANCEL) {
-        ui_go(S.back_to); /* the keyboard is modal: return to the screen that opened it */
+        ui_text_input_close(); /* back to whatever was open below */
     }
 }
 
 static void on_eye_clicked(lv_event_t *)
 {
+    if (!S.ta || !S.eye) return;
     bool hidden = lv_textarea_get_password_mode(S.ta);
     lv_textarea_set_password_mode(S.ta, !hidden);
     lv_label_set_text(lv_obj_get_child(S.eye, 0), hidden ? LV_SYMBOL_EYE_CLOSE : LV_SYMBOL_EYE_OPEN);
 }
 
-static void style_keyboard(lv_obj_t *kb)
-{
-    lv_obj_set_style_bg_color(kb, UI_COL_HEADER, 0);
-    lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(kb, 0, 0);
-    lv_obj_set_style_pad_all(kb, 3, 0);
-    lv_obj_set_style_pad_gap(kb, 3, 0);
-
-    lv_obj_set_style_bg_color(kb, UI_COL_CARD_HI, LV_PART_ITEMS);
-    lv_obj_set_style_text_color(kb, UI_COL_TEXT, LV_PART_ITEMS);
-    lv_obj_set_style_text_font(kb, &lv_font_montserrat_14, LV_PART_ITEMS);
-    lv_obj_set_style_radius(kb, 3, LV_PART_ITEMS);
-    lv_obj_set_style_border_width(kb, 0, LV_PART_ITEMS);
-    lv_obj_set_style_shadow_width(kb, 0, LV_PART_ITEMS);
-    /* modifier keys (shift, mode, backspace, OK...) */
-    lv_obj_set_style_bg_color(kb, UI_COL_BORDER, LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_text_color(kb, UI_COL_ACCENT, LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(kb, UI_COL_ACCENT, LV_PART_ITEMS | LV_STATE_PRESSED);
-    lv_obj_set_style_text_color(kb, UI_COL_ON_FILL, LV_PART_ITEMS | LV_STATE_PRESSED);
-}
-
 void ui_text_input(const char *title, const char *placeholder, const char *initial, bool password,
-                   ui_text_done_cb_t on_done, void *user, ui_screen_id_t back_to)
+                   ui_text_done_cb_t on_done, void *user, ui_screen_id_t)
 {
+    if (s_layer) ui_text_input_close(); /* a flow asking for the next field */
     memset(&S, 0, sizeof(S));
     S.on_done = on_done;
     S.user = user;
-    S.back_to = back_to;
 
-    lv_obj_t *content = ui_screen_create(title, true);
-    ui_modal_enter(back_to); /* Back (header arrow or Cancel) returns to the opener */
-    lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t *scr = lv_obj_get_screen(content);
+    /* a sheet on the screen that is showing: Back, the X and Cancel close only
+       the keyboard, so a settings sheet underneath is still there */
+    lv_obj_t *body = ui_sheet(lv_screen_active(), title);
+    lv_obj_t *layer = lv_obj_get_parent(body);
+    s_layer = layer;
+    lv_obj_add_event_cb(layer, on_layer_delete, LV_EVENT_DELETE, nullptr);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(body, 6, 0);
+    lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
 
-    S.ta = lv_textarea_create(content);
+    S.ta = lv_textarea_create(body); /* the theme gives it the rounded field look */
     lv_textarea_set_one_line(S.ta, true);
     lv_textarea_set_max_length(S.ta, 64);
     lv_textarea_set_placeholder_text(S.ta, placeholder);
     lv_textarea_set_password_mode(S.ta, password);
     lv_textarea_set_password_show_time(S.ta, 900); /* briefly show each typed character */
     lv_textarea_set_text(S.ta, initial ? initial : "");
-    lv_obj_set_size(S.ta, password ? 262 : LV_PCT(100), TA_H);
-    lv_obj_align(S.ta, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_obj_set_style_bg_color(S.ta, UI_COL_CARD, 0);
-    lv_obj_set_style_border_color(S.ta, UI_COL_ACCENT, 0);
-    lv_obj_set_style_border_width(S.ta, 1, 0);
-    lv_obj_set_style_radius(S.ta, UI_RADIUS, 0);
-    lv_obj_set_style_text_color(S.ta, UI_COL_TEXT, 0);
-    lv_obj_set_style_text_font(S.ta, &lv_font_montserrat_16, 0);
+    lv_obj_set_height(S.ta, TA_H);
+    lv_obj_set_flex_grow(S.ta, 1);
+    lv_obj_set_style_text_font(S.ta, &lv_font_montserrat_14, 0);
     lv_obj_set_style_pad_ver(S.ta, 7, 0);
+    lv_obj_set_style_pad_hor(S.ta, 8, 0);
     lv_obj_set_style_border_color(S.ta, UI_COL_ACCENT, LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_add_state(S.ta, LV_STATE_FOCUSED); /* shows the blinking cursor */
 
     if (password) {
-        S.eye = lv_button_create(content);
-        lv_obj_set_size(S.eye, 40, TA_H);
-        lv_obj_align(S.eye, LV_ALIGN_TOP_RIGHT, 0, 0);
-        lv_obj_set_style_bg_color(S.eye, UI_COL_CARD_HI, 0);
-        lv_obj_set_style_radius(S.eye, UI_RADIUS, 0);
-        lv_obj_set_style_shadow_width(S.eye, 0, 0);
-        lv_obj_t *l = ui_label(S.eye, &lv_font_montserrat_16, UI_COL_ACCENT, LV_SYMBOL_EYE_OPEN);
-        lv_obj_center(l);
+        S.eye = ui_button_outline(body, LV_SYMBOL_EYE_OPEN);
+        lv_obj_set_size(S.eye, 36, TA_H);
+        lv_obj_set_style_text_color(lv_obj_get_child(S.eye, 0), UI_COL_ACCENT, 0);
         lv_obj_add_event_cb(S.eye, on_eye_clicked, LV_EVENT_CLICKED, nullptr);
     }
 
-    lv_obj_t *kb = lv_keyboard_create(scr);
+    lv_obj_t *kb = lv_keyboard_create(layer); /* styled by the theme */
     lv_obj_set_size(kb, LV_PCT(100), 240 - UI_HEADER_H - TA_H - 12);
     lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_keyboard_set_popovers(kb, true);
     lv_keyboard_set_textarea(kb, S.ta);
-    style_keyboard(kb);
+    lv_obj_set_style_bg_color(kb, UI_COL_ACCENT, LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(kb, UI_COL_ON_FILL, LV_PART_ITEMS | LV_STATE_PRESSED);
     lv_obj_add_event_cb(kb, on_kb_event, LV_EVENT_READY, nullptr);
     lv_obj_add_event_cb(kb, on_kb_event, LV_EVENT_CANCEL, nullptr);
     ui_anim_enter(kb, 60);
-
-    ui_load(scr, true);
 }
 
 /* ---------------- connect flow ---------------- */

@@ -244,15 +244,15 @@ static void on_row(lv_event_t *e)
     lv_label_set_text(ui_kv_row(card, "Traffic"), b);
 
     lv_obj_t *qb = ui_button(body, LV_SYMBOL_IMAGE "  Show QR code", UI_COL_ACCENT);
-    lv_obj_set_size(qb, LV_PCT(100), 34);
+    lv_obj_set_size(qb, LV_PCT(100), 28);
     lv_obj_add_event_cb(qb, on_qr_btn, LV_EVENT_CLICKED, (void *)(intptr_t)slot);
     if (!p->has_priv) lv_obj_add_state(qb, LV_STATE_DISABLED);
 
     lv_obj_t *er = ui_card(body);
-    lv_obj_set_size(er, LV_PCT(100), 38);
+    lv_obj_set_size(er, LV_PCT(100), 32);
     lv_obj_align(ui_label(er, &lv_font_montserrat_12, UI_COL_TEXT, "Allowed to connect"), LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_t *sw = lv_switch_create(er);
-    lv_obj_set_size(sw, 40, 22);
+    lv_obj_set_size(sw, 36, 20);
     lv_obj_align(sw, LV_ALIGN_RIGHT_MID, 0, 0);
     if (p->enabled) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, on_peer_enable, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)slot);
@@ -263,11 +263,11 @@ static void on_row(lv_event_t *e)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(row, 6, 0);
     lv_obj_t *rn = ui_button_outline(row, "Rename");
-    lv_obj_set_height(rn, 30);
+    lv_obj_set_height(rn, 26);
     lv_obj_set_flex_grow(rn, 1);
     lv_obj_add_event_cb(rn, on_peer_rename, LV_EVENT_CLICKED, (void *)(intptr_t)slot);
     lv_obj_t *dl = ui_button(row, "Remove", UI_COL_BAD);
-    lv_obj_set_height(dl, 30);
+    lv_obj_set_height(dl, 26);
     lv_obj_set_flex_grow(dl, 1);
     lv_obj_add_event_cb(dl, on_peer_delete, LV_EVENT_CLICKED, (void *)(intptr_t)slot);
 
@@ -462,7 +462,7 @@ static void on_toggle(lv_event_t *)
 static lv_obj_t *set_row(lv_obj_t *body, const char *title)
 {
     lv_obj_t *row = ui_card(body);
-    lv_obj_set_size(row, LV_PCT(100), 38);
+    lv_obj_set_size(row, LV_PCT(100), 32);
     lv_obj_t *t = ui_label(row, &lv_font_montserrat_12, UI_COL_TEXT, title);
     lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
     lv_obj_set_width(t, 200);
@@ -474,7 +474,7 @@ static void add_switch(lv_obj_t *body, const char *title, bool on, lv_event_cb_t
 {
     lv_obj_t *r = set_row(body, title);
     lv_obj_t *w = lv_switch_create(r);
-    lv_obj_set_size(w, 40, 22);
+    lv_obj_set_size(w, 36, 20);
     lv_obj_align(w, LV_ALIGN_RIGHT_MID, 0, 0);
     if (on) lv_obj_add_state(w, LV_STATE_CHECKED);
     lv_obj_add_event_cb(w, cb, LV_EVENT_VALUE_CHANGED, nullptr);
@@ -484,7 +484,7 @@ static void add_edit(lv_obj_t *body, const char *title, lv_event_cb_t cb, const 
 {
     lv_obj_t *r = set_row(body, title);
     lv_obj_t *b = ui_button_outline(r, btn);
-    lv_obj_set_size(b, 64, 28);
+    lv_obj_set_size(b, 64, 24);
     lv_obj_align(b, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
 }
@@ -495,8 +495,8 @@ static lv_obj_t *add_dropdown(lv_obj_t *body, const char *title, const char *opt
     lv_obj_t *dd = lv_dropdown_create(r);
     lv_dropdown_set_options(dd, opts);
     lv_dropdown_set_selected(dd, sel);
-    lv_obj_set_size(dd, w, 28);
-    lv_obj_set_style_pad_ver(dd, 5, 0);
+    lv_obj_set_size(dd, w, 24);
+    lv_obj_set_style_pad_ver(dd, 4, 0);
     lv_obj_set_style_text_font(dd, &lv_font_montserrat_12, 0);
     lv_obj_align(dd, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_add_event_cb(dd, cb, LV_EVENT_VALUE_CHANGED, nullptr);
@@ -693,7 +693,7 @@ static void on_sd(lv_event_t *)
     }
     for (int i = 0; i < n; i++) {
         lv_obj_t *b = ui_button_outline(body, s_sd_files[i] + strlen(SDCARD_MOUNT) + 1);
-        lv_obj_set_size(b, LV_PCT(100), 32);
+        lv_obj_set_size(b, LV_PCT(100), 26);
         lv_obj_add_event_cb(b, on_sd_pick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
 }
@@ -771,7 +771,7 @@ static void on_settings(lv_event_t *)
         }
     }
     lv_obj_t *hb = ui_button_outline(body, LV_SYMBOL_LIST "  How it works");
-    lv_obj_set_size(hb, LV_PCT(100), 30);
+    lv_obj_set_size(hb, LV_PCT(100), 26);
     lv_obj_add_event_cb(
         hb, [](lv_event_t *) { ui_info("WireGuard VPN", S.mode == WG_MODE_SERVER ? HELP_SERVER : HELP_CLIENT); },
         LV_EVENT_CLICKED, nullptr);
@@ -822,7 +822,7 @@ lv_obj_t *ui_wg_create(void)
 
     S.btn = ui_button(content, "", UI_COL_ACCENT);
     S.btn_lbl = lv_obj_get_child(S.btn, 0);
-    lv_obj_set_size(S.btn, LV_PCT(100), 34);
+    lv_obj_set_size(S.btn, LV_PCT(100), 28);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
 
     ui_caption(content, server ? "CLIENTS" : "TUNNEL");
@@ -840,13 +840,13 @@ lv_obj_t *ui_wg_create(void)
     if (server) {
         lv_obj_t *ab = ui_button(row, LV_SYMBOL_PLUS "  Add client", UI_COL_CARD_HI);
         lv_obj_set_style_text_color(lv_obj_get_child(ab, 0), UI_COL_TEXT, 0);
-        lv_obj_set_height(ab, 32);
+        lv_obj_set_height(ab, 26);
         lv_obj_set_flex_grow(ab, 1);
         lv_obj_add_event_cb(ab, on_add, LV_EVENT_CLICKED, nullptr);
     }
     lv_obj_t *sb = ui_button(row, LV_SYMBOL_SETTINGS "  Settings", UI_COL_CARD_HI);
     lv_obj_set_style_text_color(lv_obj_get_child(sb, 0), UI_COL_TEXT, 0);
-    lv_obj_set_height(sb, 32);
+    lv_obj_set_height(sb, 26);
     lv_obj_set_flex_grow(sb, 1);
     lv_obj_add_event_cb(sb, on_settings, LV_EVENT_CLICKED, nullptr);
 

@@ -162,11 +162,11 @@ lv_obj_t *ui_sdcard_create(void)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(row, 6, 0);
     S.rescan = ui_button_outline(row, "Rescan");
-    lv_obj_set_size(S.rescan, 92, 32);
+    lv_obj_set_size(S.rescan, 92, 26);
     lv_obj_add_event_cb(S.rescan, on_rescan, LV_EVENT_CLICKED, nullptr);
     S.format = ui_button(row, "Format FAT32", UI_COL_BAD);
     lv_obj_set_flex_grow(S.format, 1);
-    lv_obj_set_height(S.format, 32);
+    lv_obj_set_height(S.format, 26);
     lv_obj_add_event_cb(S.format, on_format, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *note = ui_label(content, &lv_font_montserrat_10, UI_COL_TEXT_DIM,

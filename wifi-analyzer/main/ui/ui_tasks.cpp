@@ -162,7 +162,7 @@ static void on_det_delete(lv_event_t *)
 static lv_obj_t *det_button(lv_obj_t *parent, const char *text, lv_color_t color, lv_event_cb_t cb)
 {
     lv_obj_t *b = ui_button(parent, text, color);
-    lv_obj_set_height(b, 30);
+    lv_obj_set_height(b, 26);
     lv_obj_set_flex_grow(b, 1);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
     return b;

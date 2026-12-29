@@ -18,6 +18,8 @@ idf_component_register(
         "maptiles.cpp"
         "flights.cpp"
         "fl_extra.cpp"
+        "acinfo.cpp"
+        "ac_db.cpp"
         "sats.cpp"
         "sgp4.cpp"
         "wg_conf.cpp"

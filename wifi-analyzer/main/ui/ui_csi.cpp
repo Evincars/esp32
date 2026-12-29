@@ -138,7 +138,7 @@ static lv_obj_t *gauge(lv_obj_t *parent, const char *caption, lv_obj_t **val, lv
     lv_obj_align(*val, LV_ALIGN_BOTTOM_LEFT, 0, 2);
     lv_obj_t *ch = ui_label(c, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "");
     lv_obj_set_style_border_width(ch, 1, 0);
-    lv_obj_set_style_radius(ch, 3, 0);
+    lv_obj_set_style_radius(ch, UI_RADIUS_S, 0);
     lv_obj_set_style_pad_hor(ch, 4, 0);
     lv_obj_set_style_pad_ver(ch, 1, 0);
     lv_obj_align(ch, LV_ALIGN_RIGHT_MID, 0, 4);
@@ -204,10 +204,10 @@ lv_obj_t *ui_csi_create(void)
     lv_obj_set_flex_flow(ctl, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(ctl, 4, 0);
     S.btn = ui_button(ctl, "", UI_COL_ACCENT);
-    lv_obj_set_size(S.btn, 80, 28);
+    lv_obj_set_size(S.btn, 80, 24);
     lv_obj_add_event_cb(S.btn, on_toggle, LV_EVENT_CLICKED, nullptr);
     S.calib = ui_button_outline(ctl, LV_SYMBOL_REFRESH " Calibrate");
-    lv_obj_set_height(S.calib, 28);
+    lv_obj_set_height(S.calib, 24);
     lv_obj_set_flex_grow(S.calib, 1);
     lv_obj_add_event_cb(S.calib, on_calibrate, LV_EVENT_CLICKED, nullptr);
     S.rate_dd = lv_dropdown_create(ctl);
@@ -219,7 +219,7 @@ lv_obj_t *ui_csi_create(void)
     lv_dropdown_set_selected(S.rate_dd, sel);
     lv_obj_set_size(S.rate_dd, 84, 28);
     lv_obj_set_style_pad_ver(S.rate_dd, 5, 0);
-    lv_obj_set_style_radius(S.rate_dd, 3, 0);
+    lv_obj_set_style_radius(S.rate_dd, UI_RADIUS_S, 0);
     lv_obj_set_style_bg_color(S.rate_dd, UI_COL_CARD, 0);
     lv_obj_set_style_border_color(S.rate_dd, UI_COL_BORDER, 0);
     lv_obj_set_style_text_font(S.rate_dd, &lv_font_montserrat_12, 0);

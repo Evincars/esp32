@@ -29,9 +29,9 @@ static lv_obj_t *row_dropdown(lv_obj_t *row, const char *options, int selected, 
     lv_obj_t *dd = lv_dropdown_create(row);
     lv_dropdown_set_options(dd, options);
     lv_dropdown_set_selected(dd, selected);
-    lv_obj_set_size(dd, width, 28);
-    lv_obj_set_style_pad_ver(dd, 5, 0);
-    lv_obj_set_style_radius(dd, 3, 0);
+    lv_obj_set_size(dd, width, 24);
+    lv_obj_set_style_pad_ver(dd, 4, 0);
+    lv_obj_set_style_radius(dd, UI_RADIUS_S, 0);
     lv_obj_set_style_bg_color(dd, UI_COL_CARD_HI, 0);
     lv_obj_set_style_border_color(dd, UI_COL_BORDER, 0);
     lv_obj_set_style_text_font(dd, &lv_font_montserrat_12, 0);
@@ -42,7 +42,7 @@ static lv_obj_t *row_dropdown(lv_obj_t *row, const char *options, int selected, 
 static lv_obj_t *row_switch(lv_obj_t *row, bool on)
 {
     lv_obj_t *sw = lv_switch_create(row);
-    lv_obj_set_size(sw, 40, 22);
+    lv_obj_set_size(sw, 36, 20);
     lv_obj_align(sw, LV_ALIGN_RIGHT_MID, 0, 0);
     if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
     return sw;
@@ -51,7 +51,7 @@ static lv_obj_t *row_switch(lv_obj_t *row, bool on)
 static lv_obj_t *row_button(lv_obj_t *row, const char *text, lv_color_t col)
 {
     lv_obj_t *btn = ui_button(row, text, col);
-    lv_obj_set_size(btn, 84, 28);
+    lv_obj_set_size(btn, 84, 24);
     lv_obj_set_style_pad_all(btn, 0, 0);
     lv_obj_set_style_text_font(lv_obj_get_child(btn, 0), &lv_font_montserrat_12, 0);
     lv_obj_align(btn, LV_ALIGN_RIGHT_MID, 0, 0);
@@ -179,7 +179,7 @@ lv_obj_t *ui_settings_create(void)
         strlcat(opts, UI_PALETTES[i].name, sizeof(opts));
         if (i < UI_PALETTE_COUNT - 1) strlcat(opts, "\n", sizeof(opts));
     }
-    lv_obj_t *row = setting_row(content, "Color theme", "11 palettes, incl. a light one");
+    lv_obj_t *row = setting_row(content, "Color theme", "14 palettes, incl. Taiga UI light / dark");
     lv_obj_add_event_cb(row_dropdown(row, opts, g_settings.palette, 110), on_palette, LV_EVENT_VALUE_CHANGED, nullptr);
 
     row = setting_row(content, "Brightness", "backlight");

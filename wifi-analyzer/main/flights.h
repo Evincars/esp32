@@ -97,6 +97,7 @@ bool flights_covers(double lat, double lon, int radius_nm);
 void flights_locate(void);                          /* re-estimate from Wi-Fi now */
 void flights_set_manual(double lat, double lon);    /* fixed location */
 void flights_refresh_now(void);                     /* next query as soon as possible */
+void flights_kick(void);                            /* wake the worker (new info request) */
 /* Writes a changed location to NVS. NVS writes need an internal-RAM stack, so
    call this from the LVGL task or an httpd handler, never from the worker. */
 void flights_persist(void);

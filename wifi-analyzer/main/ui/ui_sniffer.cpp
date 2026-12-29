@@ -377,7 +377,7 @@ lv_obj_t *ui_sniffer_create(void)
     lv_obj_set_size(S.filter_dd, 86, TOOLBAR_H);
     lv_obj_set_style_pad_ver(S.filter_dd, 4, 0);
     lv_obj_set_style_pad_hor(S.filter_dd, 6, 0);
-    lv_obj_set_style_radius(S.filter_dd, 3, 0);
+    lv_obj_set_style_radius(S.filter_dd, UI_RADIUS_S, 0);
     lv_obj_set_style_bg_color(S.filter_dd, UI_COL_CARD, 0);
     lv_obj_set_style_border_color(S.filter_dd, UI_COL_BORDER, 0);
     lv_obj_set_style_text_font(S.filter_dd, &lv_font_montserrat_12, 0);
@@ -560,11 +560,11 @@ static void open_ping_sheet(lv_obj_t *on)
     lv_obj_set_style_pad_column(btns, 6, 0);
     PG.again = ui_button(btns, "", UI_COL_ACCENT);
     lv_obj_set_flex_grow(PG.again, 1);
-    lv_obj_set_height(PG.again, 28);
+    lv_obj_set_height(PG.again, 24);
     lv_obj_add_event_cb(PG.again, on_ping_again, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *tgt = ui_button_outline(btns, LV_SYMBOL_EDIT "  Target");
     lv_obj_set_flex_grow(tgt, 1);
-    lv_obj_set_height(tgt, 28);
+    lv_obj_set_height(tgt, 24);
     lv_obj_add_event_cb(tgt, on_ping_target_btn, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *lc = ui_card(PG.body);
@@ -673,7 +673,7 @@ static lv_obj_t *layer_badge(lv_obj_t *parent, int osi)
     lv_label_set_text_fmt(b, "L%d", osi);
     lv_obj_set_style_bg_color(b, ui_layer_color(osi), 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(b, 3, 0);
+    lv_obj_set_style_radius(b, UI_RADIUS_S, 0);
     lv_obj_set_style_pad_hor(b, 4, 0);
     lv_obj_set_style_pad_ver(b, 1, 0);
     return b;
@@ -686,7 +686,7 @@ static void encap_bar(lv_obj_t *parent, const sect_t *sec, int ns, int total)
     lv_obj_t *bar = lv_obj_create(parent);
     lv_obj_remove_style_all(bar);
     lv_obj_set_size(bar, W_PX, H);
-    lv_obj_set_style_radius(bar, 3, 0);
+    lv_obj_set_style_radius(bar, UI_RADIUS_S, 0);
     lv_obj_set_style_clip_corner(bar, true, 0);
     lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
     int x = 0;
@@ -794,7 +794,7 @@ static void on_osi_info(lv_event_t *e)
         lv_obj_t *box = plain_box(parent);
         lv_obj_set_style_border_color(box, ui_layer_color(sec[i].osi), 0);
         lv_obj_set_style_border_width(box, 1, 0);
-        lv_obj_set_style_radius(box, 3, 0);
+        lv_obj_set_style_radius(box, UI_RADIUS_S, 0);
         lv_obj_set_style_pad_all(box, 3, 0);
         lv_obj_set_style_pad_left(box, 5, 0);
         lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
@@ -965,7 +965,7 @@ static void msg_card(lv_obj_t *content)
                           m.complete ? "complete" : m.gap ? "a segment was missed" : "still arriving / ended open",
                           m.truncated ? ", cut at the size limit" : "", m.encoding[0] ? ", compressed" : "");
     lv_obj_t *b = ui_button(c, LV_SYMBOL_EYE_OPEN "  View the whole message", UI_COL_ACCENT);
-    lv_obj_set_size(b, LV_PCT(100), 28);
+    lv_obj_set_size(b, LV_PCT(100), 24);
     lv_obj_add_event_cb(b, on_full_msg, LV_EVENT_CLICKED, nullptr);
 }
 
@@ -1004,13 +1004,13 @@ lv_obj_t *ui_packet_create(void)
     lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(btns, 4, 0);
     lv_obj_t *osi = ui_button_outline(btns, LV_SYMBOL_LIST "  OSI layers");
-    lv_obj_set_height(osi, 28);
+    lv_obj_set_height(osi, 24);
     lv_obj_set_flex_grow(osi, 1);
     lv_obj_add_event_cb(osi, on_osi_info, LV_EVENT_CLICKED, nullptr);
     char rb[32];
     snprintf(rb, sizeof(rb), LV_SYMBOL_FILE "  Raw bytes (%u)", s_detail.caplen);
     lv_obj_t *raw = ui_button_outline(btns, rb);
-    lv_obj_set_height(raw, 28);
+    lv_obj_set_height(raw, 24);
     lv_obj_set_flex_grow(raw, 1);
     lv_obj_add_event_cb(raw, on_raw_bytes, LV_EVENT_CLICKED, nullptr);
 

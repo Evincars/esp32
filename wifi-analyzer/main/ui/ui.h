@@ -14,7 +14,7 @@ typedef struct {
     uint32_t accent, good, bad;
 } ui_palette_t;
 
-#define UI_PALETTE_COUNT 12
+#define UI_PALETTE_COUNT 14
 extern const ui_palette_t UI_PALETTES[UI_PALETTE_COUNT];
 extern const ui_palette_t *g_pal;
 
@@ -34,7 +34,11 @@ void ui_theme_apply(int index);
 /* Text on top of a filled accent/good/bad surface. */
 #define UI_COL_ON_FILL lv_color_hex(g_pal->bg)
 
-#define UI_RADIUS 4
+/* Taiga UI-like shapes: 8 px controls and cards, 6 px small chips/keys */
+#define UI_RADIUS 8
+#define UI_RADIUS_S 6
+/* Neutral tinted fill (secondary buttons, fields): level 1 = rest, 2 = pressed. */
+lv_color_t ui_col_neutral(int level);
 #define UI_HEADER_H 26
 #define UI_CONTENT_H (240 - UI_HEADER_H)
 
@@ -95,8 +99,10 @@ lv_obj_t *ui_card(lv_obj_t *parent);
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text);
 /* Filled button in `color` (accent for primary actions, bad for destructive ones). */
 lv_obj_t *ui_button(lv_obj_t *parent, const char *text, lv_color_t color);
-/* Outlined, neutral button for secondary actions. */
+/* Soft neutral ("secondary") button for secondary actions. */
 lv_obj_t *ui_button_outline(lv_obj_t *parent, const char *text);
+/* Text-only ("flat") button in the accent colour, for minor actions. */
+lv_obj_t *ui_button_flat(lv_obj_t *parent, const char *text);
 /* Small upper-case caption above a group of rows. */
 lv_obj_t *ui_caption(lv_obj_t *parent, const char *text);
 /* "key   value" row inside a card; returns the value label. */
@@ -123,6 +129,12 @@ void ui_sheet_close(lv_obj_t *child);
 lv_color_t ui_layer_color(int osi);
 /* Heat-map ramp for 0..255 (dark blue - cyan - green - yellow - red), for waterfalls. */
 lv_color_t ui_heat_color(int v);
+/* Compact dialog (slim header, content-sized buttons on the right). `w`/`h` in
+   px (h = LV_SIZE_CONTENT to fit). Add text with lv_msgbox_add_text and buttons
+   with ui_dialog_button; close with lv_msgbox_close. */
+lv_obj_t *ui_dialog(const char *title, int32_t w, int32_t h);
+typedef enum { UI_BTN_PRIMARY, UI_BTN_SECONDARY, UI_BTN_DANGER } ui_btn_kind_t;
+lv_obj_t *ui_dialog_button(lv_obj_t *mb, const char *text, ui_btn_kind_t kind);
 /* Simple yes/no dialog; `on_yes` runs when the confirm button is pressed. */
 void ui_confirm(const char *title, const char *text, const char *yes, lv_color_t yes_color, void (*on_yes)(void));
 /* Scrollable, dismissable explanation popup (one "Got it" button). */
@@ -188,8 +200,14 @@ void ui_packet_open(uint32_t seq);
 
 /* ---------- text entry + connect flow (ui_keyboard.cpp) ---------- */
 typedef void (*ui_text_done_cb_t)(const char *text, void *user);
-/* Full-screen on-screen keyboard. `on_done` runs with the text on OK; Cancel/back returns to `back_to`. */
+/* On-screen keyboard as a full-screen layer over the current screen, so Back /
+   Cancel only close it and whatever was open below (a settings sheet) stays.
+   `on_done` runs with the text on OK; it may navigate (ui_go rebuilds the screen,
+   which also removes the keyboard), call ui_text_input_close() to stay on the
+   page as it is, or do neither to keep the keyboard open (invalid input).
+   `back_to` is kept for older callers and no longer used. */
 void ui_text_input(const char *title, const char *placeholder, const char *initial, bool password,
                    ui_text_done_cb_t on_done, void *user, ui_screen_id_t back_to);
+void ui_text_input_close(void);
 /* Asks for a password when needed, then connects and switches to the Network screen. */
 void ui_connect_flow(const char *ssid, bool needs_password);
