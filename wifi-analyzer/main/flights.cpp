@@ -1,4 +1,5 @@
 #include "flights.h"
+#include "units.h"
 
 #include <algorithm>
 #include <atomic>
@@ -538,7 +539,9 @@ static bool locate(https_conn_t *conn)
     }
     if (!ok && have_ipf) {
         set_location(ipf_lat, ipf_lon, (float)ipf_acc, FL_LOC_IP, "", ci.ssid);
-        set_msg(false, "Rough position by IP (+/-%.0f km) - set it by hand for accuracy", ipf_acc / 1000);
+        char ad[16];
+        u_dist(ad, sizeof(ad), ipf_acc / 1000, 0);
+        set_msg(false, "Rough position by IP (+/-%s) - set it by hand for accuracy", ad);
         ok = true;
     }
     if (!ok) set_msg(true, "Could not estimate the location - set it by hand in Settings");
@@ -649,7 +652,11 @@ static int fetch_aircraft(https_conn_t *conn, double qlat, double qlon, int radi
 
     if (truncated) set_msg(true, "%d aircraft (answer cut at %u KB - zoom in)", keep, (unsigned)(max_body / 1024));
     else if (amsg[0] && strcmp(amsg, "No error") != 0) set_msg(true, "adsb.lol: %s", amsg);
-    else set_msg(false, "%d aircraft within %d nm", keep, radius_nm);
+    else {
+        char rd[16];
+        u_dist(rd, sizeof(rd), radius_nm * 1.852, 0);
+        set_msg(false, "%d aircraft within %s", keep, rd);
+    }
     return interval;
 }
 

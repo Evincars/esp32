@@ -48,6 +48,7 @@ app_settings_t g_settings = {
     .sat_lead_min = 5,
     .sat_ids = "",          /* extras beyond the built-in list */
     .sat_pick = 0x1f,       /* ISS, Tiangong, Hubble, BlueWalker 3, Envisat */
+    .fl_units = 0,          /* metric */
 };
 
 void app_settings_load(void)

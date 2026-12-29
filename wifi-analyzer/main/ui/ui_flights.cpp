@@ -14,6 +14,7 @@
 #include "resman.h"
 #include "sats.h"
 #include "ui.h"
+#include "units.h"
 #include "esp_attr.h"
 #include "wifi_mgr.h"
 
@@ -101,9 +102,7 @@ static void fmt_alt(char *b, size_t n, const flight_t &f)
     if (f.ground) snprintf(b, n, "ground");
     else if (f.alt_ft == FL_ALT_NONE) snprintf(b, n, "alt ?");
     else {
-        int a = std::clamp<int>(f.alt_ft, -9999, 99999);
-        if (a >= 10000) snprintf(b, n, "FL%03d", (a + 50) / 100);
-        else snprintf(b, n, "%d ft", a);
+        u_alt_ft(b, n, std::clamp<int>(f.alt_ft, -9999, 99999));
     }
 }
 
@@ -542,19 +541,20 @@ static void build_scene(void)
     SC.hx = c16(hx);
     SC.hy = c16(hy);
     double px_per_km = 1000.0 / map_m_per_px(st.lat, z);
+    double px_per_unit = px_per_km * u_km_per_unit();
     static const int STEPS[] = {1, 2, 5, 10, 20, 50, 100, 200, 500};
     int step = STEPS[8];
     for (int s : STEPS)
-        if (s * px_per_km >= 45) {
+        if (s * px_per_unit >= 45) {
             step = s;
             break;
         }
     SC.nring = 0;
     for (int k = 1; k <= 4; k++) {
-        int32_t r = (int32_t)(k * step * px_per_km);
+        int32_t r = (int32_t)(k * step * px_per_unit);
         if (r > 300) break;
         SC.ring_r[SC.nring] = (int16_t)r;
-        snprintf(SC.ring_lb[SC.nring], sizeof(SC.ring_lb[0]), "%d km", k * step);
+        snprintf(SC.ring_lb[SC.nring], sizeof(SC.ring_lb[0]), "%d %s", k * step, u_dist_unit());
         SC.nring++;
     }
     int32_t zr = g_settings.fl_zone_km ? (int32_t)(g_settings.fl_zone_km * px_per_km) : 0;
@@ -663,8 +663,9 @@ static void on_overlay_draw(lv_event_t *e)
             draw_ring(layer, X + SC.hx, Y + SC.hy, r, zc, LV_OPA_70, 2);
         int32_t lx = SC.hx - r * 7 / 10 - 30, ly = SC.hy + r * 7 / 10 + 2;
         if (crosses(clip, area, lx, ly, lx + 90, ly + 14)) {
-            char b[16];
-            snprintf(b, sizeof(b), "zone %d km", g_settings.fl_zone_km);
+            char b[24], d[16];
+            u_dist(d, sizeof(d), g_settings.fl_zone_km, -1);
+            snprintf(b, sizeof(b), "zone %s", d);
             draw_text(layer, X + lx, Y + ly, b, zc);
         }
     }
@@ -799,8 +800,10 @@ static bool update_sat_card(void)
     if (p->kind == SAT_K_STARLINK) lv_label_set_text_fmt(S.card_l1, "%s  launched %s", p->name, p->launch);
     else lv_label_set_text_fmt(S.card_l1, "%s  #%lu  %s", p->name, (unsigned long)p->norad, what);
     float v = sqrtf(398600.4f / (6371.0f + p->alt_km));
-    lv_label_set_text_fmt(S.card_l2, "alt %d km  %.1f km/s  %s", (int)p->alt_km, v,
-                          p->sunlit ? "in sunlight" : "in Earth's shadow");
+    char sa[16], sv[16];
+    u_dist(sa, sizeof(sa), p->alt_km, 0);
+    u_speed_kmh(sv, sizeof(sv), v * 3600.0);
+    lv_label_set_text_fmt(S.card_l2, "alt %s  %s  %s", sa, sv, p->sunlit ? "in sunlight" : "in Earth's shadow");
     if (p->el > 0) {
         lv_label_set_text_fmt(S.card_l3, "Above you now: %d\xC2\xB0 high, look %s (%d\xC2\xB0)%s", (int)p->el,
                               sats_compass(p->az), (int)p->az, p->sunlit ? "" : " - dark, not visible");
@@ -845,9 +848,14 @@ static void update_card(void)
                           name_of(*f, nb, sizeof(nb)), f->type[0] ? f->type : "?",
                           f->reg[0] && strcmp(f->reg, f->flight) ? f->reg : "", al[0] ? "  " : "", al);
     fmt_alt(ab, sizeof(ab), *f);
-    char vr[16] = "";
-    if (!f->ground && fabsf(f->vrate_fpm) >= 300) snprintf(vr, sizeof(vr), "  %+d fpm", (int)f->vrate_fpm);
-    lv_label_set_text_fmt(S.card_l2, "%s  %d kt  %.1f km %s%s", ab, (int)f->gs_kt, f->dist_km, compass(f->brg), vr);
+    char vr[20] = "", sp[16], dd[16];
+    if (!f->ground && fabsf(f->vrate_fpm) >= 300) {
+        vr[0] = vr[1] = ' ';
+        u_vrate_fpm(vr + 2, sizeof(vr) - 2, f->vrate_fpm);
+    }
+    u_speed_kt(sp, sizeof(sp), f->gs_kt);
+    u_dist(dd, sizeof(dd), f->dist_km);
+    lv_label_set_text_fmt(S.card_l2, "%s  %s  %s %s%s", ab, sp, dd, compass(f->brg), vr);
     if (f->cpa_s > 0) {
         float t = f->cpa_s - since_fetch_s();
         char tb[16];
@@ -855,8 +863,10 @@ static void update_card(void)
         float elev = f->alt_ft != FL_ALT_NONE && !f->ground
                          ? atan2f(f->alt_ft * 0.3048f / 1000.0f, std::max(f->cpa_km, 0.05f)) * 180.0f / (float)M_PI
                          : 0;
-        lv_label_set_text_fmt(S.card_l3, "Closest in %s: %.1f km %s, %d\xC2\xB0 up%s%s", tb, f->cpa_km,
-                              compass(f->cpa_brg), (int)elev, f->squawk[0] ? "  sq " : "", f->squawk);
+        char cd[16];
+        u_dist(cd, sizeof(cd), f->cpa_km);
+        lv_label_set_text_fmt(S.card_l3, "Closest in %s: %s %s, %d\xC2\xB0 up%s%s", tb, cd, compass(f->cpa_brg),
+                              (int)elev, f->squawk[0] ? "  sq " : "", f->squawk);
     } else {
         lv_label_set_text_fmt(S.card_l3, "%s%s%s", f->ground ? "On the ground" : "Moving away / no track",
                               f->squawk[0] ? "  sq " : "", f->squawk);
@@ -1016,10 +1026,13 @@ static void on_list(lv_event_t *)
         fmt_alt(ab, sizeof(ab), f);
         bool w = fl_watch_match(f, g_settings.fl_watch);
         snprintf(left, sizeof(left), "%s%s  %s", w ? "* " : "", name_of(f, nb, sizeof(nb)), f.type);
-        snprintf(right, sizeof(right), "%s  %.0f km %s", ab, f.dist_km, compass(f.brg));
+        char dd[16], sp[16];
+        u_dist(dd, sizeof(dd), f.dist_km, 0);
+        u_speed_kt(sp, sizeof(sp), f.gs_kt);
+        snprintf(right, sizeof(right), "%s  %s %s", ab, dd, compass(f.brg));
         const char *al = fl_airline(f.flight);
-        snprintf(sub, sizeof(sub), "%s%s%s%s%d kt%s", al, al[0] ? "  " : "", f.reg, f.reg[0] ? "  " : "",
-                 (int)f.gs_kt, f.emergency ? "  EMERGENCY" : "");
+        snprintf(sub, sizeof(sub), "%s%s%s%s%s%s", al, al[0] ? "  " : "", f.reg, f.reg[0] ? "  " : "", sp,
+                 f.emergency ? "  EMERGENCY" : "");
         list_row(body, f.icao, left, right, sub, alt_color(f));
     }
     if (shown == 0) ui_label(body, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "Only aircraft on the ground (hidden).");
@@ -1133,11 +1146,12 @@ static void on_passes(lv_event_t *)
 {
     lv_obj_t *body = ui_sheet(S.content, "Overflights: aircraft, satellites");
     lv_obj_set_style_pad_row(body, 4, 0);
-    char it[200];
+    char it[200], zd[16];
+    u_dist(zd, sizeof(zd), g_settings.fl_zone_km, -1);
     snprintf(it, sizeof(it),
-             "Aircraft whose current heading brings them within your %d km zone in the next 30 min, soonest first "
+             "Aircraft whose current heading brings them within your %s zone in the next 30 min, soonest first "
              "(straight-line estimate - turns and descents change it). Zone size: radar settings.",
-             g_settings.fl_zone_km);
+             zd);
     lv_obj_t *intro = ui_label(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM, it);
     lv_label_set_long_mode(intro, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(intro, LV_PCT(100));
@@ -1154,15 +1168,18 @@ static void on_passes(lv_event_t *)
     if (m == 0) ui_label(body, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "Nothing heading your way right now.");
     for (int i = 0; i < m && i < 40; i++) {
         const flight_t &f = tmp[i];
-        char nb[10], ab[16], tb[16], left[32], right[40], sub[56];
+        char nb[10], ab[16], tb[16], left[32], right[40], sub[80];
         fmt_alt(ab, sizeof(ab), f);
         fmt_dur(tb, sizeof(tb), f.cpa_s - dt);
         float elev = f.alt_ft != FL_ALT_NONE
                          ? atan2f(f.alt_ft * 0.3048f / 1000.0f, std::max(f.cpa_km, 0.05f)) * 180.0f / (float)M_PI
                          : 0;
         snprintf(left, sizeof(left), "in %s  %s", tb, name_of(f, nb, sizeof(nb)));
-        snprintf(right, sizeof(right), "%.1f km %s", f.cpa_km, compass(f.cpa_brg));
-        snprintf(sub, sizeof(sub), "%s %s  %d kt  %d\xC2\xB0 above horizon%s", f.type, ab, (int)f.gs_kt, (int)elev,
+        char cd[16], sp[16];
+        u_dist(cd, sizeof(cd), f.cpa_km);
+        u_speed_kt(sp, sizeof(sp), f.gs_kt);
+        snprintf(right, sizeof(right), "%s %s", cd, compass(f.cpa_brg));
+        snprintf(sub, sizeof(sub), "%s %s  %s  %d\xC2\xB0 above horizon%s", f.type, ab, sp, (int)elev,
                  f.cpa_km < 2 ? "  OVERHEAD" : "");
         list_row(body, f.icao, left, right, sub, f.cpa_km < 2 ? UI_COL_BAD : alt_color(f));
     }
@@ -1304,6 +1321,19 @@ static void on_labels(lv_event_t *e)
 
 static const uint8_t ZONES[] = {5, 10, 20, 30, 50, 100};
 
+static void on_units(lv_event_t *e)
+{
+    lv_obj_t *dd = (lv_obj_t *)lv_event_get_target(e);
+    unsigned i = lv_dropdown_get_selected(dd);
+    if (i >= UNITS_N || i == g_settings.fl_units) return;
+    g_settings.fl_units = (uint8_t)i;
+    app_settings_save();
+    redraw();
+    /* the sheet's own labels (zone sizes) are in the old units: build it again */
+    ui_sheet_close(dd);
+    on_settings(nullptr);
+}
+
 static void on_zone(lv_event_t *e)
 {
     unsigned i = lv_dropdown_get_selected((lv_obj_t *)lv_event_get_target(e));
@@ -1427,8 +1457,11 @@ static void on_settings(lv_event_t *)
     if (st.have_loc) {
         lv_label_set_text_fmt(ui_kv_row(card, "Position"), "%.4f, %.4f", st.lat, st.lon);
         if (st.acc_m > 0) {
-            if (st.acc_m >= 2000) lv_label_set_text_fmt(ui_kv_row(card, "Accuracy"), "+/-%.0f km", st.acc_m / 1000);
-            else lv_label_set_text_fmt(ui_kv_row(card, "Accuracy"), "+/-%.0f m", st.acc_m);
+            char ad[16];
+            if (st.acc_m >= 2000) u_dist(ad, sizeof(ad), st.acc_m / 1000, 0);
+            else if (units_mode() == UNITS_METRIC) snprintf(ad, sizeof(ad), "%.0f m", st.acc_m);
+            else snprintf(ad, sizeof(ad), "%.0f ft", st.acc_m / 0.3048);
+            lv_label_set_text_fmt(ui_kv_row(card, "Accuracy"), "+/-%s", ad);
         }
         if (st.city[0]) lv_label_set_text(ui_kv_row(card, "City"), st.city);
     }
@@ -1486,6 +1519,9 @@ static void on_settings(lv_event_t *)
     }
 
     ui_caption(body, "MAP AND DATA");
+    lv_obj_add_event_cb(set_dropdown(set_row(body, "Units"), "Metric (m, km/h)\nAviation (ft, kt)\nImperial (ft, mph)",
+                                     units_mode(), 150),
+                        on_units, LV_EVENT_VALUE_CHANGED, nullptr);
     char opts[64] = "";
     for (int i = 0; i < MAP_STYLE_COUNT; i++) {
         strcat(opts, maptiles_style_name(i));
@@ -1519,9 +1555,15 @@ static void on_settings(lv_event_t *)
     int zsel = 2;
     for (int i = 0; i < (int)sizeof(ZONES); i++)
         if (ZONES[i] == g_settings.fl_zone_km) zsel = i;
-    lv_obj_add_event_cb(set_dropdown(set_row(body, "Watch zone radius"), "5 km\n10 km\n20 km\n30 km\n50 km\n100 km",
-                                     zsel, 90),
-                        on_zone, LV_EVENT_VALUE_CHANGED, nullptr);
+    char zopts[96] = "";
+    for (int i = 0; i < (int)sizeof(ZONES); i++) {
+        char d[16];
+        u_dist(d, sizeof(d), ZONES[i], -1);
+        if (i) strlcat(zopts, "\n", sizeof(zopts));
+        strlcat(zopts, d, sizeof(zopts));
+    }
+    lv_obj_add_event_cb(set_dropdown(set_row(body, "Watch zone radius"), zopts, zsel, 90), on_zone,
+                        LV_EVENT_VALUE_CHANGED, nullptr);
     add_switch("Alerts (emergency, watched, zone)", &g_settings.fl_alerts);
     char wt[48];
     snprintf(wt, sizeof(wt), "Watch: %.24s%s", g_settings.fl_watch[0] ? g_settings.fl_watch : "none",
@@ -1711,28 +1753,31 @@ static void check_alerts(void)
         int fresh = kinds & ~*k;
         *k |= (uint8_t)kinds;
         if (!fresh) continue;
-        char nb[10], ab[16];
+        char nb[10], ab[16], dd[16], dd1[16], zd[16];
         fmt_alt(ab, sizeof(ab), f);
+        u_dist(dd, sizeof(dd), f.dist_km, 0);
+        u_dist(dd1, sizeof(dd1), f.dist_km);
+        u_dist(zd, sizeof(zd), g_settings.fl_zone_km, -1);
         const char *name = name_of(f, nb, sizeof(nb));
         if (fresh & AL_EMERG) {
             if (prio < 3)
-                snprintf(msg, sizeof(msg), "EMERGENCY %s squawk %s, %.0f km %s, %s", name,
-                         f.squawk[0] ? f.squawk : "?", f.dist_km, compass(f.brg), ab);
+                snprintf(msg, sizeof(msg), "EMERGENCY %s squawk %s, %s %s, %s", name,
+                         f.squawk[0] ? f.squawk : "?", dd, compass(f.brg), ab);
             prio = 3;
             col = UI_COL_BAD;
         } else if (fresh & AL_WATCH) {
             if (prio < 2) {
-                snprintf(msg, sizeof(msg), "Watched %s in range: %.0f km %s, %s", name, f.dist_km, compass(f.brg), ab);
+                snprintf(msg, sizeof(msg), "Watched %s in range: %s %s, %s", name, dd, compass(f.brg), ab);
                 col = lv_color_hex(0xffb000);
                 prio = 2;
             }
         } else if (++nzone && prio <= 1) {
             const char *al = fl_airline(f.flight);
             if (nzone == 1)
-                snprintf(msg, sizeof(msg), "%s%s%s%s in your zone: %.1f km %s, %s", name, al[0] ? " (" : "", al,
-                         al[0] ? ")" : "", f.dist_km, compass(f.brg), ab);
+                snprintf(msg, sizeof(msg), "%s%s%s%s in your zone: %s %s, %s", name, al[0] ? " (" : "", al,
+                         al[0] ? ")" : "", dd1, compass(f.brg), ab);
             else
-                snprintf(msg, sizeof(msg), "%d aircraft entered your %d km zone", nzone, g_settings.fl_zone_km);
+                snprintf(msg, sizeof(msg), "%d aircraft entered your %s zone", nzone, zd);
             prio = 1;
         }
     }
@@ -1866,7 +1911,9 @@ static void poll(lv_timer_t *)
         int inzone = 0;
         for (int i = 0; i < S.n; i++)
             inzone += !S.list[i].ground && S.list[i].dist_km <= g_settings.fl_zone_km;
-        int k = snprintf(line, sizeof(line), "%d aircraft  %d nm  %ds ago", st.count, st.radius_nm, age);
+        char rd[16];
+        u_dist(rd, sizeof(rd), st.radius_nm * 1.852, 0);
+        int k = snprintf(line, sizeof(line), "%d aircraft  %s  %ds ago", st.count, rd, age);
         if (inzone) k += snprintf(line + k, sizeof(line) - k, "  %d in zone", inzone);
         if (st.quota_left >= 0) k += snprintf(line + k, sizeof(line) - k, "  Q%d", st.quota_left);
         if (st.fetching) snprintf(line + k, sizeof(line) - k, "  " LV_SYMBOL_REFRESH);

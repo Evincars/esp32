@@ -93,6 +93,9 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   higher than the threshold you set (the radar task is started once for that when the board is online). Tap a
   satellite on the display for its card (height, speed, sunlit, next pass); in the browser hovering an aircraft or a
   satellite shows a tooltip. The Flight radar tile on the dashboard has a stop button while the radar task runs.
+  Units (radar settings on the display or the Flights tab, shared by both): **metric** (m, km/h, m/s, km; the
+  default), **aviation** (ft / flight levels, kt, fpm, NM) or **imperial** (ft, mph, ft/min, mi) - used for
+  altitudes, speeds, climb rates, distances, range rings, the watch zone, alerts and satellites.
 - **WireGuard VPN** - get into your home LAN from anywhere with the official WireGuard apps. Two modes:
   - **Server** (default): the board listens on UDP 51820 and lets up to 8 clients (phone, laptop) into the LAN
     through NAT (they appear as the board). "+ Add client" makes a key pair and a pre-shared key on the board and
@@ -250,7 +253,7 @@ All `GET`, served by the dashboard: `/api/status`, `/api/aps`, `/api/hosts`, `/a
 `GET /api/flights?r=<nm>&c=<lat,lon>` returns the radar status, location, favourites (`favs`) and aircraft
 (nearest first, with the predicted closest approach, airline `al`, watch-list hit `w`, turn rate `tr`); `r`/`c` are
 the radius and centre the browser view needs. `POST /api/flights?op=locate|refresh|set&lat=&lon=|key&key=|
-interval&s=|style&s=|zone&km=|gnd&on=|alerts&on=|watch&v=|fav_add&name=[&lat=&lon=]|fav_del&i=|fav_use&i=|
+interval&s=|style&s=|units&v=0|1|2|zone&km=|gnd&on=|alerts&on=|watch&v=|fav_add&name=[&lat=&lon=]|fav_del&i=|fav_use&i=|
 sat&on=|starlink&on=|satalert&on=|satel&v=|satlead&v=|satpick&v=<bitmask>|satids&v=` controls it. `GET /api/sats` returns satellite
 positions (with their drift per second), ground tracks, the upcoming passes (Unix times) and the built-in list
 (`cat`, with the ticked ones in the `pick` bitmask). Both answer `503` with `"need":"internal"` or `"need":"psram"` when memory is short.

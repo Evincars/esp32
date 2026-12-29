@@ -1798,7 +1798,7 @@ static esp_err_t h_flights(httpd_req_t *req)
     j.fmt("\"next\":%d,\"interval\":%d,\"style\":%d,\"key\":%s,\"bad\":%s,", st.next_fetch_s, st.interval_s,
           g_settings.fl_style, g_settings.fl_key[0] ? "true" : "false", st.msg_bad ? "true" : "false");
     j.kv_str("msg", st.msg);
-    j.fmt(",\"zone\":%d,\"hide_gnd\":%s,\"alerts\":%s,", g_settings.fl_zone_km,
+    j.fmt(",\"units\":%d,\"zone\":%d,\"hide_gnd\":%s,\"alerts\":%s,", g_settings.fl_units, g_settings.fl_zone_km,
           g_settings.fl_hide_gnd ? "true" : "false", g_settings.fl_alerts ? "true" : "false");
     j.kv_str("watch", g_settings.fl_watch);
     j.raw(",\"favs\":[");
@@ -1841,7 +1841,7 @@ static esp_err_t h_flights(httpd_req_t *req)
 }
 
 /* POST /api/flights?op=locate | set&lat=&lon= | refresh | key&key= | interval&s= | style&s= |
-   zone&km= | gnd&on= | alerts&on= | watch&v= | fav_add&name=[&lat=&lon=] | fav_del&i= | fav_use&i= |
+   units&v=0|1|2 | zone&km= | gnd&on= | alerts&on= | watch&v= | fav_add&name=[&lat=&lon=] | fav_del&i= | fav_use&i= |
    sat&on= | starlink&on= | satalert&on= | satel&v= | satlead&v= | satids&v= */
 static esp_err_t h_flights_op(httpd_req_t *req)
 {
@@ -1880,6 +1880,13 @@ static esp_err_t h_flights_op(httpd_req_t *req)
             if (x < 0 || x >= MAP_STYLE_COUNT) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"bad style\"}");
             g_settings.fl_style = (uint8_t)x;
         }
+        app_settings_save();
+    } else if (!strcmp(op, "units")) {
+        char v[4] = "";
+        query_str(req, "v", v, sizeof(v));
+        int x = atoi(v);
+        if (!v[0] || x < 0 || x > 2) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"units 0-2\"}");
+        g_settings.fl_units = (uint8_t)x;
         app_settings_save();
     } else if (!strcmp(op, "zone")) {
         char v[8] = "";
@@ -1984,7 +1991,7 @@ static esp_err_t h_sats(httpd_req_t *req)
     gettimeofday(&tv, nullptr);
 
     Json j(req);
-    j.fmt("{\"ok\":true,\"on\":%s,\"starlink\":%s,\"alerts\":%s,\"min_el\":%d,\"lead\":%d,", g_settings.sat_on ? "true" : "false",
+    j.fmt("{\"ok\":true,\"units\":%d,\"on\":%s,\"starlink\":%s,\"alerts\":%s,\"min_el\":%d,\"lead\":%d,", g_settings.fl_units, g_settings.sat_on ? "true" : "false",
           g_settings.sat_starlink ? "true" : "false", g_settings.sat_alerts ? "true" : "false", g_settings.sat_min_el,
           g_settings.sat_lead_min);
     j.kv_str("ids", g_settings.sat_ids);

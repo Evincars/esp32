@@ -603,10 +603,13 @@ canvas#frmap.drag{cursor:grabbing}
       <label class="chk">Map
         <select id="frstyle"><option value="0">Dark</option><option value="1">Light</option><option value="2">OpenStreetMap</option><option value="3">None</option></select>
       </label>
+      <label class="chk" title="Shared with the display">Units
+        <select id="frunits"><option value="0">Metric (m, km/h)</option><option value="1">Aviation (ft, kt)</option><option value="2">Imperial (ft, mph)</option></select>
+      </label>
       <label class="chk"><input type="checkbox" id="frlabels"> Labels</label>
       <label class="chk"><input type="checkbox" id="frtrails"> Trails (5 min)</label>
       <label class="chk" title="Shared with the display"><input type="checkbox" id="frgnd"> Hide on ground</label>
-      <span class="dim" style="margin-left:auto">ground <span class="frlegend"></span> FL400</span>
+      <span class="dim" style="margin-left:auto">ground <span class="frlegend"></span> <span id="frlegtop">12 190 m</span></span>
     </div>
     <div class="ctlrow" style="margin:0 0 8px"><span class="dim">Favourites</span> <span class="frfavs" id="frfavs"></span>
       <button id="frfavsave">☆ Save this location…</button></div>
@@ -628,7 +631,7 @@ canvas#frmap.drag{cursor:grabbing}
     <div class="table"><table id="frpred"><thead><tr>
       <th>Flight</th><th>Type</th><th class="num">In</th><th class="num">Closest</th><th>Where</th><th class="num">Altitude</th><th class="num">Elev.</th>
     </tr></thead><tbody></tbody></table></div>
-    <p class="note">Aircraft whose straight-line course passes within your <b id="frzonetxt">20</b> km watch zone (the amber ring) in the next 30 minutes, soonest first.
+    <p class="note">Aircraft whose straight-line course passes within your <b id="frzonetxt">20 km</b> watch zone (the amber ring) in the next 30 minutes, soonest first.
       “Elev.” is how high above the horizon to look at the closest point. Turns, climbs and descents are not predicted.</p>
   </section>
   <section>
@@ -2111,7 +2114,20 @@ function frUnproj(x, y, z) {
 const frMpp = (lat, z) => 156543.034 * Math.cos(lat * Math.PI / 180) / 2 ** z;
 const frEff = () => frStyle >= 0 ? frStyle : (fr ? fr.style : 0);
 const frName = a => a.fl || a.r || a.hex.toUpperCase();
-const frAlt = a => a.gnd ? 'ground' : a.alt === null ? '—' : a.alt >= 10000 ? 'FL' + String(Math.round(a.alt / 100)).padStart(3, '0') : a.alt.toLocaleString('en') + ' ft';
+/* display units, shared with the display (fl_units): 0 metric, 1 aviation, 2 imperial; data stays in ft / kt / fpm / km */
+const frU = () => fr && fr.units != null ? fr.units : 0;
+const U_KM = [1, 1.852, 1.609344], U_DU = ['km', 'NM', 'mi'];
+const uDist = (km, dec = 1) => { const v = km / U_KM[frU()]; if (dec < 0) dec = Math.abs(v) < 10 ? 1 : 0; return v.toFixed(dec) + ' ' + U_DU[frU()]; };
+const uAlt = ft => {
+  const u = frU();
+  if (u === 1 && ft >= 10000) return 'FL' + String(Math.round(ft / 100)).padStart(3, '0');
+  if (u) return ft.toLocaleString('en') + ' ft';
+  let m = Math.round(ft * 0.3048); if (m >= 1000) m = Math.round(m / 10) * 10;
+  return m.toLocaleString('en').replace(/,/g, ' ') + ' m';
+};
+const uSpd = kt => { const u = frU(); return u === 1 ? Math.round(kt) + ' kt' : u === 2 ? Math.round(kt * 1.150779) + ' mph' : Math.round(kt * 1.852).toLocaleString('en').replace(/,/g, ' ') + ' km/h'; };
+const uVr = fpm => { const u = frU(); return u === 0 ? (fpm * 0.00508).toFixed(1) + ' m/s' : Math.round(fpm) + (u === 1 ? ' fpm' : ' ft/min'); };   /* magnitude */
+const frAlt = a => a.gnd ? 'ground' : a.alt === null ? '—' : uAlt(a.alt);
 const frEta = s => { s = Math.max(0, Math.round(s)); return s >= 3600 ? Math.floor(s / 3600) + 'h' + String(Math.floor(s / 60) % 60).padStart(2, '0') : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const frCompass = d => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(d / 45) & 7];
 const frMoving = a => !a.gnd && a.trk !== null && a.gs >= 30;
@@ -2245,20 +2261,21 @@ function frDraw() {
 
   if (home) {
     const [hx, hy] = P(home[0], home[1]), mpp = frMpp(home[0], z);
-    const step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find(k => k * 1000 / mpp >= 70) || 500;
+    const upx = U_KM[frU()] * 1000 / mpp;               /* pixels per km / NM / mi */
+    const step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find(k => k * upx >= 70) || 500;
     g.setLineDash([4, 5]); g.lineWidth = 1; g.strokeStyle = faint;
     for (let i = 1; i <= 10; i++) {
-      const rr = i * step * 1000 / mpp;
+      const rr = i * step * upx;
       if (rr > Math.hypot(W, H)) break;
       g.beginPath(); g.arc(hx, hy, rr, 0, 2 * Math.PI); g.stroke();
-      frText(g, i * step + ' km', hx + rr * 0.7071 + 3, hy - rr * 0.7071, faint, 'rgba(0,0,0,0)');
+      frText(g, i * step + ' ' + U_DU[frU()], hx + rr * 0.7071 + 3, hy - rr * 0.7071, faint, 'rgba(0,0,0,0)');
     }
     g.setLineDash([]);
     const zr = frZone() * 1000 / mpp;                  /* the watch zone */
     if (zr > 6) {
       g.strokeStyle = 'rgba(255,176,0,.8)'; g.lineWidth = 2;
       g.beginPath(); g.arc(hx, hy, zr, 0, 2 * Math.PI); g.stroke();
-      frText(g, `zone ${frZone()} km`, hx - zr * 0.7071 - 62, hy + zr * 0.7071 + 8, '#ffb000', halo);
+      frText(g, `zone ${uDist(frZone(), -1)}`, hx - zr * 0.7071 - 62, hy + zr * 0.7071 + 8, '#ffb000', halo);
     }
     g.strokeStyle = cssVar('--accent'); g.lineWidth = 2;
     g.beginPath(); g.moveTo(hx - 9, hy); g.lineTo(hx - 3, hy); g.moveTo(hx + 3, hy); g.lineTo(hx + 9, hy);
@@ -2295,7 +2312,7 @@ function frDraw() {
       g.setLineDash([5, 4]); g.strokeStyle = frCol(a); g.lineWidth = 1.5;
       g.beginPath(); g.moveTo(x, y); g.lineTo(px, py); g.stroke(); g.setLineDash([]);
       g.beginPath(); g.arc(px, py, 4, 0, 2 * Math.PI); g.stroke();
-      frText(g, `closest ${a.cpa.d.toFixed(1)} km in ${frEta(rem)}`, px + 8, py, ink, halo);
+      frText(g, `closest ${uDist(a.cpa.d)} in ${frEta(rem)}`, px + 8, py, ink, halo);
     }
     g.strokeStyle = cssVar('--accent'); g.lineWidth = 2;
     g.beginPath(); g.arc(x, y, 14, 0, 2 * Math.PI); g.stroke();
@@ -2313,13 +2330,13 @@ function frCard() {
   const el = $('#frcard'), a = fr && fr.ac ? fr.ac.find(x => x.hex === frSel) : null;
   if (!a) { el.style.display = 'none'; return; }
   const rem = frCpaIn(a);
-  const cpa = rem > 0 ? `${a.cpa.d.toFixed(1)} km ${frCompass(a.cpa.b)} in ${frEta(rem)}` : '<span class="dim">moving away</span>';
+  const cpa = rem > 0 ? `${uDist(a.cpa.d)} ${frCompass(a.cpa.b)} in ${frEta(rem)}` : '<span class="dim">moving away</span>';
   el.innerHTML = `<div class="h">${a.w ? '<span class="frwatch">★</span>' : ''}${esc(frName(a))}${a.t ? ` <span class="tag">${esc(a.t)}</span>` : ''}<span class="x" onclick="frSelect('')">✕</span></div>
     <dl class="kv">
       ${a.al ? `<dt>Airline</dt><dd>${esc(a.al)}</dd>` : ''}
-      <dt>Altitude</dt><dd>${frAlt(a)}${a.vr && !a.gnd ? ` <span class="dim">${a.vr > 0 ? '↑' : '↓'}${Math.abs(a.vr)} fpm</span>` : ''}</dd>
-      <dt>Speed · track</dt><dd>${a.gs} kt · ${a.trk === null ? '—' : Math.round(a.trk) + '°'}</dd>
-      <dt>Distance</dt><dd>${a.d.toFixed(1)} km ${frCompass(a.b)}</dd>
+      <dt>Altitude</dt><dd>${frAlt(a)}${a.vr && !a.gnd ? ` <span class="dim">${a.vr > 0 ? '↑' : '↓'}${uVr(Math.abs(a.vr))}</span>` : ''}</dd>
+      <dt>Speed · track</dt><dd>${uSpd(a.gs)} · ${a.trk === null ? '—' : Math.round(a.trk) + '°'}</dd>
+      <dt>Distance</dt><dd>${uDist(a.d)} ${frCompass(a.b)}</dd>
       <dt>Closest</dt><dd>${cpa}</dd>
       <dt>Reg · hex</dt><dd>${esc(a.r || '—')} · ${a.hex.toUpperCase()}</dd>
       ${a.sq ? `<dt>Squawk</dt><dd${a.em ? ' class="bad"' : ''}>${esc(a.sq)}</dd>` : ''}
@@ -2333,13 +2350,13 @@ function frTables() {
   if (!fr || !fr.ac) return;
   const rowCls = a => a.hex === frSel ? ' class="sel"' : '';
   /* overflights: straight-line course within the watch zone in the next 30 min */
-  $('#frzonetxt').textContent = frZone();
+  $('#frzonetxt').textContent = uDist(frZone(), -1);
   const pred = fr.ac.filter(a => { const t = frCpaIn(a); return frShown(a) && t > 0 && t < 1800 && a.cpa.d < frZone(); })
                     .sort((p, q) => frCpaIn(p) - frCpaIn(q)).slice(0, 25);
   $('#frpred tbody').innerHTML = pred.length ? pred.map(a => {
     const elev = a.alt !== null && !a.gnd ? Math.round(Math.atan2(a.alt * 0.3048, Math.max(a.cpa.d, 0.05) * 1000) * 180 / Math.PI) + '°' : '—';
     return `<tr data-hex="${a.hex}"${rowCls(a)}><td><b style="color:${frCol(a)}">●</b> ${a.w ? '<span class="frwatch">★</span>' : ''}${esc(frName(a))}${a.cpa.d < 2 ? '<span class="frover">OVERHEAD</span>' : ''}</td>
-      <td>${esc(a.t || '')}</td><td class="num">${frEta(frCpaIn(a))}</td><td class="num">${a.cpa.d.toFixed(1)} km</td>
+      <td>${esc(a.t || '')}</td><td class="num">${frEta(frCpaIn(a))}</td><td class="num">${uDist(a.cpa.d)}</td>
       <td>${frCompass(a.cpa.b)} <span class="dim">${Math.round(a.cpa.b)}°</span></td><td class="num">${frAlt(a)}</td><td class="num">${elev}</td></tr>`;
   }).join('') : `<tr><td colspan="7" class="empty">${fr.loc ? 'Nothing heading your way in the next 30 minutes.' : 'Waiting for a location.'}</td></tr>`;
   $('#frpredsum').textContent = pred.length ? pred.length + ' expected' : '';
@@ -2347,12 +2364,12 @@ function frTables() {
   const rows = fr.ac.filter(frShown).slice(0, 120);
   $('#frtbl tbody').innerHTML = rows.length ? rows.map(a => `<tr data-hex="${a.hex}"${rowCls(a)}>
       <td><b style="color:${frCol(a)}">●</b> ${a.w ? '<span class="frwatch">★</span>' : ''}${esc(frName(a))}${a.al ? `<span class="fral">${esc(a.al)}</span>` : ''}</td><td>${esc(a.t || '')}</td><td class="hide-sm">${esc(a.r || '')}</td>
-      <td class="num">${frAlt(a)}</td><td class="num">${a.gnd || !a.vr ? '' : (a.vr > 0 ? '+' : '') + a.vr}</td>
-      <td class="num">${a.gs ? a.gs + ' kt' : ''}</td><td class="num">${a.trk === null ? '' : Math.round(a.trk) + '°'}</td>
-      <td class="num">${a.d.toFixed(1)} km</td><td>${frCompass(a.b)}</td>
+      <td class="num">${frAlt(a)}</td><td class="num">${a.gnd || !a.vr ? '' : (a.vr > 0 ? '+' : '−') + uVr(Math.abs(a.vr))}</td>
+      <td class="num">${a.gs ? uSpd(a.gs) : ''}</td><td class="num">${a.trk === null ? '' : Math.round(a.trk) + '°'}</td>
+      <td class="num">${uDist(a.d)}</td><td>${frCompass(a.b)}</td>
       <td class="hide-sm${a.em ? ' bad' : ''}">${esc(a.sq || '')}</td><td class="num hide-sm">${Math.round(a.age)} s</td></tr>`).join('')
     : `<tr><td colspan="11" class="empty">${fr.loc ? 'No aircraft in range right now.' : 'Waiting for a location.'}</td></tr>`;
-  $('#frcount').textContent = fr.count ? `${fr.count} nearest${fr.total > fr.count ? ' of ' + fr.total : ''} · ${fr.radius} nm` : '';
+  $('#frcount').textContent = fr.count ? `${fr.count} nearest${fr.total > fr.count ? ' of ' + fr.total : ''} · ${uDist(fr.radius * 1.852, 0)}` : '';
 }
 
 function frMsg(html, bad) {
@@ -2382,11 +2399,11 @@ function frInfo() {
   if (fr.quota >= 0) chips.push(`<span class="chip"><span class="k">quota</span><b class="${fr.quota < 60 ? 'bad' : ''}">${fr.quota}</b></span>`);
   $('#frsum').innerHTML = chips.join('');
   $('#frinfo').innerHTML = L
-    ? `Position ${L.lat.toFixed(4)}, ${L.lon.toFixed(4)}${L.acc ? ` (±${L.acc >= 1000 ? (L.acc / 1000).toFixed(1) + ' km' : Math.round(L.acc) + ' m'})` : ''}
+    ? `Position ${L.lat.toFixed(4)}, ${L.lon.toFixed(4)}${L.acc ? ` (±${L.acc >= 1000 ? uDist(L.acc / 1000) : frU() ? Math.round(L.acc / 0.3048) + ' ft' : Math.round(L.acc) + ' m'})` : ''}
        from ${src[L.src] || L.src}${L.city ? ' · ' + esc(L.city) : ''}${fr.msg && !fr.bad ? ' · ' + esc(fr.msg) : ''}. Drag to pan, scroll or double-click to zoom, click an aircraft for details.`
     : 'Drag to pan, scroll or double-click to zoom, click an aircraft for details.';
 
-  const kv = [['Source', 'adsb.lol · ' + (fr.radius || '?') + ' nm radius'],
+  const kv = [['Source', 'adsb.lol · ' + (fr.radius ? uDist(fr.radius * 1.852, 0) : '?') + ' radius'],
               ['Next query', fr.fetching ? 'now' : fr.next > 0 ? 'in ' + fr.next + ' s' : '—'],
               ['Interval', fr.interval ? fr.interval + ' s' : '—'],
               ['Quota left', fr.quota >= 0 ? `${fr.quota}${fr.reset > 0 ? ' · resets in ' + dur(fr.reset) : ''}` : 'unknown yet'],
@@ -2394,6 +2411,9 @@ function frInfo() {
               ['Display map', FR_STYLE_NAME[fr.style] || '?']];
   $('#frkv').innerHTML = kv.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
   $('#frfeedstate').innerHTML = fr.bad ? '<span class="bad">error</span>' : '';
+  [...$('#frzone').options].forEach(o => { const t = uDist(+o.value, -1); if (o.textContent !== t) o.textContent = t; });
+  $('#frlegtop').textContent = uAlt(40000);
+  if (document.activeElement !== $('#frunits')) $('#frunits').value = frU();
   if (document.activeElement !== $('#frzone')) {
     const o = [...$('#frzone').options].find(o => +o.value === frZone());
     if (o) $('#frzone').value = o.value;
@@ -2626,8 +2646,8 @@ function frAlerts() {
   const link = a => `<a href="#" data-hex="${a.hex}" style="color:inherit"><b>${esc(frName(a))}</b></a>`;
   if (em.length || w.length) {
     el.innerHTML = [
-      em.length ? '⚠ Emergency: ' + em.map(a => `${link(a)} squawk ${esc(a.sq || '?')}, ${a.d.toFixed(0)} km ${frCompass(a.b)}, ${frAlt(a)}`).join(' · ') : '',
-      w.length ? '★ Watched in range: ' + w.map(a => `${link(a)} ${a.d.toFixed(0)} km ${frCompass(a.b)}`).join(' · ') : ''
+      em.length ? '⚠ Emergency: ' + em.map(a => `${link(a)} squawk ${esc(a.sq || '?')}, ${uDist(a.d, 0)} ${frCompass(a.b)}, ${frAlt(a)}`).join(' · ') : '',
+      w.length ? '★ Watched in range: ' + w.map(a => `${link(a)} ${uDist(a.d, 0)} ${frCompass(a.b)}`).join(' · ') : ''
     ].filter(Boolean).join('<br>');
     el.className = 'fralert' + (em.length ? '' : ' warn');
     el.style.display = 'block';
@@ -2639,11 +2659,11 @@ function frAlerts() {
     const old = frAlerted.get(a.hex) || 0, news = kinds & ~old;
     if (kinds) frAlerted.set(a.hex, old | kinds);
     if (!news) continue;
-    if (news & 1) { msg = `EMERGENCY ${frName(a)} squawk ${a.sq || '?'}, ${a.d.toFixed(0)} km ${frCompass(a.b)}`; prio = 3; }
-    else if (news & 2) { if (prio < 2) { msg = `Watched ${frName(a)} in range: ${a.d.toFixed(0)} km ${frCompass(a.b)}, ${frAlt(a)}`; prio = 2; } }
+    if (news & 1) { msg = `EMERGENCY ${frName(a)} squawk ${a.sq || '?'}, ${uDist(a.d, 0)} ${frCompass(a.b)}`; prio = 3; }
+    else if (news & 2) { if (prio < 2) { msg = `Watched ${frName(a)} in range: ${uDist(a.d, 0)} ${frCompass(a.b)}, ${frAlt(a)}`; prio = 2; } }
     else if (++nz && prio <= 1) {
-      msg = nz === 1 ? `${frName(a)}${a.al ? ' (' + a.al + ')' : ''} in your zone: ${a.d.toFixed(1)} km ${frCompass(a.b)}, ${frAlt(a)}`
-                     : `${nz} aircraft entered your ${frZone()} km zone`;
+      msg = nz === 1 ? `${frName(a)}${a.al ? ' (' + a.al + ')' : ''} in your zone: ${uDist(a.d)} ${frCompass(a.b)}, ${frAlt(a)}`
+                     : `${nz} aircraft entered your ${uDist(frZone(), -1)} zone`;
       prio = 1;
     }
   }
@@ -2703,7 +2723,7 @@ function frTip(mx, my) {
     const c = (sat.cat || []).find(c => c.id === p.id);
     h = `<b>${esc(p.n)}</b> <span class="dim">#${p.id}</span>`
       + (c ? `<br><span class="dim">${esc(c.d)}</span>` : p.k === 1 ? `<br><span class="dim">Starlink, launched ${esc(p.l)}</span>` : '')
-      + `<br>${Math.round(p.alt)} km high · ${v.toFixed(1)} km/s · ${p.lit ? 'sunlit' : 'in shadow'}`
+      + `<br>${uDist(p.alt, 0)} high · ${uSpd(v * 3600 / 1.852)} · ${p.lit ? 'sunlit' : 'in shadow'}`
       + (p.el > 0 ? `<br><b>above you</b>: ${Math.round(p.el)}° ${frCompass(p.az)}` : '')
       + (q ? `<br>${q.vis ? 'Visible' : 'Next pass'} ${satWhen(q.vis ? q.v0 : q.aos)}, up to ${Math.round(q.vis ? q.vmax : q.max)}°` : '');
   } else {
@@ -2711,8 +2731,8 @@ function frTip(mx, my) {
     if (!a) { tip.style.display = 'none'; return; }
     h = `<b>${esc(frName(a))}</b>${a.t ? ` <span class="dim">${esc(a.t)}</span>` : ''}`
       + (a.al ? `<br>${esc(a.al)}` : '')
-      + `<br>${frAlt(a)} · ${a.gs} kt${a.trk === null ? '' : ' · ' + Math.round(a.trk) + '°'}`
-      + `<br>${a.d.toFixed(1)} km ${frCompass(a.b)}${a.sq && a.em ? ` · <span class="bad">squawk ${esc(a.sq)}</span>` : ''}`;
+      + `<br>${frAlt(a)} · ${uSpd(a.gs)}${a.trk === null ? '' : ' · ' + Math.round(a.trk) + '°'}`
+      + `<br>${uDist(a.d)} ${frCompass(a.b)}${a.sq && a.em ? ` · <span class="bad">squawk ${esc(a.sq)}</span>` : ''}`;
   }
   tip.className = 'frtip' + (isSat ? ' sat' : '');
   tip.innerHTML = h;
@@ -2785,6 +2805,7 @@ $('#frkey').addEventListener('click', async () => {
 const frOp = (q, ok) => post('/api/flights?op=' + q).then(() => { if (ok) toast(ok); return frPoll(); }).catch(e => toast(e.message, true));
 $('#frgnd').addEventListener('change', e => { if (fr) fr.hide_gnd = e.target.checked; frTables(); frRedraw(); frOp('gnd&on=' + (e.target.checked ? 1 : 0)); });
 $('#fralerts').addEventListener('change', e => frOp('alerts&on=' + (e.target.checked ? 1 : 0), e.target.checked ? 'Alerts on' : 'Alerts off'));
+$('#frunits').addEventListener('change', e => { if (fr) fr.units = +e.target.value; frTables(); frRedraw(); frOp('units&v=' + e.target.value, 'Units saved'); });
 $('#frzone').addEventListener('change', e => { if (fr) fr.zone = +e.target.value; frTables(); frRedraw(); frOp('zone&km=' + e.target.value, 'Watch zone saved'); });
 $('#frwatch').addEventListener('click', () => {
   const v = prompt('Watch list: callsign or registration prefixes and hex addresses, comma separated\n(e.g. OK-TVS, CSA, RYR12, #4b1814). Empty clears it.', (fr && fr.watch) || '');
