@@ -84,6 +84,9 @@ tbody tr{cursor:default}
 #sdtbl tbody tr{transition:background .1s}
 #sdtbl tbody tr:hover td{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 #sdtbl td{vertical-align:middle}
+/* clickable partition rows: pointer + clear hover highlight */
+table.rowlink tbody tr,.partrow{cursor:pointer;transition:background .1s}
+table.rowlink tbody tr:hover td,.partrow:hover td{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 #sdtbl td:last-child{text-align:right;white-space:nowrap}
 .good{color:var(--good)}.bad{color:var(--bad)}.acc{color:var(--accent)}.dim{color:var(--dim)}
 .tag{font-size:11px;border:1px solid var(--border);border-radius:3px;padding:0 4px;color:var(--dim)}
@@ -612,7 +615,6 @@ canvas#frmap.drag{cursor:grabbing}
       <input id="flsub" placeholder="into folder (e.g. portal)" style="width:150px" title="optional sub-folder to upload into — this is how you make a portal/ folder">
       <button id="flpickbtn">⬆ Upload</button>
       <input type="file" id="flpick" multiple style="display:none">
-      <button id="flparts">▦ Partition table</button>
       <button id="flrefresh" title="reload">↻</button>
     </div>
     <div class="table"><table id="fltbl"><thead><tr>
@@ -622,6 +624,7 @@ canvas#frmap.drag{cursor:grabbing}
       <div class="bar"><i id="flbar" style="width:0%"></i></div>
       <div class="dim" style="font-size:12px" id="flprogl"></div>
     </div>
+    <div id="partmap" style="margin-top:16px"></div>
   </section>
 
   <section class="wide" id="pcapsec">
@@ -1485,24 +1488,29 @@ function openOsi() {
   }
   const byOsi = {};
   for (const l of cur.layers) (byOsi[l.osi] = byOsi[l.osi] || []).push(l);
-  const cards = [7, 6, 5, 4, 3, 2, 1].map(o => {
+  const card = o => {
     const L = OSI[o], here = byOsi[o];
     const hereHtml = here ? `<div class="here"><div class="hh">▶ in this frame: ${here.map(l => esc(l.name)).join(' + ')}</div>${here.map(l =>
-      `<dl>${l.fields.slice(0, 6).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`).join('<hr style="border:0;border-top:1px solid var(--border);margin:4px 0">')}</div>`
-      : `<div class="here dim">${o === 5 || o === 6 ? 'No separate header here — in TCP/IP this job is done inside the application protocol (or by TLS when encrypted).' : 'Not present in this frame.'}</div>`;
+      `<dl>${l.fields.slice(0, 10).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`).join('<hr style="border:0;border-top:1px solid var(--border);margin:4px 0">')}</div>`
+      : `<div class="here dim">Not present in this frame.</div>`;
     return `<div class="ocard ${here ? '' : 'off'}" style="--lc:${lvar(o)}">
       <div class="ti"><span class="lb" style="--lc:${lvar(o)}">L${o}</span><b>${L.n}</b><span class="tag">TCP/IP: ${L.tcp}</span><span class="u">unit: ${L.pdu}</span></div>
       <div><p>${L.d}</p><div class="meta"><div><span class="dim">Addressing:</span> ${L.addr}</div><div><span class="dim">Devices:</span> ${L.dev}</div><div><span class="dim">Protocols:</span> ${L.eg}</div></div></div>
       ${hereHtml}</div>`;
-  }).join('');
+  };
+  const mainCards = [7, 4, 3, 2, 1].map(card).join('');   /* L5/L6 are relegated below */
+  const subCards = [6, 5].map(card).join('');
   const trunc = cur.len > cur.caplen ? ` <span class="acc">(${cur.len - cur.caplen} B on the wire were not captured)</span>` : '';
-  openModal('OSI / TCP-IP layers of this frame', `
+  const bodyMax = `<div class="dim" style="font-size:12px;margin-top:4px">Max captured per frame: <b>${cur.cap_limit} B</b> — longer frames (large request / response bodies) are cut to this in the live view; record to a <code>.pcap</code> to keep every byte.</div>`;
+  openModal('Layer map &amp; encapsulation', `
     <div class="dim" style="font-size:12px">This frame's ${cur.caplen} captured bytes${trunc}, split by protocol header:</div>
-    <div class="encbar">${bar}</div>${legend(sec)}
-    <div class="dim" style="font-size:12px;margin-top:4px">Encapsulation — when sending, each layer puts its header in front of what the layer above handed it; the receiver peels the headers off in reverse order:</div>
+    <div class="encbar">${bar}</div>${legend(sec)}${bodyMax}
+    <div class="dim" style="font-size:12px;margin-top:8px">Encapsulation — when sending, each layer puts its header in front of what the layer above handed it; the receiver peels the headers off in reverse order:</div>
     ${nest}
-    <div class="dim" style="font-size:12px;margin-top:14px">The 7-layer reference model, top to bottom (layers present in this frame are highlighted):</div>
-    <div class="osigrid">${cards}</div>`);
+    <div class="dim" style="font-size:12px;margin-top:14px">Decoded layers &amp; what each one does (layers present in this frame are highlighted, with their real field values):</div>
+    <div class="osigrid">${mainCards}</div>
+    <div class="dim" style="font-size:12px;margin-top:14px"><b>Layers 5 &amp; 6 are shown last on purpose.</b> On real TCP/IP networks they have no header of their own — the application layer <b style="color:${lvar(7)}">L7</b> above (together with TLS) covers both: keeping the session alive (L5) and how the data is represented, encoded and encrypted (L6).</div>
+    <div class="osigrid">${subCards}</div>`);
 }
 
 function openRaw() {
@@ -1593,19 +1601,11 @@ async function showPacket(seq) {
     }
     const toolbar = `<div style="display:flex;gap:8px;margin:10px 0 0;flex-wrap:wrap"><span class="iconbtn" onclick="openOsi()">▦ Layer map &amp; encapsulation</span>` +
       `<span class="iconbtn" onclick="openRaw()">⌗ Raw bytes (${p.caplen} B)</span>${cur.body ? '<span class="iconbtn" onclick="openBody()">⤢ view body</span>' : ''}</div>`;
-    /* Each decoded layer card carries BOTH its real field values (source, destination,
-       TTL, ports…) and, folded behind an ⓘ, a plain-language note on what that layer
-       does — so the "what is L3?" reference lives together with the L3 data instead of
-       in a separate stack of tiles. */
-    const layerCard = l => {
-      const O = OSI[l.osi] || {};
-      const info = O.d ? `<span class="iconbtn osiq" style="margin-left:auto;font-size:11px" title="what this layer does">ⓘ what is L${l.osi}?</span>` : '';
-      const why = O.d ? `<div class="osiwhat" hidden><p>${esc(O.d)}</p>` +
-        (O.addr ? `<div class="meta"><div><span class="dim">Addressing:</span> ${esc(O.addr)}</div><div><span class="dim">Typical protocols:</span> ${esc(O.eg)}</div><div><span class="dim">In TCP/IP:</span> ${esc(O.tcp)} · unit: ${esc(O.pdu)}</div></div>` : '') + `</div>` : '';
-      return `<div class="layer" style="border-left:3px solid ${lvar(l.osi)}"><h3><span class="lb" style="--lc:${lvar(l.osi)}">L${l.osi}</span><span class="osi">${esc(l.osi_name)}</span><span>${esc(l.name)}</span>${info}</h3>` +
-        `<dl class="kv">${l.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>${why}</div>`;
-    };
-    $('#detail').innerHTML = sum + msg + toolbar + `<div class="layers">${p.layers.map(layerCard).join('')}${payload}</div>`;
+    /* The full per-layer field breakdown (source, destination, TTL, ports…) lives
+       inside the "Layer map & encapsulation" dialog (openOsi) now — it is long and
+       was taking over the detail view. Here we keep only the summary, the HTTP
+       message card and the decoded payload. */
+    $('#detail').innerHTML = sum + msg + toolbar + (payload ? `<div class="layers">${payload}</div>` : '');
   } catch (e) {
     $('#detail').innerHTML = '<div class="empty">That frame has already left the live buffer — only the most recent frames stay in the device\'s RAM.</div>' + recordCTA();
   }
@@ -2195,6 +2195,7 @@ $('#filesub').addEventListener('click', e => { const b = e.target.closest('butto
 $('#storebars').addEventListener('click', e => { const r = e.target.closest('.storerow[data-sub]'); if (r) setFilesSub(r.dataset.sub); });
 
 let flPath = '/', flData = null, flUploading = false;
+let partList = [], partCur = null, partOff = 0, partMapLoaded = false;  /* declared early to avoid TDZ from flashLoad()/init */
 setFilesSub(filesSub); /* after flData exists: renderStore() reads it */
 function flCrumb() {
   const parts = flPath.split('/').filter(x => x);
@@ -2212,6 +2213,7 @@ function flRender() {
   flCrumb();
   if (d.total) $('#flsum').innerHTML = `<span class="dim">${humanSize(d.used || 0)} / ${humanSize(d.total)} used</span>`;
   renderStore();
+  renderPartMap();
   const items = (d.items || []).slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, {numeric: true}));
   const tb = $('#fltbl tbody');
   if (!items.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">No files yet — upload a captive-portal site (with an index.html) or any file here.</td></tr>'; return; }
@@ -2287,7 +2289,6 @@ const PART_WHAT = {
   data: "A reserved data region of the on-board flash."
 };
 const partWhat = p => PART_WHAT[p.sub] || PART_WHAT[p.type] || PART_WHAT.data;
-let partList = [], partCur = null, partOff = 0;
 /* render raw partition bytes as an offset / hex / text dump */
 function partDump(hex, baseOff) {
   const b = hex.match(/../g) || [], e1 = c => c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '&' ? '&amp;' : c;
@@ -2323,40 +2324,68 @@ async function partErase() {
     const r = await post('/api/flash/part/erase?label=' + encodeURIComponent(partCur.label));
     toast(`${partCur.label}: ${r.msg || 'done'}`);
     flashLoad();            /* usage bars may have changed */
+    renderPartMap(true);    /* sizes/labels may have changed */
     partShowHex(true);
   } catch (e) { alert('Format failed: ' + e.message); }
+}
+async function loadNvs() {
+  const el = $('#nvskv'); if (!el) return;
+  try {
+    const d = await get('/api/flash/nvs');
+    if (!d.entries || !d.entries.length) { el.innerHTML = '<div class="dim" style="font-size:12px">No key-value entries found.</div>'; return; }
+    const rows = d.entries.map(e => `<tr><td class="dim">${esc(e.ns)}</td><td><code>${esc(e.key)}</code></td><td class="dim">${esc(e.type)}</td><td style="overflow-wrap:anywhere">${e.val === null || e.val === undefined ? '<span class="dim">—</span>' : esc(String(e.val))}</td></tr>`).join('');
+    el.innerHTML = `<div class="dim" style="font-size:12px;margin:0 0 4px">${d.entries.length} key-value entries (namespace · key · type · value):</div>
+      <div class="table" style="max-height:38vh;overflow:auto"><table><thead><tr><th>Namespace</th><th>Key</th><th>Type</th><th>Value</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  } catch (e) { el.innerHTML = `<div class="bad" style="font-size:12px">Could not read the key-value store: ${esc(e.message)}</div>`; }
 }
 function openPartDetail(p) {
   partCur = p; partOff = 0;
   const sz = n => n >= 1048576 ? (n / 1048576).toFixed(n % 1048576 ? 1 : 0) + ' MB' : (n / 1024).toFixed(0) + ' KB';
+  const isNvs = p.sub === 'nvs';
   const fmtBtn = p.type === 'app'
     ? `<span class="dim" style="font-size:12px">The firmware itself can't be formatted from here.</span>`
-    : p.sub === 'nvs'
+    : isNvs
       ? `<span class="dim" style="font-size:12px">The live settings store is protected — use a factory reset to clear it.</span>`
       : `<button class="danger" id="partfmt">■ Format / erase…</button>`;
+  /* NVS is shown the natural way — as a key-value store — with the raw bytes
+     folded away below for the curious. */
+  const kv = isNvs ? `<div id="nvskv" style="margin:0 0 12px"><div class="dim" style="font-size:12px">reading key-value store…</div></div>` : '';
+  const hexWrap = isNvs
+    ? `<details style="margin-top:2px"><summary class="dim" style="cursor:pointer;font-size:12px">show the raw bytes too</summary>
+         <div class="dim" style="font-size:12px;margin:6px 0 2px">left: offset (hex) · middle: each byte (hex) · right: text:</div>
+         <pre class="hex" id="parthex" style="max-height:40vh">reading…</pre>
+         <div style="margin-top:6px"><button id="partmore" style="display:none"></button></div></details>`
+    : `<div class="dim" style="font-size:12px;margin-bottom:2px">Raw bytes — left: offset (hex) · middle: each byte (hex) · right: text:</div>
+       <pre class="hex" id="parthex" style="max-height:46vh">reading…</pre>
+       <div style="margin-top:6px"><button id="partmore" style="display:none"></button></div>`;
   openModal(`Partition <code>${esc(p.label)}</code>`,
     `<p style="margin:0 0 8px">${esc(partWhat(p))}</p>
      <p class="dim" style="font-size:12px;margin:0 0 10px">This is a region of the chip's internal flash — <b>not a file</b>. Type ${esc(p.type)}/${esc(p.sub)} · ${sz(p.size)} · starts at 0x${p.addr.toString(16)}.</p>
      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">${fmtBtn}<span class="dim" id="partat" style="font-size:12px;margin-left:auto"></span></div>
-     <div class="dim" style="font-size:12px;margin-bottom:2px">Raw bytes — left: offset (hex) · middle: each byte (hex) · right: text:</div>
-     <pre class="hex" id="parthex" style="max-height:46vh">reading…</pre>
-     <div style="margin-top:6px"><button id="partmore" style="display:none"></button></div>`, 'part');
+     ${kv}${hexWrap}`, 'part');
   const fb = $('#partfmt'); if (fb) fb.addEventListener('click', partErase);
   const mb = $('#partmore'); if (mb) mb.addEventListener('click', () => partShowHex(false));
+  if (isNvs) loadNvs();
   partShowHex(true);
 }
-$('#flparts').addEventListener('click', async () => {
+/* the partition table is shown inline in the Internal-flash view; tapping a row
+   opens its detail (hex read / format). Loaded once, refreshed after a format. */
+async function renderPartMap(force) {
+  const el = $('#partmap'); if (!el) return;
+  if (partMapLoaded && !force) return;
   try {
     const d = await get('/api/flash/parts');
     const hexa = n => '0x' + n.toString(16).padStart(6, '0');
     const sz = n => n >= 1048576 ? (n / 1048576).toFixed(n % 1048576 ? 1 : 0) + 'M' : (n / 1024).toFixed(0) + 'K';
     partList = d.parts;
-    const rows = d.parts.map((p, i) => `<tr class="partrow" data-pi="${i}" style="cursor:pointer"><td><code>${esc(p.label)}</code></td><td>${esc(p.type)}/${esc(p.sub)}</td><td class="num">${sz(p.size)}</td><td class="dim">${hexa(p.addr)}</td></tr>`).join('');
-    openModal('Flash partition table', `<p class="dim" style="font-size:12px">Flash chip: ${(d.chip / 1048576).toFixed(0)} MB · tap a row to read its bytes or format it</p><div class="table"><table><thead><tr><th>Name</th><th>Type/sub</th><th class="num">Size</th><th>Offset</th></tr></thead><tbody>${rows}</tbody></table></div>`);
-    const tb = $('#mbody').querySelector('tbody');
+    const rows = d.parts.map((p, i) => `<tr class="partrow" data-pi="${i}"><td><code>${esc(p.label)}</code></td><td>${esc(p.type)}/${esc(p.sub)}</td><td class="num">${sz(p.size)}</td><td class="dim">${hexa(p.addr)}</td></tr>`).join('');
+    el.innerHTML = `<h3 style="margin:0 0 4px;font-size:14px">Flash partition table <span class="dim" style="font-weight:400;font-size:12px">· ${(d.chip / 1048576).toFixed(0)} MB chip · tap a row to read its bytes or format it</span></h3>
+      <div class="table"><table class="rowlink"><thead><tr><th>Name</th><th>Type/sub</th><th class="num">Size</th><th>Offset</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    partMapLoaded = true;
+    const tb = el.querySelector('tbody');
     if (tb) tb.addEventListener('click', e => { const r = e.target.closest('.partrow'); if (r) openPartDetail(partList[+r.dataset.pi]); });
-  } catch (e) { alert('Could not read partitions: ' + e.message); }
-});
+  } catch (e) { el.innerHTML = `<div class="bad" style="font-size:12px">Could not read partitions: ${esc(e.message)}</div>`; }
+}
 
 /* Only poll the SD card list / log while the Files tab is on screen or an
    upload is running, so the card isn't hit every few seconds in the

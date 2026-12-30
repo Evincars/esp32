@@ -127,7 +127,8 @@ static int s_channel = 1;
 #define PCAP_MAGIC 0xa1b2c3d4u
 #define PCAP_LT_EN10MB 1   /* Ethernet */
 #define PCAP_LT_IEEE80211 105
-static portMUX_TYPE s_pcap_mux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_pcap_mux = portMUX_INITIALIZER_UNLOCKED; /* guards the small counters */
+static SemaphoreHandle_t s_pcap_io; /* serializes the file write vs. fopen/fclose */
 static FILE *s_pcap_f;
 static bool s_pcap_flash; /* this recording is on internal flash, not SD */
 static pcap_state_t s_pcap;
@@ -148,44 +149,54 @@ static void pcap_write_global(FILE *f, int lt)
 
 static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
 {
-    portENTER_CRITICAL(&s_pcap_mux);
+    /* The whole file write runs under s_pcap_io - NOT the global s_lock - so a slow
+       SPIFFS/SD write can never block sniffer_get()/sniffer_stats() on the UI thread
+       (that froze the device and made Stop unresponsive). s_pcap_io also serializes
+       this write against sniffer_pcap_stop()'s fclose, so the handle can't be closed
+       out from under an in-flight fwrite. */
+    if (!s_pcap_io) return;
+    xSemaphoreTake(s_pcap_io, portMAX_DELAY);
     FILE *f = s_pcap_f;
-    portEXIT_CRITICAL(&s_pcap_mux);
-    if (!f) return;
-    /* Serialize the card write against web upload/download with a NON-blocking
-       try-lock: if an upload is holding the card we skip this frame in the
-       pcap immediately (live capture keeps running) and count the drop, rather
-       than stalling the sniffer worker - a per-frame wait would back up the
-       staging ring and drop far more than it saves. Internal flash (SPIFFS) has
-       its own lock, so no SD lock is taken there. */
-    if (!s_pcap_flash && !sdcard_io_lock(0)) {
-        s_pcap.dropped++;
-        return;
-    }
-    /* wallclock-ish timestamp: boot base in seconds, offset by pk->t_ms */
-    int64_t now_us = s_t0 + (int64_t)pk->t_ms * 1000;
-    uint32_t sec = now_us / 1000000;
-    uint32_t usec = now_us % 1000000;
-    struct {
-        uint32_t ts_sec, ts_usec, incl_len, orig_len;
-    } rh = { sec, usec, pk->caplen, pk->len };
-    bool ok = fwrite(&rh, sizeof(rh), 1, f) == 1 &&
-              fwrite(data, 1, pk->caplen, f) == pk->caplen;
-    if (ok) {
-        s_pcap.frames++;
-        s_pcap.bytes += sizeof(rh) + pk->caplen;
-        /* flush every ~128 KiB so Wireshark can tail the live file */
-        if (s_pcap.bytes - s_pcap_flushed_at > 128 * 1024) {
-            fflush(f);
-            s_pcap_flushed_at = s_pcap.bytes;
+    bool failed = false;
+    if (f) {
+        /* Serialize the card write against web upload/download with a NON-blocking
+           try-lock: if an upload is holding the card we skip this frame (live capture
+           keeps running) and count the drop. Internal flash (SPIFFS) has no such
+           lock, so none is taken there. */
+        if (s_pcap_flash || sdcard_io_lock(0)) {
+            /* wallclock-ish timestamp: boot base in seconds, offset by pk->t_ms */
+            int64_t now_us = s_t0 + (int64_t)pk->t_ms * 1000;
+            uint32_t sec = now_us / 1000000;
+            uint32_t usec = now_us % 1000000;
+            struct {
+                uint32_t ts_sec, ts_usec, incl_len, orig_len;
+            } rh = { sec, usec, pk->caplen, pk->len };
+            bool ok = fwrite(&rh, sizeof(rh), 1, f) == 1 &&
+                      fwrite(data, 1, pk->caplen, f) == pk->caplen;
+            if (ok) {
+                portENTER_CRITICAL(&s_pcap_mux);
+                s_pcap.frames++;
+                s_pcap.bytes += sizeof(rh) + pk->caplen;
+                portEXIT_CRITICAL(&s_pcap_mux);
+                /* flush every ~128 KiB so Wireshark can tail the live file */
+                if (s_pcap.bytes - s_pcap_flushed_at > 128 * 1024) {
+                    fflush(f);
+                    s_pcap_flushed_at = s_pcap.bytes;
+                }
+            } else {
+                strlcpy(s_pcap.last_err, s_pcap_flash ? "write failed (flash full?)" : "write failed (card full?)",
+                        sizeof(s_pcap.last_err));
+                failed = true;
+            }
+            if (!s_pcap_flash) sdcard_io_unlock();
+        } else {
+            portENTER_CRITICAL(&s_pcap_mux);
+            s_pcap.dropped++;
+            portEXIT_CRITICAL(&s_pcap_mux);
         }
     }
-    if (!s_pcap_flash) sdcard_io_unlock();
-    if (!ok) {
-        strlcpy(s_pcap.last_err, s_pcap_flash ? "write failed (flash full?)" : "write failed (card full?)",
-                sizeof(s_pcap.last_err));
-        sniffer_pcap_stop();
-    }
+    xSemaphoreGive(s_pcap_io);
+    if (failed) sniffer_pcap_stop(); /* close outside s_pcap_io to avoid self-deadlock */
 }
 
 bool sniffer_pcap_start(void)
@@ -244,6 +255,9 @@ bool sniffer_pcap_start(void)
 
 void sniffer_pcap_stop(void)
 {
+    /* Hold s_pcap_io so we wait for any in-flight pcap_record() write to finish
+       before closing the handle - never fclose() a FILE mid-fwrite(). */
+    if (s_pcap_io) xSemaphoreTake(s_pcap_io, portMAX_DELAY);
     FILE *f;
     portENTER_CRITICAL(&s_pcap_mux);
     f = s_pcap_f;
@@ -257,6 +271,7 @@ void sniffer_pcap_stop(void)
         ESP_LOGI(TAG, "pcap: stopped (%lu frames, %llu bytes)",
                  (unsigned long)s_pcap.frames, (unsigned long long)s_pcap.bytes);
     }
+    if (s_pcap_io) xSemaphoreGive(s_pcap_io);
 }
 
 void sniffer_pcap_state(pcap_state_t *out)
@@ -838,25 +853,30 @@ static void process(const stage_hdr_t *h, const uint8_t *data, sniff_pkt_t *pk)
     pk->mcs = h->mcs;
     pk->cwb = h->cwb;
 
-    Lock l;
-    if (!air && (cls & PKT_C_TCP)) track(data, h->caplen, &tr);
-    cls |= tr.cls;
-    pk->cls = cls;
-    pk->msg = tr.msg;
-    pk->xflags = tr.xflags;
-    pk->part = tr.part;
-    strlcpy(pk->note, tr.note, sizeof(pk->note));
+    {
+        Lock l;
+        if (!air && (cls & PKT_C_TCP)) track(data, h->caplen, &tr);
+        cls |= tr.cls;
+        pk->cls = cls;
+        pk->msg = tr.msg;
+        pk->xflags = tr.xflags;
+        pk->part = tr.part;
+        strlcpy(pk->note, tr.note, sizeof(pk->note));
 
-    count(cls, h->len);
-    if (!(cls & FILTER_MASK[s_filter])) return;
-    uint32_t seq = store_put(pk, data);
-    if (!seq) return;
-    s_stats.stored++;
-    /* also append to the live .pcap, if recording; worker-task context so
-       no extra lock around the file write is needed beyond the handle swap */
+        count(cls, h->len);
+        if (!(cls & FILTER_MASK[s_filter])) return;
+        uint32_t seq = store_put(pk, data);
+        if (!seq) return;
+        s_stats.stored++;
+        if (tr.head) tr.head->m.head_seq = seq;
+        if (tr.head || tr.cont) (tr.head ? tr.head : tr.cont)->m.last_seq = seq;
+    } /* release s_lock BEFORE the file write */
+    /* Append to the live .pcap without holding s_lock: writing a frame to SPIFFS
+       (internal flash) or the SD card can block for a long time (SPIFFS GC), and
+       must never stall the UI thread's sniffer_get()/sniffer_stats() - that froze
+       the whole device and made the Stop button unresponsive. pcap_record() takes
+       its own s_pcap_io lock. */
     pcap_record(pk, data);
-    if (tr.head) tr.head->m.head_seq = seq;
-    if (tr.head || tr.cont) (tr.head ? tr.head : tr.cont)->m.last_seq = seq;
 }
 
 static void worker(void *)
@@ -934,6 +954,7 @@ static bool alloc_buffers(void)
 void sniffer_init(void)
 {
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    if (!s_pcap_io) s_pcap_io = xSemaphoreCreateMutex();
 }
 
 bool sniffer_start(sniff_mode_t mode)

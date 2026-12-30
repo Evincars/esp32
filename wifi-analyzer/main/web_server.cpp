@@ -27,6 +27,7 @@
 #include "esp_ota_ops.h"
 #include "esp_spiffs.h"
 #include "nvs_flash.h"
+#include "nvs.h"
 #include "flashfs.h"
 #include "acinfo.h"
 #include "flights.h"
@@ -176,6 +177,33 @@ public:
     {
         key(k);
         str(v);
+    }
+
+    /* string in a fixed-size buffer that might not be NUL-terminated (CID / SD /
+       network fields): read at most `cap` bytes so str() can't run off the end
+       into adjacent memory and emit bytes that break the JSON. */
+    void str_z(const char *s, size_t cap)
+    {
+        put("\"", 1);
+        for (size_t i = 0; i < cap && s[i]; i++) {
+            unsigned char c = s[i];
+            if (c == '"' || c == '\\') {
+                char e[2] = {'\\', (char)c};
+                put(e, 2);
+            } else if (c < 0x20) {
+                char e[8];
+                snprintf(e, sizeof(e), "\\u%04x", c);
+                put(e, 6);
+            } else {
+                put((const char *)&c, 1);
+            }
+        }
+        put("\"", 1);
+    }
+    void kv_strz(const char *k, const char *v, size_t cap)
+    {
+        key(k);
+        str_z(v, cap);
     }
 
     esp_err_t finish()
@@ -1074,9 +1102,9 @@ static esp_err_t h_sd_status(httpd_req_t *req)
     Json j(req);
     const char *states[] = {"unknown","probing","no_card","ready","formatting","error"};
     j.fmt("{\"state\":\"%s\",\"mounted\":%s,", states[st.state <= 5 ? st.state : 0], st.mounted ? "true" : "false");
-    j.kv_str("name", st.name); j.raw(",");
-    j.kv_str("type", st.type); j.raw(",");
-    j.kv_str("fs", st.fs);
+    j.kv_strz("name", st.name, sizeof(st.name)); j.raw(",");
+    j.kv_strz("type", st.type, sizeof(st.type)); j.raw(",");
+    j.kv_strz("fs", st.fs, sizeof(st.fs));
     j.fmt(",\"capacity\":%llu,\"total\":%llu,\"free\":%llu,\"mfg\":%d,",
           (unsigned long long)st.capacity, (unsigned long long)st.total, (unsigned long long)st.free, st.mfg_id);
     const char *vendor = sdcard_vendor(st.mfg_id);
@@ -1086,12 +1114,12 @@ static esp_err_t h_sd_status(httpd_req_t *req)
     j.fmt(",\"ftp\":{\"running\":%s,\"port\":%u,\"sessions\":%lu,\"active\":%u,\"up\":%llu,\"down\":%llu,",
           f.running ? "true" : "false", f.port, (unsigned long)f.sessions, f.active,
           (unsigned long long)f.bytes_up, (unsigned long long)f.bytes_down);
-    j.kv_str("last_client", f.last_client);
-    j.kv_str("user", g_settings.ftp_user);
+    j.kv_strz("last_client", f.last_client, sizeof(f.last_client));
+    j.kv_strz("user", g_settings.ftp_user, sizeof(g_settings.ftp_user));
     j.raw(",");
     /* password sent to the local dashboard so the user can copy it into
        Filezilla; the page lives on the private Wi-Fi only */
-    j.kv_str("pass", g_settings.ftp_pass);
+    j.kv_strz("pass", g_settings.ftp_pass, sizeof(g_settings.ftp_pass));
     j.raw("},");
     /* PCAP recorder status */
     pcap_state_t pc;
@@ -1099,9 +1127,9 @@ static esp_err_t h_sd_status(httpd_req_t *req)
     j.fmt("\"pcap\":{\"recording\":%s,\"bytes\":%llu,\"frames\":%lu,\"dropped\":%lu,",
           pc.recording ? "true" : "false", (unsigned long long)pc.bytes, (unsigned long)pc.frames,
           (unsigned long)pc.dropped);
-    j.kv_str("path", pc.path);
+    j.kv_strz("path", pc.path, sizeof(pc.path));
     j.raw(",");
-    j.kv_str("err", pc.last_err);
+    j.kv_strz("err", pc.last_err, sizeof(pc.last_err));
     j.fmt(",\"target\":\"%s\"", g_settings.capture_target == CAPTURE_TO_FLASH ? "flash" : "sd");
     j.raw("}}");
     return j.finish();
@@ -1662,6 +1690,88 @@ static esp_err_t h_flash_part_erase(httpd_req_t *req)
     j.key(e == ESP_OK ? "msg" : "error"); j.str(e == ESP_OK ? note : esp_err_to_name(e));
     j.raw("}");
     if (e != ESP_OK) httpd_resp_set_status(req, "500 Internal Server Error");
+    return j.finish();
+}
+
+static const char *nvs_type_name(nvs_type_t t)
+{
+    switch (t) {
+    case NVS_TYPE_U8: return "u8";
+    case NVS_TYPE_I8: return "i8";
+    case NVS_TYPE_U16: return "u16";
+    case NVS_TYPE_I16: return "i16";
+    case NVS_TYPE_U32: return "u32";
+    case NVS_TYPE_I32: return "i32";
+    case NVS_TYPE_U64: return "u64";
+    case NVS_TYPE_I64: return "i64";
+    case NVS_TYPE_STR: return "str";
+    case NVS_TYPE_BLOB: return "blob";
+    default: return "?";
+    }
+}
+
+/* GET /api/flash/nvs - the 'nvs' settings partition shown the natural way: as a
+   key-value store (namespace / key / type / value), not raw bytes. Read-only. */
+static esp_err_t h_flash_nvs(httpd_req_t *req)
+{
+    note_client(req);
+    Json j(req);
+    j.raw("{\"ok\":true,\"entries\":[");
+    nvs_iterator_t it = nullptr;
+    esp_err_t err = nvs_entry_find("nvs", nullptr, NVS_TYPE_ANY, &it);
+    bool first = true;
+    int count = 0;
+    while (err == ESP_OK && count < 400) {
+        nvs_entry_info_t info;
+        nvs_entry_info(it, &info);
+        if (!first) j.raw(",");
+        first = false;
+        count++;
+        j.raw("{");
+        j.kv_strz("ns", info.namespace_name, sizeof(info.namespace_name)); j.raw(",");
+        j.kv_strz("key", info.key, sizeof(info.key)); j.raw(",");
+        j.key("type"); j.str(nvs_type_name(info.type)); j.raw(",");
+        /* read the value for simple types; show a size for blobs */
+        char val[160];
+        val[0] = 0;
+        bool have = false;
+        nvs_handle_t h;
+        if (nvs_open(info.namespace_name, NVS_READONLY, &h) == ESP_OK) {
+            switch (info.type) {
+            case NVS_TYPE_U8:  { uint8_t v;  if (nvs_get_u8(h, info.key, &v)  == ESP_OK) { snprintf(val, sizeof(val), "%u", v); have = true; } break; }
+            case NVS_TYPE_I8:  { int8_t v;   if (nvs_get_i8(h, info.key, &v)  == ESP_OK) { snprintf(val, sizeof(val), "%d", v); have = true; } break; }
+            case NVS_TYPE_U16: { uint16_t v; if (nvs_get_u16(h, info.key, &v) == ESP_OK) { snprintf(val, sizeof(val), "%u", v); have = true; } break; }
+            case NVS_TYPE_I16: { int16_t v;  if (nvs_get_i16(h, info.key, &v) == ESP_OK) { snprintf(val, sizeof(val), "%d", v); have = true; } break; }
+            case NVS_TYPE_U32: { uint32_t v; if (nvs_get_u32(h, info.key, &v) == ESP_OK) { snprintf(val, sizeof(val), "%lu", (unsigned long)v); have = true; } break; }
+            case NVS_TYPE_I32: { int32_t v;  if (nvs_get_i32(h, info.key, &v) == ESP_OK) { snprintf(val, sizeof(val), "%ld", (long)v); have = true; } break; }
+            case NVS_TYPE_U64: { uint64_t v; if (nvs_get_u64(h, info.key, &v) == ESP_OK) { snprintf(val, sizeof(val), "%llu", (unsigned long long)v); have = true; } break; }
+            case NVS_TYPE_I64: { int64_t v;  if (nvs_get_i64(h, info.key, &v) == ESP_OK) { snprintf(val, sizeof(val), "%lld", (long long)v); have = true; } break; }
+            case NVS_TYPE_STR: {
+                size_t n = 0;
+                if (nvs_get_str(h, info.key, nullptr, &n) == ESP_OK && n <= sizeof(val))
+                    have = nvs_get_str(h, info.key, val, &n) == ESP_OK;
+                else if (n > sizeof(val)) { snprintf(val, sizeof(val), "<string, %u bytes>", (unsigned)n); have = true; }
+                break;
+            }
+            case NVS_TYPE_BLOB: {
+                size_t n = 0;
+                nvs_get_blob(h, info.key, nullptr, &n);
+                snprintf(val, sizeof(val), "<blob, %u bytes>", (unsigned)n);
+                have = true;
+                break;
+            }
+            default: break;
+            }
+            nvs_close(h);
+        }
+        j.key("val");
+        if (have) j.str_z(val, sizeof(val));
+        else j.raw("null");
+        j.raw("}");
+        err = nvs_entry_next(&it);
+    }
+    nvs_release_iterator(it);
+    j.raw("]}");
     return j.finish();
 }
 
@@ -2494,6 +2604,7 @@ bool web_server_start(void)
         {"/api/flash/parts", HTTP_GET, h_flash_parts, nullptr},
         {"/api/flash/part/read", HTTP_GET, h_flash_part_read, nullptr},
         {"/api/flash/part/erase", HTTP_POST, h_flash_part_erase, nullptr},
+        {"/api/flash/nvs", HTTP_GET, h_flash_nvs, nullptr},
         {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},
         {"/api/ftp/log", HTTP_GET, h_ftp_log, nullptr},
         {"/api/ctl", HTTP_POST, h_ctl, nullptr},
