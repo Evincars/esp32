@@ -582,6 +582,16 @@ static esp_err_t h_packets(httpd_req_t *req)
           (unsigned long)st.store_kb, (unsigned long)st.queue_pct,
           st.paused ? "true" : "false", (unsigned long)st.free_internal);
 
+    /* live PCAP-recorder state so the Capture tab (which polls this every ~1 s)
+       can show a recording banner with the growing file size, on any tab */
+    pcap_state_t ps;
+    sniffer_pcap_state(&ps);
+    j.fmt("\"pcap\":{\"recording\":%s,\"bytes\":%llu,\"frames\":%lu,\"dropped\":%lu,",
+          ps.recording ? "true" : "false", (unsigned long long)ps.bytes,
+          (unsigned long)ps.frames, (unsigned long)ps.dropped);
+    j.kv_strz("path", ps.path, sizeof(ps.path));
+    j.raw("},");
+
     /* oldest first, at most 100 frames newer than `since` */
     uint32_t last = sniffer_last_seq();
     uint32_t first = std::max<uint32_t>({since + 1, last > 99 ? last - 99 : 1, sniffer_first_seq()});
@@ -1114,7 +1124,9 @@ static esp_err_t h_sd_status(httpd_req_t *req)
     j.fmt(",\"ftp\":{\"running\":%s,\"port\":%u,\"sessions\":%lu,\"active\":%u,\"up\":%llu,\"down\":%llu,",
           f.running ? "true" : "false", f.port, (unsigned long)f.sessions, f.active,
           (unsigned long long)f.bytes_up, (unsigned long long)f.bytes_down);
+    j.fmt("\"autostart\":%s,", g_settings.ftp_autostart ? "true" : "false");
     j.kv_strz("last_client", f.last_client, sizeof(f.last_client));
+    j.raw(",");
     j.kv_strz("user", g_settings.ftp_user, sizeof(g_settings.ftp_user));
     j.raw(",");
     /* password sent to the local dashboard so the user can copy it into
@@ -1772,6 +1784,41 @@ static esp_err_t h_flash_nvs(httpd_req_t *req)
     }
     nvs_release_iterator(it);
     j.raw("]}");
+    return j.finish();
+}
+
+/* GET /api/flash/appdesc?label=X - human-readable firmware info for an app
+   (factory / OTA) partition: project, version, build date/time, IDF version and
+   the ELF SHA-256, parsed from the app descriptor the build embeds. Read-only.
+   No label -> the running firmware. */
+static esp_err_t h_flash_appdesc(httpd_req_t *req)
+{
+    note_client(req);
+    char label[24] = "";
+    query_str(req, "label", label, sizeof(label));
+    const esp_partition_t *p = label[0]
+        ? esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, label)
+        : esp_ota_get_running_partition();
+    if (!p || p->type != ESP_PARTITION_TYPE_APP)
+        return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not an app partition\"}");
+    esp_app_desc_t d;
+    if (esp_ota_get_partition_description(p, &d) != ESP_OK)
+        return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"no firmware image here (empty slot)\"}");
+    char sha[65];
+    static const char HEX[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) { sha[i * 2] = HEX[d.app_elf_sha256[i] >> 4]; sha[i * 2 + 1] = HEX[d.app_elf_sha256[i] & 0xf]; }
+    sha[64] = 0;
+    Json j(req);
+    j.raw("{\"ok\":true,");
+    j.kv_strz("project", d.project_name, sizeof(d.project_name)); j.raw(",");
+    j.kv_strz("version", d.version, sizeof(d.version)); j.raw(",");
+    j.kv_strz("idf", d.idf_ver, sizeof(d.idf_ver)); j.raw(",");
+    j.kv_strz("date", d.date, sizeof(d.date)); j.raw(",");
+    j.kv_strz("time", d.time, sizeof(d.time)); j.raw(",");
+    j.key("sha256"); j.str(sha); j.raw(",");
+    j.fmt("\"secure_version\":%lu,\"size\":%lu,\"running\":%s}",
+          (unsigned long)d.secure_version, (unsigned long)p->size,
+          p == esp_ota_get_running_partition() ? "true" : "false");
     return j.finish();
 }
 
@@ -2605,6 +2652,7 @@ bool web_server_start(void)
         {"/api/flash/part/read", HTTP_GET, h_flash_part_read, nullptr},
         {"/api/flash/part/erase", HTTP_POST, h_flash_part_erase, nullptr},
         {"/api/flash/nvs", HTTP_GET, h_flash_nvs, nullptr},
+        {"/api/flash/appdesc", HTTP_GET, h_flash_appdesc, nullptr},
         {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},
         {"/api/ftp/log", HTTP_GET, h_ftp_log, nullptr},
         {"/api/ctl", HTTP_POST, h_ctl, nullptr},

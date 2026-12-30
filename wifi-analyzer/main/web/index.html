@@ -110,7 +110,9 @@ input[type=checkbox]{width:auto;margin:0}
 .seg button{border:0;border-radius:0;border-right:1px solid var(--border);padding:2px 8px}
 .seg button:last-child{border-right:0}
 .seg button.on{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent)}
-.chk{font-size:12px;color:var(--dim);display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none}
+.chk{font-size:12px;color:var(--dim);display:inline-flex;align-items:center;gap:5px;cursor:pointer;user-select:none}
+.chk input[type=checkbox]{accent-color:var(--accent);width:15px;height:15px;cursor:pointer;margin:0;flex:none}
+.chk:hover{color:var(--text)}
 .layers{display:grid;gap:8px;margin-top:10px}
 .layer{border:1px solid var(--border);border-radius:4px;padding:8px 10px}
 .layer h3{margin:0 0 6px;font-size:13px;font-weight:600;display:flex;gap:8px;align-items:center}
@@ -197,6 +199,13 @@ pre{margin:10px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,mon
 /* API path under a packet's info */
 .pth{font-size:11px;color:var(--accent);overflow:hidden;text-overflow:ellipsis;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .pth.j{color:var(--good)}
+.msglink{color:var(--accent);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.msglink:hover{filter:brightness(1.25)}
+.recbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px;padding:7px 10px;border:1px solid var(--bad);border-radius:6px;background:color-mix(in srgb,var(--bad) 12%,transparent);font-size:12px}
+.recbar .recsize{font-family:ui-monospace,monospace;color:var(--text)}
+.recbar button{margin-left:auto}
+.recdot{width:9px;height:9px;border-radius:50%;background:var(--bad);flex:none;animation:recpulse 1.1s ease-in-out infinite}
+@keyframes recpulse{0%,100%{opacity:1}50%{opacity:.25}}
 .msgcard{border:1px solid var(--border);border-left:3px solid var(--l7);border-radius:4px;padding:8px 10px;margin-top:10px;font-size:13px}
 .msgcard .t{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .msgcard .p{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);word-break:break-all}
@@ -456,6 +465,7 @@ canvas#frmap.drag{cursor:grabbing}
       <button id="pkping" title="ping a host (opens the Ping panel)">⟲ Ping</button>
     </span></h2>
     <div class="dim" id="pkstats" style="font-size:12px;margin-bottom:6px"></div>
+    <div id="pcapbanner"></div>
     <div class="table" style="max-height:360px;overflow-y:auto"><table id="pk"><thead><tr><th title="direction (↓ received, ↑ sent) or signal for 802.11">Dir</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th class="num">Len</th><th>Info</th></tr></thead><tbody></tbody></table></div>
     <div id="detail"></div>
   </section>
@@ -1313,13 +1323,23 @@ function pkMatch(p, f) {
 }
 const X_HEAD = 1, X_CONT = 2;
 function fsize(n) { return n >= 10240 ? Math.round(n / 1024) + ' KB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B'; }
-/* second line of the Info cell: the API path a request asks for / a response answers */
+/* second line of the Info cell: the API path a request asks for / a response
+   answers, and — for a continuation (a later TCP segment) — which message it is
+   part of, as a link that opens the whole reassembled message (all its parts). */
 function pathLine(p) {
-  if (!p.note) return '';
+  const cont = p.x & X_CONT;
+  const note = (p.note || '').trim();
+  if (!cont && !note) return '';
+  const j = p.c & C.JSON ? ' j' : '';
+  if (cont) {
+    const link = p.msg ? `<a class="msglink" data-msg="${p.msg}" title="open the whole reassembled message — all ${p.part || ''} parts joined back together">message #${p.msg}</a>` : 'an earlier message';
+    return `<div class="pth${j}" title="${esc(note)}">part ${p.part} of ${link}${note ? ` · ${esc(note)}` : ''}</div>`;
+  }
   const resp = (p.x & X_HEAD) && /^HTTP\//.test(p.info);
-  const pre = (p.x & X_CONT) ? `part ${p.part} of ` : resp ? '← ' : '→ ';
-  const size = (p.x & X_HEAD) && p.mbody ? ` · ${fsize(p.mbody)}${p.mdone ? '' : '…'}${p.mseg > 1 ? ` in ${p.mseg} segments` : ''}` : '';
-  return `<div class="pth${p.c & C.JSON ? ' j' : ''}" title="${esc(p.note)}">${pre}${esc(p.note)}${size}</div>`;
+  const segs = (p.x & X_HEAD) && p.mseg > 1 && p.msg
+    ? ` in <a class="msglink" data-msg="${p.msg}" title="open the whole reassembled message — all ${p.mseg} segments joined back together">${p.mseg} segments</a>` : '';
+  const size = (p.x & X_HEAD) && p.mbody ? ` · ${fsize(p.mbody)}${p.mdone ? '' : '…'}${segs}` : '';
+  return `<div class="pth${j}" title="${esc(note)}">${resp ? '← ' : '→ '}${esc(note)}${size}</div>`;
 }
 function renderPackets() {
   const f = $('#pkfilter').value.trim().toLowerCase();
@@ -1352,7 +1372,26 @@ async function packets() {
     `<br>device store: <b>${kept}</b> frames kept (~${s.capacity} fit in ${(s.store_kb / 1024).toFixed(1)} MB PSRAM) · ${s.msgs} HTTP messages reassembled` +
     (s.dropped ? ` · <span class="bad">${s.dropped} dropped</span>` : '') + (s.queue > 50 ? ` · <span class="acc">queue ${s.queue}%</span>` : '') +
     (shown >= 0 ? ` — showing ${shown} of ${pkRows.length} in this page` : '');
+  pcapBanner(p.pcap);
 }
+
+/* a live banner at the top of the Capture view while a .pcap is being recorded,
+   so the user sees it is running and how big the file has grown — on this tab,
+   not only in Files. Data comes from /api/packets (polled ~1 s). */
+function pcapBanner(pc) {
+  const el = $('#pcapbanner'); if (!el) return;
+  if (!pc || !pc.recording) { if (el.innerHTML) el.innerHTML = ''; return; }
+  const drop = pc.dropped ? ` · <span class="bad">${pc.dropped} dropped</span>` : '';
+  el.innerHTML = `<div class="recbar"><span class="recdot"></span><b>Recording to .pcap</b>` +
+    `<span class="recsize">${humanSize(pc.bytes || 0)} · ${pc.frames || 0} frames${drop}</span>` +
+    `<span class="dim" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis" title="${esc(pc.path || '')}">${esc(pc.path || '')}</span>` +
+    `<button id="pcapbannerstop" class="danger">■ Stop</button></div>`;
+}
+$('#pcapbanner').addEventListener('click', async e => {
+  if (!e.target.closest('#pcapbannerstop')) return;
+  try { await post('/api/sd/pcap/op?op=stop'); await sdPollStatus(); toast('PCAP recording stopped'); }
+  catch (err) { toast(err.message, true); }
+});
 
 function syncPkControls() {
   document.querySelectorAll('#pkview button').forEach(b => b.classList.toggle('on', b.dataset.v === pkView));
@@ -1491,7 +1530,7 @@ function openOsi() {
   const card = o => {
     const L = OSI[o], here = byOsi[o];
     const hereHtml = here ? `<div class="here"><div class="hh">▶ in this frame: ${here.map(l => esc(l.name)).join(' + ')}</div>${here.map(l =>
-      `<dl>${l.fields.slice(0, 10).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`).join('<hr style="border:0;border-top:1px solid var(--border);margin:4px 0">')}</div>`
+      `<dl>${l.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`).join('<hr style="border:0;border-top:1px solid var(--border);margin:4px 0">')}</div>`
       : `<div class="here dim">Not present in this frame.</div>`;
     return `<div class="ocard ${here ? '' : 'off'}" style="--lc:${lvar(o)}">
       <div class="ti"><span class="lb" style="--lc:${lvar(o)}">L${o}</span><b>${L.n}</b><span class="tag">TCP/IP: ${L.tcp}</span><span class="u">unit: ${L.pdu}</span></div>
@@ -1668,7 +1707,11 @@ async function openMsg(id) {
   }
 }
 
-$('#pk').addEventListener('click', e => { const tr = e.target.closest('tr[data-seq]'); if (tr) showPacket(+tr.dataset.seq); });
+$('#pk').addEventListener('click', e => {
+  const ml = e.target.closest('.msglink');
+  if (ml) { e.stopPropagation(); openMsg(+ml.dataset.msg); return; }
+  const tr = e.target.closest('tr[data-seq]'); if (tr) showPacket(+tr.dataset.seq);
+});
 $('#pkping').addEventListener('click', () => { showTab('network', true); $('#pingsec').scrollIntoView({behavior: 'smooth', block: 'center'}); $('#pinghost').focus(); });
 $('#pkfilter').addEventListener('input', renderPackets);
 $('#pkhelp').addEventListener('click', () => openModal('Capture filters &amp; columns', `
@@ -1923,6 +1966,7 @@ async function sdPollStatus() {
     if (document.activeElement !== $('#sdfuser')) $('#sdfuser').value = f.user || '';
     if (document.activeElement !== $('#sdfpass')) $('#sdfpass').value = f.pass || '';
     if (document.activeElement !== $('#sdfport')) $('#sdfport').value = String(f.port || 21);
+    if (f.autostart !== undefined) $('#sdfboot').checked = !!f.autostart;
     pcapRender(s.pcap);
   } catch (e) {
     /* /api/sd should answer 200 even with no card, so a throw here means the
@@ -2027,8 +2071,17 @@ $('#ftptoggle').addEventListener('click', async () => {
 });
 $('#sdfsave').addEventListener('click', async () => {
   const u = encodeURIComponent($('#sdfuser').value), p = encodeURIComponent($('#sdfpass').value), port = encodeURIComponent($('#sdfport').value);
-  try { await post(`/api/ftp?op=creds&user=${u}&pass=${p}&port=${port}&autostart=${$('#sdfboot').checked ? 1 : 0}`); await sdPollStatus(); }
-  catch (e) { alert(e.message); }
+  try { await post(`/api/ftp?op=creds&user=${u}&pass=${p}&port=${port}&autostart=${$('#sdfboot').checked ? 1 : 0}`); await sdPollStatus();
+    toast('FTP settings saved'); }
+  catch (e) { toast(e.message, true); }
+});
+/* "start at boot" applies on its own (like the VPN autostart toggle), updating
+   only the autostart flag — the user / password stay as they are. */
+$('#sdfboot').addEventListener('change', async e => {
+  const on = e.target.checked;
+  try { await post('/api/ftp?op=creds&autostart=' + (on ? 1 : 0)); await sdPollStatus();
+    toast(on ? 'FTP will start automatically when the board boots' : 'FTP no longer starts at boot'); }
+  catch (err) { e.target.checked = !on; toast(err.message, true); }
 });
 
 /* ---- System tab: SSH start/stop, Wi-Fi reconnect ---- */
@@ -2136,8 +2189,9 @@ $('#sdlogclear').addEventListener('click', () => {
 /* PCAP recorder */
 $('#pcaptoggle').addEventListener('click', async () => {
   const running = $('#pcaptoggle').textContent.includes('Stop');
-  try { await post('/api/sd/pcap/op?op=' + (running ? 'stop' : 'start')); await sdPollStatus(); }
-  catch (e) { alert(e.message); }
+  try { await post('/api/sd/pcap/op?op=' + (running ? 'stop' : 'start')); await sdPollStatus();
+    toast(running ? 'PCAP recording stopped' : 'PCAP recording started'); }
+  catch (e) { toast(e.message, true); }
 });
 $('#pcaptarget').addEventListener('change', async () => {
   try { await post('/api/sd/pcap/op?op=target&to=' + $('#pcaptarget').value); await sdPollStatus(); }
@@ -2342,15 +2396,18 @@ function openPartDetail(p) {
   partCur = p; partOff = 0;
   const sz = n => n >= 1048576 ? (n / 1048576).toFixed(n % 1048576 ? 1 : 0) + ' MB' : (n / 1024).toFixed(0) + ' KB';
   const isNvs = p.sub === 'nvs';
-  const fmtBtn = p.type === 'app'
+  const isApp = p.type === 'app';
+  const human = isNvs || isApp;   /* has a friendly view; raw bytes folded away below */
+  const fmtBtn = isApp
     ? `<span class="dim" style="font-size:12px">The firmware itself can't be formatted from here.</span>`
     : isNvs
       ? `<span class="dim" style="font-size:12px">The live settings store is protected — use a factory reset to clear it.</span>`
       : `<button class="danger" id="partfmt">■ Format / erase…</button>`;
-  /* NVS is shown the natural way — as a key-value store — with the raw bytes
-     folded away below for the curious. */
-  const kv = isNvs ? `<div id="nvskv" style="margin:0 0 12px"><div class="dim" style="font-size:12px">reading key-value store…</div></div>` : '';
-  const hexWrap = isNvs
+  /* NVS is shown as a key-value store, an app partition as readable firmware
+     info; both fold the raw bytes away below for the curious. */
+  const kv = isNvs ? `<div id="nvskv" style="margin:0 0 12px"><div class="dim" style="font-size:12px">reading key-value store…</div></div>`
+    : isApp ? `<div id="appinfo" style="margin:0 0 12px"><div class="dim" style="font-size:12px">reading firmware info…</div></div>` : '';
+  const hexWrap = human
     ? `<details style="margin-top:2px"><summary class="dim" style="cursor:pointer;font-size:12px">show the raw bytes too</summary>
          <div class="dim" style="font-size:12px;margin:6px 0 2px">left: offset (hex) · middle: each byte (hex) · right: text:</div>
          <pre class="hex" id="parthex" style="max-height:40vh">reading…</pre>
@@ -2366,7 +2423,28 @@ function openPartDetail(p) {
   const fb = $('#partfmt'); if (fb) fb.addEventListener('click', partErase);
   const mb = $('#partmore'); if (mb) mb.addEventListener('click', () => partShowHex(false));
   if (isNvs) loadNvs();
+  if (isApp) loadAppDesc(p.label);
   partShowHex(true);
+}
+/* human-readable view of an app (firmware) partition: project, version, build
+   date/time, ESP-IDF version and the ELF SHA-256, from its app descriptor. */
+async function loadAppDesc(label) {
+  const el = $('#appinfo'); if (!el) return;
+  try {
+    const d = await get('/api/flash/appdesc?label=' + encodeURIComponent(label));
+    const row = (k, v) => `<dt>${esc(k)}</dt><dd style="text-align:left">${v}</dd>`;
+    el.innerHTML = `<div class="dim" style="font-size:12px;margin:0 0 4px">Firmware image in this slot${d.running ? ' <span class="good">(currently running)</span>' : ''}:</div>
+      <dl class="kv">
+      ${row('Project', `<b>${esc(d.project)}</b>`)}
+      ${row('Version', esc(d.version || '—'))}
+      ${row('Built', `${esc(d.date)} ${esc(d.time)}`)}
+      ${row('ESP-IDF', esc(d.idf))}
+      ${row('Secure version', String(d.secure_version))}
+      ${row('ELF SHA-256', `<code style="font-size:11px;overflow-wrap:anywhere">${esc(d.sha256)}</code>`)}
+      </dl>`;
+  } catch (e) {
+    el.innerHTML = `<div class="dim" style="font-size:12px">${/empty slot|not an app/i.test(e.message) ? 'This app slot holds no firmware image.' : 'Could not read the firmware info: ' + esc(e.message)}</div>`;
+  }
 }
 /* the partition table is shown inline in the Internal-flash view; tapping a row
    opens its detail (hex read / format). Loaded once, refreshed after a format. */
