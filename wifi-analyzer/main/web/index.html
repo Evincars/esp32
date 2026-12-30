@@ -175,8 +175,22 @@ pre{margin:10px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,mon
 .ocard .here dt{color:var(--dim)}.ocard .here dd{margin:0;overflow-wrap:anywhere}
 @media (max-width:640px){.ocard{grid-template-columns:1fr}.ocard .here{border-left:0;padding-left:0;border-top:1px solid var(--border);padding-top:6px}}
 /* raw bytes */
-.hex{font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;overflow:auto;max-height:65vh;margin:0}
+.hex{font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;overflow:auto;max-height:60vh;margin:0}
 .hex .o{color:var(--dim)}
+.hexhdr{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dim);white-space:pre;overflow:auto;margin:0 0 1px}
+.hexcap{font-size:12px;color:var(--dim);margin:6px 0;min-height:1.3em;overflow-wrap:anywhere}
+.hexcap b{color:var(--text)}
+.hex .hb,.hex .ha{border-radius:2px;cursor:crosshair}
+.hex .on{background:color-mix(in srgb,var(--accent) 36%,transparent);outline:1px solid var(--accent)}
+.hexhelp{font-size:12px;margin:2px 0 8px}
+.hexhelp summary{cursor:pointer;color:var(--accent)}
+.hexhelp ul{margin:6px 0 0;padding-left:18px}
+.hexhelp li{margin:3px 0;color:var(--dim)}
+.hexhelp b{color:var(--text)}.hexhelp i{color:var(--dim)}.hexhelp .o{color:var(--dim)}
+.osiwhat{margin-top:8px;padding-top:6px;border-top:1px dashed var(--border);font-size:12px}
+.osiwhat p{margin:0 0 4px;color:var(--dim)}
+.osiwhat .meta{font-size:12px}.osiwhat .meta div{margin-top:2px}
+.osiq{cursor:pointer}
 /* API path under a packet's info */
 .pth{font-size:11px;color:var(--accent);overflow:hidden;text-overflow:ellipsis;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .pth.j{color:var(--good)}
@@ -432,9 +446,10 @@ canvas#frmap.drag{cursor:grabbing}
     <h2>Packet capture <span class="aside">
       <span class="dim" id="pkstate"></span>
       <button id="pktoggle">Start capture</button>
-      <span class="seg" id="pkview" title="show only..."><button data-v="all">All</button><button data-v="http">HTTP</button><button data-v="body">HTTP + body</button><button data-v="json">JSON</button></span>
+      <span class="seg" id="pkview" title="show only..."><button data-v="all" title="every captured frame">All</button><button data-v="http" title="frames recognised as HTTP (request/response lines & headers)">HTTP</button><button data-v="body" title="only HTTP frames that actually carry body bytes (JSON/HTML/… payload), not bare headers or ACKs">HTTP + body</button><button data-v="json" title="frames carrying JSON">JSON</button></span>
       <label class="chk" title="hide TCP segments without payload (bare ACK / SYN / FIN)"><input type="checkbox" id="pknoack"> hide empty TCP</label>
-      <input id="pkfilter" placeholder="filter: proto, ip, path, text">
+      <input id="pkfilter" placeholder="filter: text, or proto: ip: port: dir: len>100" title="space-separated terms, all must match">
+      <button id="pkhelp" title="filter syntax & column help">ⓘ</button>
       <button id="pkping" title="ping a host (opens the Ping panel)">⟲ Ping</button>
     </span></h2>
     <div class="dim" id="pkstats" style="font-size:12px;margin-bottom:6px"></div>
@@ -611,7 +626,7 @@ canvas#frmap.drag{cursor:grabbing}
 
   <section class="wide" id="pcapsec">
     <h2>Packet capture → file (Wireshark PCAP)</h2>
-    <p class="dim" style="font-size:12px;margin:0 0 8px">The live Capture view only keeps the most recent frames in RAM. Record to a <b>.pcap</b> file to keep <b>every</b> frame, then download it here (or over FTP) and open it in Wireshark. Writes to <code>/captures/</code> while the sniffer runs.</p>
+    <p class="dim" style="font-size:12px;margin:0 0 8px">The live Capture view only keeps the most recent frames in RAM. Record to a <b>.pcap</b> file to keep <b>every</b> frame, then download it here (or over FTP) and open it in Wireshark. On the SD card it writes to <code>/captures/</code>; on internal flash (SPIFFS, a flat filesystem with short names) it writes a short-named file to the drive root.</p>
     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
       <span class="dim" style="font-size:12px">Write to</span>
       <select id="pcaptarget" title="where new captures are written">
@@ -1265,7 +1280,33 @@ function pkMatch(p, f) {
   if (pkView === 'body' && !(c & C.BODY)) return false;
   if (pkView === 'json' && !(c & C.JSON)) return false;
   if (pkNoAck && (c & C.TCP) && !(c & C.TDATA)) return false;
-  return !f || (p.proto + ' ' + p.src + ' ' + p.dst + ' ' + p.info + ' ' + (p.note || '')).toLowerCase().includes(f);
+  if (!f) return true;
+  /* advanced filter: space-separated tokens, all must match (AND). A token is
+     either a field query (proto: src: dst: ip: port: dir: path:), a length test
+     (len>100, len<=60, len=54) or plain text matched anywhere in the row. */
+  const hay = (p.proto + ' ' + p.src + ' ' + p.dst + ' ' + p.info + ' ' + (p.note || '')).toLowerCase();
+  const dir = p.dir === 'tx' ? 'out' : p.dir === 'rx' ? 'in' : 'air';
+  for (const tok of f.split(/\s+/)) {
+    if (!tok) continue;
+    let m;
+    if ((m = tok.match(/^len(<=|>=|<|>|=)(\d+)$/))) {
+      const n = +m[2], op = m[1];
+      const ok = op === '>' ? p.len > n : op === '<' ? p.len < n : op === '>=' ? p.len >= n : op === '<=' ? p.len <= n : p.len === n;
+      if (!ok) return false;
+    } else if ((m = tok.match(/^(proto|src|dst|ip|port|dir|path|info|text):(.*)$/))) {
+      const k = m[1], v = m[2];
+      if (!v) continue;
+      const ok = k === 'proto' ? p.proto.toLowerCase().includes(v)
+        : k === 'src' ? p.src.toLowerCase().includes(v)
+        : k === 'dst' ? p.dst.toLowerCase().includes(v)
+        : k === 'ip' ? (p.src + ' ' + p.dst).toLowerCase().includes(v)
+        : k === 'port' ? (p.src + ' ' + p.dst + ' ' + p.info).toLowerCase().includes(':' + v)
+        : k === 'dir' ? dir.startsWith(v)
+        : (p.info + ' ' + (p.note || '')).toLowerCase().includes(v); /* path / info / text */
+      if (!ok) return false;
+    } else if (!hay.includes(tok)) return false;
+  }
+  return true;
 }
 const X_HEAD = 1, X_CONT = 2;
 function fsize(n) { return n >= 10240 ? Math.round(n / 1024) + ' KB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B'; }
@@ -1284,8 +1325,10 @@ function renderPackets() {
   $('#pk tbody').innerHTML = rows.slice(-300).reverse().map(p => {
     const json = p.c & C.JSON, body = p.c & C.BODY;
     const tag = json ? '<span class="badge">JSON</span>' : body ? '<span class="badge" style="background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent)">BODY</span>' : '';
-    const proto = (p.x & X_CONT) ? p.proto + ' +' : p.proto;
-    return `<tr data-seq="${p.seq}" class="${p.seq === selSeq ? 'sel' : ''}"><td>${dirCell(p)}</td><td class="dim">${(p.t / 1000).toFixed(3)}</td><td>${esc(p.src)}</td><td>${esc(p.dst)}</td><td class="${json ? 'good' : p.osi >= 5 ? 'acc' : p.osi === 4 ? '' : 'dim'}">${esc(proto)}</td><td class="num">${p.len}</td><td class="wrap" title="${esc(p.info)}">${tag}${esc(p.info)}${pathLine(p)}</td></tr>`;
+    const cont = p.x & X_CONT;
+    const proto = cont ? p.proto + ' +' : p.proto;
+    const ptitle = cont ? ' title="+ marks a continuation: a later TCP segment of a message whose first segment appeared earlier"' : '';
+    return `<tr data-seq="${p.seq}" class="${p.seq === selSeq ? 'sel' : ''}"><td>${dirCell(p)}</td><td class="dim">${(p.t / 1000).toFixed(3)}</td><td>${esc(p.src)}</td><td>${esc(p.dst)}</td><td class="${json ? 'good' : p.osi >= 5 ? 'acc' : p.osi === 4 ? '' : 'dim'}"${ptitle}>${esc(proto)}</td><td class="num">${p.len}</td><td class="wrap" title="${esc(p.info)}">${tag}${esc(p.info)}${pathLine(p)}</td></tr>`;
   }).join('') || `<tr><td colspan="7" class="empty">${pkRows.length ? 'No frames match the current view filter' : 'Start a capture on the device (Sniffer)'}</td></tr>`;
   return filtered ? rows.length : -1;
 }
@@ -1464,26 +1507,50 @@ function openOsi() {
 
 function openRaw() {
   const b = (cur.hex.match(/../g) || []), sec = sections(cur.layers, cur.caplen);
-  const color = new Array(b.length);
-  for (const s of sec) for (let i = s.off; i < s.off + s.len && i < b.length; i++) color[i] = s.osi;
-  const span = (txt, o) => `<span style="color:${lvar(o)}">${txt}</span>`;
+  const lcolor = new Array(b.length), lname = new Array(b.length);
+  for (const s of sec) for (let i = s.off; i < s.off + s.len && i < b.length; i++) { lcolor[i] = s.osi; lname[i] = s.name; }
+  const l3 = sec.find(s => s.osi === 3);   /* so hovering an IPv4 address octet can decode it live */
+  const ipAt = o => `${parseInt(b[o], 16)}.${parseInt(b[o + 1], 16)}.${parseInt(b[o + 2], 16)}.${parseInt(b[o + 3], 16)}`;
+  const e1 = c => c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '&' ? '&amp;' : c;
+  /* column-index header, aligned under the data rows (offset col is 4 hex + 2 spaces) */
+  let hdr = '      ';
+  for (let i = 0; i < 16; i++) hdr += i.toString(16).padStart(2, '0') + (i === 7 ? '  ' : ' ');
+  hdr += ' text';
   const lines = [];
   for (let off = 0; off < b.length; off += 16) {
-    let hx = '', as = '', runO = null, runH = '', runA = '';
-    const flush = () => { if (runO !== null) { hx += span(runH, runO); as += span(esc(runA), runO); } runH = ''; runA = ''; };
+    let hx = '', as = '';
     for (let i = off; i < off + 16; i++) {
-      if (i >= b.length) { flush(); runO = null; hx += i % 16 === 7 ? '    ' : '   '; continue; }
-      if (color[i] !== runO) { flush(); runO = color[i]; }
-      const c = parseInt(b[i], 16);
-      runH += b[i] + (i % 16 === 7 ? '  ' : ' ');
-      runA += c >= 32 && c < 127 ? String.fromCharCode(c) : '.';
+      if (i >= b.length) { hx += i % 16 === 7 ? '    ' : '   '; continue; }
+      const col = `color:${lvar(lcolor[i] || 1)}`, c = parseInt(b[i], 16);
+      hx += `<span class="hb" data-i="${i}" style="${col}">${b[i]}</span>` + (i % 16 === 7 ? '  ' : ' ');
+      as += `<span class="ha" data-i="${i}" style="${col}">${c >= 32 && c < 127 ? e1(String.fromCharCode(c)) : '.'}</span>`;
     }
-    flush();
     lines.push(`<span class="o">${off.toString(16).padStart(4, '0')}</span>  ${hx} ${as}`);
   }
   const trunc = cur.len > cur.caplen ? `<div class="acc" style="font-size:12px;margin-bottom:6px">Captured the first ${cur.caplen} of ${cur.len} bytes (the capture keeps up to ${cur.cap_limit} B per frame).</div>` : '';
+  const help = `<details class="hexhelp"><summary>ⓘ how to read this hex dump</summary><ul>
+    <li><b>Left column</b> (<span class="o">0000</span>, <span class="o">0010</span>…) is the <b>byte offset</b> inside the frame, in <b>hexadecimal</b> — <i>not</i> a line number. <span class="o">0010</span> = byte 16; each row is 16 bytes.</li>
+    <li><b>Middle</b> is every byte in <b>hexadecimal</b> (base 16): two hex digits = one byte (0–255). The top row <b>00 01 … 0f</b> numbers the column within each line.</li>
+    <li><b>Right</b> ("text") shows the same bytes as <b>ASCII</b> characters; a <b>.</b> means a byte that isn't a printable character.</li>
+    <li><b>Colour</b> marks which protocol layer a byte belongs to (see the legend above). <b>Hover</b> any byte to highlight its twin on the other side and read what it is.</li>
+  </ul></details>`;
   openModal(`Raw bytes <span class="muted" style="font-size:12px">· ${cur.caplen} B · frame #${cur.seq}</span>`,
-    `${trunc}${legend(sec)}<pre class="hex">${lines.join('\n')}</pre>`);
+    `${trunc}${legend(sec)}${help}<div class="hexcap" id="hexcap">Hover a byte to inspect it.</div><pre class="hexhdr">${hdr}</pre><pre class="hex" id="hexpre">${lines.join('\n')}</pre>`);
+  const pre = $('#hexpre'), cap = $('#hexcap');
+  if (!pre) return;
+  let lastI = -1;
+  const clear = () => { pre.querySelectorAll('.on').forEach(x => x.classList.remove('on')); };
+  pre.addEventListener('mouseover', ev => {
+    const el = ev.target.closest('[data-i]'); if (!el) return;
+    const i = +el.dataset.i; if (i === lastI) return; lastI = i;
+    clear(); pre.querySelectorAll(`[data-i="${i}"]`).forEach(x => x.classList.add('on'));
+    const c = parseInt(b[i], 16);
+    let extra = '';
+    if (l3 && /IPv4/.test(lname[i] || '') && i >= l3.off + 12 && i <= l3.off + 19)
+      extra = i <= l3.off + 15 ? ` · in the <b>source IP</b> ${ipAt(l3.off + 12)}` : ` · in the <b>destination IP</b> ${ipAt(l3.off + 16)}`;
+    cap.innerHTML = `offset <b>0x${i.toString(16).padStart(4, '0')}</b> (byte ${i}) · value <b>0x${b[i]}</b> = ${c} dec = '${c >= 32 && c < 127 ? e1(String.fromCharCode(c)) : '·'}' · <span style="color:${lvar(lcolor[i] || 1)}">L${lcolor[i] || '?'} ${esc(lname[i] || 'frame')}</span>${extra}`;
+  });
+  pre.addEventListener('mouseleave', () => { clear(); lastI = -1; cap.innerHTML = 'Hover a byte to inspect it.'; });
 }
 
 async function showPacket(seq) {
@@ -1524,9 +1591,21 @@ async function showPacket(seq) {
         `<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap"><span class="iconbtn" onclick="openMsg(${m.id})">⤢ whole message</span><a class="iconbtn" href="/api/httpmsg?id=${m.id}&raw=1" target="_blank" rel="noopener">↗ open body in a new tab</a>` +
         (m.req_id && m.response ? `<span class="iconbtn" onclick="openMsg(${m.req_id})">← its request</span>` : '') + `</div></div>`;
     }
-    const toolbar = `<div style="display:flex;gap:8px;margin:10px 0 0;flex-wrap:wrap"><span class="iconbtn" onclick="openOsi()">ⓘ OSI layers</span>` +
+    const toolbar = `<div style="display:flex;gap:8px;margin:10px 0 0;flex-wrap:wrap"><span class="iconbtn" onclick="openOsi()">▦ Layer map &amp; encapsulation</span>` +
       `<span class="iconbtn" onclick="openRaw()">⌗ Raw bytes (${p.caplen} B)</span>${cur.body ? '<span class="iconbtn" onclick="openBody()">⤢ view body</span>' : ''}</div>`;
-    $('#detail').innerHTML = sum + msg + toolbar + `<div class="layers">${p.layers.map(l => `<div class="layer" style="border-left:3px solid ${lvar(l.osi)}"><h3><span class="lb" style="--lc:${lvar(l.osi)}">L${l.osi}</span><span class="osi">${l.osi_name}</span><span>${esc(l.name)}</span></h3><dl class="kv">${l.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl></div>`).join('')}${payload}</div>`;
+    /* Each decoded layer card carries BOTH its real field values (source, destination,
+       TTL, ports…) and, folded behind an ⓘ, a plain-language note on what that layer
+       does — so the "what is L3?" reference lives together with the L3 data instead of
+       in a separate stack of tiles. */
+    const layerCard = l => {
+      const O = OSI[l.osi] || {};
+      const info = O.d ? `<span class="iconbtn osiq" style="margin-left:auto;font-size:11px" title="what this layer does">ⓘ what is L${l.osi}?</span>` : '';
+      const why = O.d ? `<div class="osiwhat" hidden><p>${esc(O.d)}</p>` +
+        (O.addr ? `<div class="meta"><div><span class="dim">Addressing:</span> ${esc(O.addr)}</div><div><span class="dim">Typical protocols:</span> ${esc(O.eg)}</div><div><span class="dim">In TCP/IP:</span> ${esc(O.tcp)} · unit: ${esc(O.pdu)}</div></div>` : '') + `</div>` : '';
+      return `<div class="layer" style="border-left:3px solid ${lvar(l.osi)}"><h3><span class="lb" style="--lc:${lvar(l.osi)}">L${l.osi}</span><span class="osi">${esc(l.osi_name)}</span><span>${esc(l.name)}</span>${info}</h3>` +
+        `<dl class="kv">${l.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>${why}</div>`;
+    };
+    $('#detail').innerHTML = sum + msg + toolbar + `<div class="layers">${p.layers.map(layerCard).join('')}${payload}</div>`;
   } catch (e) {
     $('#detail').innerHTML = '<div class="empty">That frame has already left the live buffer — only the most recent frames stay in the device\'s RAM.</div>' + recordCTA();
   }
@@ -1558,7 +1637,9 @@ async function startPcapCTA(t) {
 $('#detail').addEventListener('click', e => {
   const rec = e.target.closest('.pcapcta');
   if (rec) { startPcapCTA(rec.dataset.t); return; }
-  if (e.target.closest('[data-filesjump]')) { showTab('files', true); }
+  if (e.target.closest('[data-filesjump]')) { showTab('files', true); return; }
+  const q = e.target.closest('.osiq');
+  if (q) { const w = q.closest('.layer').querySelector('.osiwhat'); if (w) w.hidden = !w.hidden; }
 });
 
 /* one HTTP message reassembled from all its TCP segments */
@@ -1590,6 +1671,28 @@ async function openMsg(id) {
 $('#pk').addEventListener('click', e => { const tr = e.target.closest('tr[data-seq]'); if (tr) showPacket(+tr.dataset.seq); });
 $('#pkping').addEventListener('click', () => { showTab('network', true); $('#pingsec').scrollIntoView({behavior: 'smooth', block: 'center'}); $('#pinghost').focus(); });
 $('#pkfilter').addEventListener('input', renderPackets);
+$('#pkhelp').addEventListener('click', () => openModal('Capture filters &amp; columns', `
+  <h4 style="margin:0 0 4px">View buttons</h4>
+  <dl class="kv">
+    <dt>All</dt><dd style="text-align:left">every captured frame.</dd>
+    <dt>HTTP</dt><dd style="text-align:left">frames the device recognised as HTTP — the ones carrying a request/response line and headers.</dd>
+    <dt>HTTP + body</dt><dd style="text-align:left">only those HTTP frames that actually carry <b>body</b> bytes (the JSON / HTML / file payload), not bare headers, ACKs or control segments.</dd>
+    <dt>JSON</dt><dd style="text-align:left">frames whose payload is JSON.</dd>
+  </dl>
+  <h4 style="margin:12px 0 4px">"HTTP +" in the Protocol column</h4>
+  <p class="dim" style="font-size:12px;margin:0">A plain <b>HTTP</b> row is the first segment of a message. <b>HTTP +</b> (with a plus) is a <b>continuation</b> — a later TCP segment of the same message, reassembled with the first one. It is a different thing from the "HTTP + body" view button above.</p>
+  <h4 style="margin:12px 0 4px">Filter box</h4>
+  <p class="dim" style="font-size:12px;margin:0 0 6px">Type one or more terms separated by spaces; a row must match <b>all</b> of them. Plain text matches anywhere in the row. Or use a field query:</p>
+  <dl class="kv">
+    <dt>proto:tcp</dt><dd style="text-align:left">protocol contains "tcp"</dd>
+    <dt>src:192.168 / dst:…</dt><dd style="text-align:left">source / destination address</dd>
+    <dt>ip:10.0.0.5</dt><dd style="text-align:left">either address</dd>
+    <dt>port:443</dt><dd style="text-align:left">a :port on either side</dd>
+    <dt>dir:in / out / air</dt><dd style="text-align:left">direction</dd>
+    <dt>path:/api</dt><dd style="text-align:left">request path / info text</dd>
+    <dt>len&gt;100 len&lt;=60 len=54</dt><dd style="text-align:left">frame length test</dd>
+  </dl>
+  <p class="dim" style="font-size:12px;margin:8px 0 0">Example: <code>proto:tcp dst:192.168.1.10 len&gt;200</code></p>`));
 $('#rescan').addEventListener('click', () => fetch('/api/scan', {method: 'POST'}).then(aps));
 
 /* ---------- heat ramp shared by the waterfalls (same stops as the device) ---------- */
@@ -1821,7 +1924,12 @@ async function sdPollStatus() {
     if (document.activeElement !== $('#sdfpass')) $('#sdfpass').value = f.pass || '';
     if (document.activeElement !== $('#sdfport')) $('#sdfport').value = String(f.port || 21);
     pcapRender(s.pcap);
-  } catch (e) {}
+  } catch (e) {
+    /* /api/sd should answer 200 even with no card, so a throw here means the
+       request failed or the JSON didn't parse - surface it in the usage bar
+       instead of leaving it stuck on "checking…" forever. */
+    if (!sdStat || sdStat._err) { sdStat = {mounted: false, state: 'error', _err: String(e && e.message || e)}; renderStore(); }
+  }
 }
 
 async function sdLoad() {
@@ -2051,7 +2159,7 @@ function pcapRender(p) {
   else if (p.frames)
     info.innerHTML = `last file: ${esc(p.path)} (${humanSize(p.bytes)}, ${p.frames} frames)${drop} — open the folder above to download`;
   else
-    info.innerHTML = 'not recording — starts writing to <code>/captures/</code> while the sniffer runs';
+    info.innerHTML = 'not recording — writes a <code>.pcap</code> while the sniffer runs (SD card: <code>/captures/</code>, internal flash: the drive root)';
 }
 
 /* ---- Files tab: Internal flash / SD sub-tabs + storage usage graphic ---- */
@@ -2072,7 +2180,7 @@ function renderStore() {
     : storeBar('flash', 'Internal flash (SPIFFS)', 0, 0, false, 'reading…');
   const sd = sdStat && sdStat.mounted
     ? storeBar('sd', `SD card (${esc(sdStat.fs || 'FAT')})`, sdStat.total - sdStat.free, sdStat.total, true)
-    : storeBar('sd', 'SD card', 0, 0, false, sdStat ? (sdStat.state === 'no_card' ? 'no card' : sdStat.state) : 'checking…');
+    : storeBar('sd', 'SD card', 0, 0, false, sdStat ? (sdStat.state === 'no_card' ? 'no card' : sdStat.state === 'probing' ? 'probing…' : sdStat._err || sdStat.state) : 'checking…');
   el.innerHTML = fl + sd;
 }
 function setFilesSub(w) {
@@ -2081,6 +2189,7 @@ function setFilesSub(w) {
   $('#sdsec').style.display = w === 'sd' ? '' : 'none';
   document.querySelectorAll('#filesub button').forEach(b => b.classList.toggle('on', b.dataset.sub === w));
   renderStore();
+  if (w === 'sd') sdLoad();   /* opening the SD drive probes the card and refreshes its usage bar */
 }
 $('#filesub').addEventListener('click', e => { const b = e.target.closest('button[data-sub]'); if (b) setFilesSub(b.dataset.sub); });
 $('#storebars').addEventListener('click', e => { const r = e.target.closest('.storerow[data-sub]'); if (r) setFilesSub(r.dataset.sub); });
@@ -2163,13 +2272,89 @@ async function flashUpload(files) {
 $('#flpickbtn').addEventListener('click', () => $('#flpick').click());
 $('#flpick').addEventListener('change', e => { if (e.target.files.length) flashUpload([...e.target.files]); e.target.value = ''; });
 $('#flrefresh').addEventListener('click', () => flashLoad());
+/* plain-language note for each partition subtype (mirrors the on-device Files screen) */
+const PART_WHAT = {
+  app: "The firmware itself — this toolkit's compiled program; the chip boots from here.",
+  factory: "The firmware itself — the 'factory' slot flashed over USB; the chip boots from here.",
+  ota: "An over-the-air firmware update slot.",
+  nvs: "NVS = Non-Volatile Storage: a small key-value store for your settings — brightness, palette, saved Wi-Fi, FTP login, radar favourites and so on.",
+  nvskeys: "Encryption keys that protect the NVS store when flash encryption is enabled.",
+  otadata: "A tiny marker recording which firmware slot the chip should boot next (used for over-the-air updates).",
+  phy: "phy_init — factory radio calibration for the Wi-Fi / Bluetooth PHY (transmit power, frequency trim). Read once at every boot.",
+  coredump: "Reserved space for a crash dump: if the firmware panics, a snapshot of memory is written here so the fault can be analysed later.",
+  spiffs: "SPIFFS file system — the on-board ‘internal flash’ drive you browse on this tab (captures, the Rogue-AP portal, …). It stores files directly on the chip, no SD card needed.",
+  fat: "A FAT file system stored in the chip's own flash (not the SD card).",
+  data: "A reserved data region of the on-board flash."
+};
+const partWhat = p => PART_WHAT[p.sub] || PART_WHAT[p.type] || PART_WHAT.data;
+let partList = [], partCur = null, partOff = 0;
+/* render raw partition bytes as an offset / hex / text dump */
+function partDump(hex, baseOff) {
+  const b = hex.match(/../g) || [], e1 = c => c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '&' ? '&amp;' : c;
+  let out = '';
+  for (let i = 0; i < b.length; i += 16) {
+    let h = '', a = '';
+    for (let k = 0; k < 16; k++) {
+      if (i + k >= b.length) { h += '   '; continue; }
+      const c = parseInt(b[i + k], 16);
+      h += b[i + k] + (k === 7 ? '  ' : ' ');
+      a += c >= 32 && c < 127 ? e1(String.fromCharCode(c)) : '.';
+    }
+    out += `<span class="o">${(baseOff + i).toString(16).padStart(6, '0')}</span>  ${h} ${a}\n`;
+  }
+  return out;
+}
+async function partShowHex(reset) {
+  const box = $('#parthex'); if (!box || !partCur) return;
+  if (reset) partOff = 0;
+  try {
+    const r = await get(`/api/flash/part/read?label=${encodeURIComponent(partCur.label)}&off=${partOff}&len=256`);
+    if (reset) box.innerHTML = '';
+    box.insertAdjacentHTML('beforeend', partDump(r.hex, r.off));
+    partOff = r.off + r.len;
+    const more = $('#partmore');
+    if (more) { more.style.display = partOff < r.size ? '' : 'none'; more.textContent = `load next 256 B (at 0x${partOff.toString(16)})`; }
+    const at = $('#partat'); if (at) at.textContent = `0x0 – 0x${(partOff - 1).toString(16)} of 0x${r.size.toString(16)} shown`;
+  } catch (e) { box.textContent = 'read failed: ' + e.message; }
+}
+async function partErase() {
+  if (!confirm(`Format / erase the “${partCur.label}” partition?\n\nThis permanently wipes everything in it and cannot be undone.`)) return;
+  try {
+    const r = await post('/api/flash/part/erase?label=' + encodeURIComponent(partCur.label));
+    toast(`${partCur.label}: ${r.msg || 'done'}`);
+    flashLoad();            /* usage bars may have changed */
+    partShowHex(true);
+  } catch (e) { alert('Format failed: ' + e.message); }
+}
+function openPartDetail(p) {
+  partCur = p; partOff = 0;
+  const sz = n => n >= 1048576 ? (n / 1048576).toFixed(n % 1048576 ? 1 : 0) + ' MB' : (n / 1024).toFixed(0) + ' KB';
+  const fmtBtn = p.type === 'app'
+    ? `<span class="dim" style="font-size:12px">The firmware itself can't be formatted from here.</span>`
+    : p.sub === 'nvs'
+      ? `<span class="dim" style="font-size:12px">The live settings store is protected — use a factory reset to clear it.</span>`
+      : `<button class="danger" id="partfmt">■ Format / erase…</button>`;
+  openModal(`Partition <code>${esc(p.label)}</code>`,
+    `<p style="margin:0 0 8px">${esc(partWhat(p))}</p>
+     <p class="dim" style="font-size:12px;margin:0 0 10px">This is a region of the chip's internal flash — <b>not a file</b>. Type ${esc(p.type)}/${esc(p.sub)} · ${sz(p.size)} · starts at 0x${p.addr.toString(16)}.</p>
+     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">${fmtBtn}<span class="dim" id="partat" style="font-size:12px;margin-left:auto"></span></div>
+     <div class="dim" style="font-size:12px;margin-bottom:2px">Raw bytes — left: offset (hex) · middle: each byte (hex) · right: text:</div>
+     <pre class="hex" id="parthex" style="max-height:46vh">reading…</pre>
+     <div style="margin-top:6px"><button id="partmore" style="display:none"></button></div>`, 'part');
+  const fb = $('#partfmt'); if (fb) fb.addEventListener('click', partErase);
+  const mb = $('#partmore'); if (mb) mb.addEventListener('click', () => partShowHex(false));
+  partShowHex(true);
+}
 $('#flparts').addEventListener('click', async () => {
   try {
     const d = await get('/api/flash/parts');
-    const hex = n => '0x' + n.toString(16).padStart(6, '0');
+    const hexa = n => '0x' + n.toString(16).padStart(6, '0');
     const sz = n => n >= 1048576 ? (n / 1048576).toFixed(n % 1048576 ? 1 : 0) + 'M' : (n / 1024).toFixed(0) + 'K';
-    const rows = d.parts.map(p => `<tr><td><code>${esc(p.label)}</code></td><td>${p.type}/${p.sub}</td><td class="num">${sz(p.size)}</td><td class="dim">${hex(p.addr)}</td></tr>`).join('');
-    openModal('Flash partition table', `<p class="dim" style="font-size:12px">Flash chip: ${(d.chip / 1048576).toFixed(0)} MB</p><div class="table"><table><thead><tr><th>Name</th><th>Type/sub</th><th class="num">Size</th><th>Offset</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+    partList = d.parts;
+    const rows = d.parts.map((p, i) => `<tr class="partrow" data-pi="${i}" style="cursor:pointer"><td><code>${esc(p.label)}</code></td><td>${esc(p.type)}/${esc(p.sub)}</td><td class="num">${sz(p.size)}</td><td class="dim">${hexa(p.addr)}</td></tr>`).join('');
+    openModal('Flash partition table', `<p class="dim" style="font-size:12px">Flash chip: ${(d.chip / 1048576).toFixed(0)} MB · tap a row to read its bytes or format it</p><div class="table"><table><thead><tr><th>Name</th><th>Type/sub</th><th class="num">Size</th><th>Offset</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+    const tb = $('#mbody').querySelector('tbody');
+    if (tb) tb.addEventListener('click', e => { const r = e.target.closest('.partrow'); if (r) openPartDetail(partList[+r.dataset.pi]); });
   } catch (e) { alert('Could not read partitions: ' + e.message); }
 });
 

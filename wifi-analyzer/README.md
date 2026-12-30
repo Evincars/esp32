@@ -20,7 +20,10 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   - *802.11* mode: monitor mode on one channel (beacons, probes, deauth, data, WPA handshakes). Other stations'
     data is encrypted on WPA networks, so it decodes up to the 802.11 header.
   - Tap a frame for a Wireshark-style breakdown by OSI layer (L1 radio/link, L2 Ethernet/802.11/LLC, L3 IPv4/IPv6/ARP/ICMP,
-    L4 TCP/UDP, L6 TLS with SNI/ALPN, L7 DNS/mDNS/NBNS/LLMNR/DHCP/HTTP/SSDP/NTP/MQTT/QUIC/SSH) and a hex dump.
+    L4 TCP/UDP, L6 TLS with SNI/ALPN, L7 DNS/mDNS/NBNS/LLMNR/DHCP/HTTP/SSDP/NTP/MQTT/QUIC/SSH). On the web each decoded
+    layer card folds in a plain-language "what is L3?" note next to its real values, and the hex dump has a column
+    header, colours bytes by layer, cross-highlights the hex and text sides as you hover, and decodes the IPv4
+    addresses live. The web Capture table also takes field filters (`proto:` `src:` `dst:` `ip:` `port:` `dir:` `len>…`).
     For cleartext HTTP it also shows a browser-devtools-style view: the start line, the request or response
     headers as key/value rows, and the body with JSON pretty-printed (XML/text shown as-is). TLS is only
     labelled when a real TLS record is present, not merely because the port is 443. Up to 1 KB per frame is
@@ -138,7 +141,11 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   Each drive lists its files with a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads
   use a plain `POST` body so very large files (gigabytes on a 256 GB card) stream through without ever living in RAM.
   The on-device **Files** screen shows the same two drives, and at the internal-flash root the partition table with
-  a flash map; tap a partition for a plain-language explanation (what NVS, phy_init, factory, storage... are for).
+  a flash map; tap a partition for a plain-language explanation (what NVS, phy_init, factory, storage... are for)
+  plus a read-only hex peek at its first bytes. On the web the partition table is tappable too: it reads any
+  partition's raw bytes as a paged hex dump, and can **format** a data partition (SPIFFS is reformatted, others
+  are erased; the firmware and the live `nvs` settings store are protected). The on-board SPIFFS `storage`
+  partition is **8 MB** (`partitions.csv`), leaving the 6 MB `factory` app slot untouched.
 - **Web server** - HTTP dashboard on port 80 (QR code on the device) for any phone/PC on the same network: system
   metrics with a history chart, Wi-Fi details, AP table, LAN hosts, port scan results and a live packet list with
   per-layer detail. Read-only, plus a "Rescan" button. Optionally started at boot.

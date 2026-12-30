@@ -197,18 +197,29 @@ bool sniffer_pcap_start(void)
         strlcpy(s_pcap.last_err, "internal flash not mounted", sizeof(s_pcap.last_err));
         return false;
     }
-    /* Create a capture folder; we never fail the start on mkdir errors because
-       the folder may already exist (EEXIST). */
-    char dir[64];
-    snprintf(dir, sizeof(dir), "%s/captures", root);
-    mkdir(dir, 0755);
     time_t now = time(nullptr);
     struct tm tm;
     localtime_r(&now, &tm);
     char name[160];
-    snprintf(name, sizeof(name), "%s/captures/%04d%02d%02d-%02d%02d%02d-%s.pcap", root,
-             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
-             s_mode == SNIFF_MODE_LAN ? "lan" : "air");
+    const char *modestr = s_mode == SNIFF_MODE_LAN ? "lan" : "air";
+    if (flash) {
+        /* SPIFFS is a FLAT filesystem with a 32-char object-name limit
+           (CONFIG_SPIFFS_OBJ_NAME_LEN), and the "/flash" base path is stripped
+           before SPIFFS sees the name. A "/captures/YYYYMMDD-HHMMSS-lan.pcap"
+           name is 34 chars once the base is gone, so fopen() fails with
+           ENAMETOOLONG - which the old code mis-reported as "flash full". Use a
+           short, unique, subdir-free name that fits: /cap-MMDD-HHMMSS-x.pcap. */
+        snprintf(name, sizeof(name), "%s/cap-%02d%02d-%02d%02d%02d-%c.pcap", root,
+                 tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, modestr[0]);
+    } else {
+        /* SD card is FAT: long names and a tidy captures/ subfolder are fine.
+           mkdir may fail with EEXIST, which we ignore. */
+        char dir[64];
+        snprintf(dir, sizeof(dir), "%s/captures", root);
+        mkdir(dir, 0755);
+        snprintf(name, sizeof(name), "%s/captures/%04d%02d%02d-%02d%02d%02d-%s.pcap", root,
+                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, modestr);
+    }
     FILE *f = fopen(name, "wb");
     if (!f) {
         strlcpy(s_pcap.last_err, flash ? "fopen failed (flash full?)" : "fopen failed (SD not mounted?)",

@@ -131,15 +131,27 @@ static const char *part_explain(const esp_partition_t *p)
 static void on_part_row(lv_event_t *e)
 {
     const esp_partition_t *p = (const esp_partition_t *)lv_event_get_user_data(e);
-    static char body[600];
+    static char body[900];
     char sz[16];
     fmt_part_size(sz, sizeof(sz), p->size);
-    snprintf(body, sizeof(body),
+    int n = snprintf(body, sizeof(body),
              "%s\n\n%s\n\nThis is a region of the chip's internal flash memory, not a file.\n\n"
              "Type: %s / %s\nSize: %s (%lu bytes)\nStart: 0x%06lx\nEnd: 0x%06lx\nEncrypted: %s%s",
              part_explain(p), part_role(p), p->type == ESP_PARTITION_TYPE_APP ? "app" : "data", subtype_name(p), sz,
              (unsigned long)p->size, (unsigned long)p->address, (unsigned long)(p->address + p->size - 1),
              p->encrypted ? "yes" : "no", p->readonly ? "\nRead-only" : "");
+    /* Read-only peek at the first bytes so you can see what's actually stored
+       (8 bytes per line keeps each line inside the screen width). Reading never
+       changes anything; formatting a partition is offered in the web Files tab. */
+    uint8_t buf[64];
+    uint32_t rl = p->size < sizeof(buf) ? (uint32_t)p->size : (uint32_t)sizeof(buf);
+    if (n > 0 && n < (int)sizeof(body) && esp_partition_read(p, 0, buf, rl) == ESP_OK) {
+        n += snprintf(body + n, sizeof(body) - n, "\n\nFirst %u bytes (hex):", (unsigned)rl);
+        for (uint32_t i = 0; i < rl && n > 0 && n < (int)sizeof(body) - 4; i++)
+            n += snprintf(body + n, sizeof(body) - n, "%s%02x", (i % 8 == 0) ? "\n" : " ", buf[i]);
+        if (n > 0 && n < (int)sizeof(body))
+            snprintf(body + n, sizeof(body) - n, "\n\nTo read more or format it, open the web Files tab.");
+    }
     static char title[24];
     strlcpy(title, p->label, sizeof(title));
     ui_info(title, body);

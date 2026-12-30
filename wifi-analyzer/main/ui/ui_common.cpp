@@ -611,7 +611,9 @@ lv_obj_t *ui_sheet(lv_obj_t *on, const char *title, lv_obj_t **title_out)
     lv_obj_set_style_bg_color(x, ui_col_neutral(2), LV_STATE_PRESSED);
     lv_obj_set_ext_click_area(x, 6);
     lv_obj_add_event_cb(x, on_sheet_close, LV_EVENT_CLICKED, nullptr);
-    icon_center(ui_label(x, &lv_font_montserrat_10, UI_COL_TEXT_DIM, LV_SYMBOL_CLOSE));
+    lv_obj_t *xl = ui_label(x, &lv_font_montserrat_10, UI_COL_TEXT_DIM, LV_SYMBOL_CLOSE);
+    icon_center(xl);
+    lv_obj_set_style_translate_x(xl, 1, 0); /* nudge the X glyph 1 px right onto centre */
 
     lv_obj_t *body = lv_obj_create(sh);
     lv_obj_remove_style_all(body);
@@ -811,7 +813,9 @@ void ui_dialog_add_close(lv_obj_t *mb)
     lv_obj_set_style_bg_color(x, ui_col_neutral(2), LV_STATE_PRESSED);
     lv_obj_set_ext_click_area(x, 6);
     lv_obj_add_event_cb(x, on_dialog_x, LV_EVENT_CLICKED, mb);
-    icon_center(ui_label(x, &lv_font_montserrat_10, UI_COL_TEXT_DIM, LV_SYMBOL_CLOSE));
+    lv_obj_t *xl = ui_label(x, &lv_font_montserrat_10, UI_COL_TEXT_DIM, LV_SYMBOL_CLOSE);
+    icon_center(xl);
+    lv_obj_set_style_translate_x(xl, 1, 0); /* the X glyph's bearing sits ~1 px left of centre */
 }
 
 lv_obj_t *ui_dialog_button(lv_obj_t *mb, const char *text, ui_btn_kind_t kind)

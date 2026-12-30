@@ -24,6 +24,9 @@
 #include "esp_timer.h"
 #include "esp_http_server.h"
 #include "esp_partition.h"
+#include "esp_ota_ops.h"
+#include "esp_spiffs.h"
+#include "nvs_flash.h"
 #include "flashfs.h"
 #include "acinfo.h"
 #include "flights.h"
@@ -1593,6 +1596,75 @@ static esp_err_t h_flash_parts(httpd_req_t *req)
     return j.finish();
 }
 
+/* GET /api/flash/part/read?label=X&off=N&len=M - a READ-ONLY hex preview of a
+   partition's raw bytes (max 512 B per call). Lets NVS / phy_init / coredump /
+   factory etc. be inspected from the browser; reading never changes anything. */
+static esp_err_t h_flash_part_read(httpd_req_t *req)
+{
+    note_client(req);
+    char label[24] = "";
+    query_str(req, "label", label, sizeof(label));
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, label);
+    if (!p) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"no such partition\"}");
+    uint32_t off = query_u32(req, "off", 0);
+    uint32_t len = query_u32(req, "len", 256);
+    if (off >= p->size) off = 0;
+    if (len < 1) len = 1;
+    if (len > 512) len = 512;
+    if (off + len > p->size) len = p->size - off;
+    static uint8_t buf[512];
+    if (esp_partition_read(p, off, buf, len) != ESP_OK)
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"partition read failed\"}");
+    static const char HEX[] = "0123456789abcdef";
+    static char line[512 * 2 + 1];
+    for (uint32_t i = 0; i < len; i++) { line[i * 2] = HEX[buf[i] >> 4]; line[i * 2 + 1] = HEX[buf[i] & 0xf]; }
+    line[len * 2] = 0;
+    Json j(req);
+    j.fmt("{\"ok\":true,\"off\":%lu,\"len\":%lu,\"size\":%lu,\"hex\":\"",
+          (unsigned long)off, (unsigned long)len, (unsigned long)p->size);
+    j.raw(line);
+    j.raw("\"}");
+    return j.finish();
+}
+
+/* POST /api/flash/part/erase?label=X - format / erase a DATA partition. App
+   (firmware) partitions and the running partition are refused. The live settings
+   store 'nvs' is refused too, because wiping it under the running firmware would
+   destabilise it (use a factory reset / re-flash for that). SPIFFS is cleanly
+   reformatted; everything else is raw-erased (read only at boot, so this is safe
+   live - phy_init recalibrates, otadata re-selects the factory app, next boot). */
+static esp_err_t h_flash_part_erase(httpd_req_t *req)
+{
+    note_client(req);
+    char label[24] = "";
+    query_str(req, "label", label, sizeof(label));
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, label);
+    if (!p) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"no such partition\"}");
+    if (p->type == ESP_PARTITION_TYPE_APP)
+        return send_json(req, "403 Forbidden", "{\"ok\":false,\"error\":\"refusing to erase a firmware (app) partition - that is the program itself\"}");
+    if (p == esp_ota_get_running_partition())
+        return send_json(req, "403 Forbidden", "{\"ok\":false,\"error\":\"refusing to erase the running partition\"}");
+    if (p->subtype == ESP_PARTITION_SUBTYPE_DATA_NVS && !strcmp(p->label, "nvs"))
+        return send_json(req, "403 Forbidden",
+                         "{\"ok\":false,\"error\":\"the 'nvs' settings store is in use by the running firmware; wiping it live would break it. Use a factory reset or re-flash to clear settings.\"}");
+    esp_err_t e;
+    const char *note = "erased";
+    if (p->subtype == ESP_PARTITION_SUBTYPE_DATA_SPIFFS) {
+        e = esp_spiffs_format(p->label);   /* unmounts, formats, remounts if it was mounted */
+        note = "formatted - the drive is now empty";
+    } else {
+        e = esp_partition_erase_range(p, 0, p->size);
+        if (p->subtype == ESP_PARTITION_SUBTYPE_DATA_PHY) note = "erased - the radio recalibrates on the next boot";
+    }
+    Json j(req);
+    j.fmt("{\"ok\":%s,", e == ESP_OK ? "true" : "false");
+    j.key("label"); j.str(p->label); j.raw(",");
+    j.key(e == ESP_OK ? "msg" : "error"); j.str(e == ESP_OK ? note : esp_err_to_name(e));
+    j.raw("}");
+    if (e != ESP_OK) httpd_resp_set_status(req, "500 Internal Server Error");
+    return j.finish();
+}
+
 /* ---------------- unified feature control ---------------- */
 
 static esp_err_t ctl_result(httpd_req_t *req, bool ok, const char *err)
@@ -2420,6 +2492,8 @@ bool web_server_start(void)
         {"/api/flash/upload", HTTP_POST, h_flash_upload, nullptr},
         {"/api/flash/op", HTTP_POST, h_flash_op, nullptr},
         {"/api/flash/parts", HTTP_GET, h_flash_parts, nullptr},
+        {"/api/flash/part/read", HTTP_GET, h_flash_part_read, nullptr},
+        {"/api/flash/part/erase", HTTP_POST, h_flash_part_erase, nullptr},
         {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},
         {"/api/ftp/log", HTTP_GET, h_ftp_log, nullptr},
         {"/api/ctl", HTTP_POST, h_ctl, nullptr},
