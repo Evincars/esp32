@@ -25,10 +25,13 @@
 #include "esp_http_server.h"
 #include "esp_partition.h"
 #include "esp_ota_ops.h"
-#include "esp_spiffs.h"
+#include "esp_bootloader_desc.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "flashfs.h"
+#include "flashmap.h"
+#include "fsops.h"
+#include "cli.h"
 #include "acinfo.h"
 #include "flights.h"
 #include "maptiles.h"
@@ -62,6 +65,10 @@
 #include "wifi_mgr.h"
 
 static const char *TAG = "web";
+
+/* files moved through the dashboard itself (HTTP) - independent of the FTP server */
+static uint64_t s_http_up, s_http_down;
+static uint32_t s_http_files;
 
 extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[] asm("_binary_index_html_end");
@@ -433,7 +440,9 @@ static esp_err_t h_status(httpd_req_t *req)
     j.fmt("\"sniffer\":{\"running\":%s,\"total\":%lu,\"paused\":%s},", sniffer_running() ? "true" : "false",
           (unsigned long)sns.total, sns.paused ? "true" : "false");
 
-    j.fmt("\"web\":{\"requests\":%lu,\"port\":80,\"running\":true}}", (unsigned long)s_requests);
+    j.fmt("\"web\":{\"requests\":%lu,\"port\":80,\"running\":true,\"autostart\":%s,\"up\":%llu,\"down\":%llu,\"files\":%lu}}",
+          (unsigned long)s_requests, g_settings.web_autostart ? "true" : "false", (unsigned long long)s_http_up,
+          (unsigned long long)s_http_down, (unsigned long)s_http_files);
     return j.finish();
 }
 
@@ -1247,6 +1256,7 @@ static esp_err_t h_sd_download(httpd_req_t *req)
     size_t r;
     while ((r = fread(buf, 1, bufsz, f)) > 0) {
         if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) break; /* client closed */
+        s_http_down += r;
     }
     fclose(f);
     sdcard_io_unlock();
@@ -1296,6 +1306,7 @@ static esp_err_t h_sd_upload(httpd_req_t *req)
             err_status = "507 Insufficient Storage"; err_body = "{\"ok\":false,\"error\":\"write failed (card full?)\"}"; break;
         }
         remaining -= r;
+        s_http_up += r;
     }
     if (err_status) {
         fclose(f);
@@ -1314,6 +1325,7 @@ static esp_err_t h_sd_upload(httpd_req_t *req)
     sdcard_io_unlock();
     {
         const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
+        s_http_files++;
         sd_log("HTTP upload OK: %s (%llu B)", name, (unsigned long long)total);
     }
     char body[128];
@@ -1331,40 +1343,49 @@ static esp_err_t h_sd_cancel(httpd_req_t *req)
     return send_json(req, nullptr, "{\"ok\":true}");
 }
 
-static esp_err_t h_sd_op(httpd_req_t *req)
+/* delete / mkdir / rename, the same for both drives:
+   ?op=delete&path=X[&rec=1]  |  ?op=mkdir&path=X  |  ?op=rename&path=X&to=Y
+   A folder that is not empty is only deleted with rec=1. */
+static esp_err_t vol_op(httpd_req_t *req, const char *mount)
 {
-    note_client(req);
-    if (!sd_check_mounted(req)) return ESP_OK;
     char op[16] = "", path[256] = "", path2[256] = "";
     query_str(req, "op", op, sizeof(op));
     query_str(req, "path", path, sizeof(path));
     query_str(req, "to", path2, sizeof(path2));
-    char disk[300];
-    sd_resolve(path, disk, sizeof(disk), nullptr, 0);
-    const char *nm = strrchr(path, '/'); nm = nm ? nm + 1 : path;
+    char disk[300], virt[256];
+    vol_resolve(mount, path, disk, sizeof(disk), virt, sizeof(virt));
+    const char *drive = !strcmp(mount, FLASHFS_MOUNT) ? "flash" : "SD";
+    const char *nm = strrchr(virt, '/') + 1;
+    if (!nm[0]) return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"that is the drive itself\"}");
+    int rc;
+    const char *err;
     if (!strcmp(op, "delete")) {
         struct stat st;
         if (stat(disk, &st) != 0) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not found\"}");
-        int rc = S_ISDIR(st.st_mode) ? rmdir(disk) : unlink(disk);
-        sd_log("delete %s: %s", nm, rc == 0 ? "ok" : "failed");
-        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
-                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"delete failed\"}");
-    }
-    if (!strcmp(op, "mkdir")) {
-        int rc = mkdir(disk, 0755);
-        sd_log("mkdir %s: %s", nm, rc == 0 ? "ok" : "failed");
-        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
-                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"mkdir failed (exists?)\"}");
-    }
-    if (!strcmp(op, "rename")) {
+        bool dir = S_ISDIR(st.st_mode);
+        rc = dir ? (query_u32(req, "rec", 0) ? fs_remove_tree(disk) : rmdir(disk)) : unlink(disk);
+        err = dir ? "{\"ok\":false,\"error\":\"folder not deleted (not empty, or a file in it is open)\"}"
+                  : "{\"ok\":false,\"error\":\"delete failed (is the file open?)\"}";
+    } else if (!strcmp(op, "mkdir")) {
+        rc = mkdir(disk, 0755);
+        err = "{\"ok\":false,\"error\":\"mkdir failed (exists already?)\"}";
+    } else if (!strcmp(op, "rename")) {
         char disk2[300];
-        sd_resolve(path2, disk2, sizeof(disk2), nullptr, 0);
-        int rc = rename(disk, disk2);
-        sd_log("rename %s: %s", nm, rc == 0 ? "ok" : "failed");
-        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
-                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"rename failed\"}");
+        vol_resolve(mount, path2, disk2, sizeof(disk2), nullptr, 0);
+        rc = rename(disk, disk2);
+        err = "{\"ok\":false,\"error\":\"rename failed\"}";
+    } else {
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be delete, mkdir or rename\"}");
     }
-    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be delete, mkdir or rename\"}");
+    sd_log("%s %s %s: %s", drive, op, nm, rc == 0 ? "ok" : "failed");
+    return send_json(req, rc == 0 ? nullptr : "409 Conflict", rc == 0 ? "{\"ok\":true}" : err);
+}
+
+static esp_err_t h_sd_op(httpd_req_t *req)
+{
+    note_client(req);
+    if (!sd_check_mounted(req)) return ESP_OK;
+    return vol_op(req, SDCARD_MOUNT);
 }
 
 /* GET /api/ftp/log?since=N returns the recent server events, newest first.
@@ -1421,7 +1442,7 @@ static esp_err_t h_ftp_op(httpd_req_t *req)
     return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be start, stop or creds\"}");
 }
 
-/* ---------------- internal-flash (SPIFFS) file browser ---------------- */
+/* ---------------- internal-flash (LittleFS) file browser ---------------- */
 
 /* content type from extension, so the file viewer renders text/HTML/images inline */
 static const char *web_mime(const char *path)
@@ -1512,8 +1533,10 @@ static esp_err_t h_flash_file(httpd_req_t *req)
     char *buf = (char *)malloc(2048);
     if (!buf) { fclose(f); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}"); }
     size_t r;
-    while ((r = fread(buf, 1, 2048, f)) > 0)
+    while ((r = fread(buf, 1, 2048, f)) > 0) {
         if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) break;
+        s_http_down += r;
+    }
     free(buf);
     fclose(f);
     httpd_resp_send_chunk(req, nullptr, 0);
@@ -1531,7 +1554,7 @@ static esp_err_t h_flash_upload(httpd_req_t *req)
     vol_resolve(FLASHFS_MOUNT, path, disk, sizeof(disk), nullptr, 0);
     FILE *f = fopen(disk, "wb");
     if (!f) return send_json(req, "500 Internal Server Error",
-                             "{\"ok\":false,\"error\":\"cannot create file (name too long? SPIFFS limit is 31 chars)\"}");
+                             "{\"ok\":false,\"error\":\"cannot create file (does the folder exist? is the flash full?)\"}");
     char *buf = (char *)malloc(2048);
     if (!buf) { fclose(f); unlink(disk); return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}"); }
     size_t remaining = req->content_len, total = remaining;
@@ -1548,16 +1571,18 @@ static esp_err_t h_flash_upload(httpd_req_t *req)
             err_status = "507 Insufficient Storage"; err_body = "{\"ok\":false,\"error\":\"write failed (flash full?)\"}"; break;
         }
         remaining -= r;
+        s_http_up += r;
     }
     free(buf);
     const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
     if (err_status) {
         fclose(f); unlink(disk);
-        sd_log("flash upload FAILED: %s [%s]", name, err_status);
+        sd_log("HTTP upload FAILED (flash): %s [%s]", name, err_status);
         return send_json(req, err_status, err_body);
     }
     fflush(f); fsync(fileno(f)); fclose(f);
-    sd_log("flash upload OK: %s (%llu B)", name, (unsigned long long)total);
+    s_http_files++;
+    sd_log("HTTP upload OK (flash): %s (%llu B)", name, (unsigned long long)total);
     char body[128];
     snprintf(body, sizeof(body), "{\"ok\":true,\"bytes\":%llu}", (unsigned long long)total);
     return send_json(req, nullptr, body);
@@ -1567,71 +1592,28 @@ static esp_err_t h_flash_op(httpd_req_t *req)
 {
     note_client(req);
     if (!flash_check(req)) return ESP_OK;
-    char op[16] = "", path[256] = "", path2[256] = "";
-    query_str(req, "op", op, sizeof(op));
-    query_str(req, "path", path, sizeof(path));
-    query_str(req, "to", path2, sizeof(path2));
-    char disk[300];
-    vol_resolve(FLASHFS_MOUNT, path, disk, sizeof(disk), nullptr, 0);
-    const char *nm = strrchr(path, '/'); nm = nm ? nm + 1 : path;
-    if (!strcmp(op, "delete")) {
-        struct stat st;
-        if (stat(disk, &st) != 0) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"not found\"}");
-        int rc = S_ISDIR(st.st_mode) ? rmdir(disk) : unlink(disk);
-        sd_log("flash delete %s: %s", nm, rc == 0 ? "ok" : "failed");
-        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
-                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"delete failed\"}");
-    }
-    if (!strcmp(op, "rename")) {
-        char disk2[300];
-        vol_resolve(FLASHFS_MOUNT, path2, disk2, sizeof(disk2), nullptr, 0);
-        int rc = rename(disk, disk2);
-        sd_log("flash rename %s: %s", nm, rc == 0 ? "ok" : "failed");
-        return send_json(req, rc == 0 ? nullptr : "409 Conflict",
-                         rc == 0 ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"rename failed\"}");
-    }
-    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"op must be delete or rename (SPIFFS has no folders)\"}");
+    return vol_op(req, FLASHFS_MOUNT);
 }
 
-/* GET /api/flash/parts - the internal-flash partition map, same layout the
-   on-device Files screen and the flasher print (name / type / subtype / size @ offset). */
+/* GET /api/flash/parts - the whole flash chip region by region: bootloader,
+   partition table and every partition, with the occupied bytes where known
+   ("used" is -1 otherwise). */
 static esp_err_t h_flash_parts(httpd_req_t *req)
 {
     note_client(req);
+    flash_region_t r[FLASHMAP_MAX];
     uint32_t chip = 0;
-    esp_flash_get_size(nullptr, &chip);
+    int n = flashmap_list(r, FLASHMAP_MAX, &chip, true);
+    const esp_partition_t *running = esp_ota_get_running_partition();
     Json j(req);
     j.fmt("{\"chip\":%lu,\"parts\":[", (unsigned long)chip);
-    esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, nullptr);
-    bool first = true;
-    while (it) {
-        const esp_partition_t *p = esp_partition_get(it);
-        const char *sub = "data";
-        if (p->type == ESP_PARTITION_TYPE_APP) {
-            sub = p->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY ? "factory"
-                : (p->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN && p->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX) ? "ota"
-                : p->subtype == ESP_PARTITION_SUBTYPE_APP_TEST ? "test" : "app";
-        } else {
-            switch (p->subtype) {
-            case ESP_PARTITION_SUBTYPE_DATA_OTA: sub = "otadata"; break;
-            case ESP_PARTITION_SUBTYPE_DATA_PHY: sub = "phy"; break;
-            case ESP_PARTITION_SUBTYPE_DATA_NVS: sub = "nvs"; break;
-            case ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS: sub = "nvskeys"; break;
-            case ESP_PARTITION_SUBTYPE_DATA_COREDUMP: sub = "coredump"; break;
-            case ESP_PARTITION_SUBTYPE_DATA_SPIFFS: sub = "spiffs"; break;
-            case ESP_PARTITION_SUBTYPE_DATA_FAT: sub = "fat"; break;
-            default: sub = "data"; break;
-            }
-        }
-        if (!first) j.raw(",");
-        first = false;
-        j.raw("{"); j.kv_str("label", p->label);
-        j.fmt(",\"type\":\"%s\",\"sub\":\"%s\",\"size\":%lu,\"addr\":%lu}",
-              p->type == ESP_PARTITION_TYPE_APP ? "app" : "data", sub,
-              (unsigned long)p->size, (unsigned long)p->address);
-        it = esp_partition_next(it);
+    for (int i = 0; i < n; i++) {
+        j.raw(i ? ",{" : "{");
+        j.kv_strz("label", r[i].label, sizeof(r[i].label));
+        j.fmt(",\"type\":\"%s\",\"sub\":\"%s\",\"size\":%lu,\"addr\":%lu", r[i].type, r[i].sub,
+              (unsigned long)r[i].size, (unsigned long)r[i].addr);
+        j.fmt(",\"used\":%lld,\"running\":%s}", (long long)r[i].used, r[i].p && r[i].p == running ? "true" : "false");
     }
-    if (it) esp_partition_iterator_release(it);
     j.raw("]}");
     return j.finish();
 }
@@ -1644,16 +1626,18 @@ static esp_err_t h_flash_part_read(httpd_req_t *req)
     note_client(req);
     char label[24] = "";
     query_str(req, "label", label, sizeof(label));
-    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, label);
-    if (!p) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"no such partition\"}");
+    flash_region_t rg;
+    if (!flashmap_find(label, &rg)) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"no such partition\"}");
     uint32_t off = query_u32(req, "off", 0);
     uint32_t len = query_u32(req, "len", 256);
-    if (off >= p->size) off = 0;
+    if (off >= rg.size) off = 0;
     if (len < 1) len = 1;
     if (len > 512) len = 512;
-    if (off + len > p->size) len = p->size - off;
+    if (off + len > rg.size) len = rg.size - off;
     static uint8_t buf[512];
-    if (esp_partition_read(p, off, buf, len) != ESP_OK)
+    /* the bootloader and the partition table lie outside every partition */
+    esp_err_t re = rg.p ? esp_partition_read(rg.p, off, buf, len) : esp_flash_read(nullptr, buf, rg.addr + off, len);
+    if (re != ESP_OK)
         return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"partition read failed\"}");
     static const char HEX[] = "0123456789abcdef";
     static char line[512 * 2 + 1];
@@ -1661,7 +1645,7 @@ static esp_err_t h_flash_part_read(httpd_req_t *req)
     line[len * 2] = 0;
     Json j(req);
     j.fmt("{\"ok\":true,\"off\":%lu,\"len\":%lu,\"size\":%lu,\"hex\":\"",
-          (unsigned long)off, (unsigned long)len, (unsigned long)p->size);
+          (unsigned long)off, (unsigned long)len, (unsigned long)rg.size);
     j.raw(line);
     j.raw("\"}");
     return j.finish();
@@ -1670,7 +1654,8 @@ static esp_err_t h_flash_part_read(httpd_req_t *req)
 /* POST /api/flash/part/erase?label=X - format / erase a DATA partition. App
    (firmware) partitions and the running partition are refused. The live settings
    store 'nvs' is refused too, because wiping it under the running firmware would
-   destabilise it (use a factory reset / re-flash for that). SPIFFS is cleanly
+   destabilise it (use a factory reset / re-flash for that). The bootloader and the
+   partition table are not partitions, so they are refused too. "storage" is cleanly
    reformatted; everything else is raw-erased (read only at boot, so this is safe
    live - phy_init recalibrates, otadata re-selects the factory app, next boot). */
 static esp_err_t h_flash_part_erase(httpd_req_t *req)
@@ -1678,6 +1663,9 @@ static esp_err_t h_flash_part_erase(httpd_req_t *req)
     note_client(req);
     char label[24] = "";
     query_str(req, "label", label, sizeof(label));
+    flash_region_t rg;
+    if (flashmap_find(label, &rg) && !rg.p)
+        return send_json(req, "403 Forbidden", "{\"ok\":false,\"error\":\"refusing: without the bootloader and the partition table the board cannot start\"}");
     const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, label);
     if (!p) return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"no such partition\"}");
     if (p->type == ESP_PARTITION_TYPE_APP)
@@ -1689,8 +1677,12 @@ static esp_err_t h_flash_part_erase(httpd_req_t *req)
                          "{\"ok\":false,\"error\":\"the 'nvs' settings store is in use by the running firmware; wiping it live would break it. Use a factory reset or re-flash to clear settings.\"}");
     esp_err_t e;
     const char *note = "erased";
-    if (p->subtype == ESP_PARTITION_SUBTYPE_DATA_SPIFFS) {
-        e = esp_spiffs_format(p->label);   /* unmounts, formats, remounts if it was mounted */
+    if (!strcmp(p->label, FLASHFS_LABEL)) {
+        pcap_state_t pc;
+        sniffer_pcap_state(&pc);
+        if (pc.recording && !strncmp(pc.path, FLASHFS_MOUNT "/", strlen(FLASHFS_MOUNT) + 1))
+            return send_json(req, "409 Conflict", "{\"ok\":false,\"error\":\"a capture is being recorded there - stop it first\"}");
+        e = flashfs_format() ? ESP_OK : ESP_FAIL;
         note = "formatted - the drive is now empty";
     } else {
         e = esp_partition_erase_range(p, 0, p->size);
@@ -1796,6 +1788,17 @@ static esp_err_t h_flash_appdesc(httpd_req_t *req)
     note_client(req);
     char label[24] = "";
     query_str(req, "label", label, sizeof(label));
+    if (!strcmp(label, FLASHMAP_BOOT)) {
+        esp_bootloader_desc_t b;
+        if (esp_ota_get_bootloader_description(nullptr, &b) != ESP_OK)
+            return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"this bootloader carries no description\"}");
+        Json j(req);
+        j.raw("{\"ok\":true,\"boot\":true,");
+        j.kv_strz("idf", b.idf_ver, sizeof(b.idf_ver)); j.raw(",");
+        j.kv_strz("date", b.date_time, sizeof(b.date_time));
+        j.fmt(",\"version\":%lu,\"secure_version\":%u}", (unsigned long)b.version, b.secure_version);
+        return j.finish();
+    }
     const esp_partition_t *p = label[0]
         ? esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, label)
         : esp_ota_get_running_partition();
@@ -1830,6 +1833,36 @@ static esp_err_t ctl_result(httpd_req_t *req, bool ok, const char *err)
     char body[128];
     snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", err ? err : "could not start");
     return send_json(req, "409 Conflict", body);
+}
+
+/* Stops the server from outside its own task: httpd_stop() waits for the running
+   handler, so calling it from one would deadlock. The delay lets the reply out. */
+static void http_stop_task(void *)
+{
+    vTaskDelay(pdMS_TO_TICKS(500));
+    web_server_stop();
+    vTaskDelete(nullptr);
+}
+
+/* GET /api/ssh/help - the commands of the SSH console, from the console's own table */
+static esp_err_t h_ssh_help(httpd_req_t *req)
+{
+    note_client(req);
+    int n = 0;
+    const cli_cmd_t *c = cli_commands(&n);
+    Json j(req);
+    j.raw("{\"commands\":[");
+    for (int i = 0; i < n; i++) {
+        j.raw(i ? ",{" : "{");
+        j.kv_str("group", c[i].group); j.raw(",");
+        j.kv_str("name", c[i].name); j.raw(",");
+        j.kv_str("alias", c[i].alias ? c[i].alias : ""); j.raw(",");
+        j.kv_str("args", c[i].args); j.raw(",");
+        j.kv_str("desc", c[i].desc);
+        j.raw("}");
+    }
+    j.raw("]}");
+    return j.finish();
 }
 
 /* POST /api/ctl?f=<feature>&op=<start|stop|...>&...
@@ -1870,6 +1903,11 @@ static esp_err_t h_ctl(httpd_req_t *req)
             if (n == 0) return ctl_result(req, false, "no hosts - run LAN discovery first");
             ps_profile_t prof = (ps_profile_t)query_u32(req, "profile", PS_PROFILE_TOP);
             return ctl_result(req, portscan_start(ips, n, prof), "could not start");
+        }
+    } else if (!strcmp(f, "http")) {
+        if (stop) {
+            bool ok = xTaskCreate(http_stop_task, "httpstop", 3072, nullptr, 3, nullptr) == pdPASS;
+            return ctl_result(req, ok, "not enough memory");
         }
     } else if (!strcmp(f, "ssh")) {
         if (start) return ctl_result(req, ssh_server_start(), "could not start");
@@ -2604,7 +2642,7 @@ bool web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.max_open_sockets = 7;      /* dashboard + the upload XHR + a couple of API polls in parallel */
-    cfg.max_uri_handlers = 48;
+    cfg.max_uri_handlers = 52;
     cfg.lru_purge_enable = true;
     cfg.core_id = 0;
     cfg.recv_wait_timeout = 30;    /* seconds: a slow Wi-Fi pause during a GB upload shouldn't abort it */
@@ -2656,6 +2694,7 @@ bool web_server_start(void)
         {"/api/ftp", HTTP_POST, h_ftp_op, nullptr},
         {"/api/ftp/log", HTTP_GET, h_ftp_log, nullptr},
         {"/api/ctl", HTTP_POST, h_ctl, nullptr},
+        {"/api/ssh/help", HTTP_GET, h_ssh_help, nullptr},
         {"/api/flights", HTTP_GET, h_flights, nullptr},
         {"/api/flights", HTTP_POST, h_flights_op, nullptr},
         {"/api/sats", HTTP_GET, h_sats, nullptr},

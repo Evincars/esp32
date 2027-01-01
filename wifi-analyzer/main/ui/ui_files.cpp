@@ -8,6 +8,7 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "flashfs.h"
+#include "flashmap.h"
 #include "sdcard.h"
 #include "ui.h"
 #include "esp_attr.h"
@@ -33,29 +34,6 @@ static struct {
 
 static const char *root_mount(int r) { return r == 0 ? FLASHFS_MOUNT : SDCARD_MOUNT; }
 
-/* short name for a partition's subtype, so the table reads like the one esptool
-   prints when flashing (name / type / subtype / size @ offset) */
-static const char *subtype_name(const esp_partition_t *p)
-{
-    if (p->type == ESP_PARTITION_TYPE_APP) {
-        if (p->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) return "factory";
-        if (p->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN && p->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX)
-            return "ota";
-        if (p->subtype == ESP_PARTITION_SUBTYPE_APP_TEST) return "test";
-        return "app";
-    }
-    switch (p->subtype) {
-    case ESP_PARTITION_SUBTYPE_DATA_OTA: return "otadata";
-    case ESP_PARTITION_SUBTYPE_DATA_PHY: return "phy";
-    case ESP_PARTITION_SUBTYPE_DATA_NVS: return "nvs";
-    case ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS: return "nvskeys";
-    case ESP_PARTITION_SUBTYPE_DATA_COREDUMP: return "coredump";
-    case ESP_PARTITION_SUBTYPE_DATA_SPIFFS: return "spiffs";
-    case ESP_PARTITION_SUBTYPE_DATA_FAT: return "fat";
-    default: return "data";
-    }
-}
-
 static void fmt_part_size(char *out, size_t n, uint32_t b)
 {
     if (b >= 1024u * 1024 && b % (1024u * 1024) == 0) snprintf(out, n, "%u MB", (unsigned)(b / (1024u * 1024)));
@@ -63,44 +41,37 @@ static void fmt_part_size(char *out, size_t n, uint32_t b)
     else snprintf(out, n, "%u KB", (unsigned)(b / 1024));
 }
 
-/* one colour per kind of partition, shared by the map bar and the rows */
-static lv_color_t part_color(const esp_partition_t *p)
+/* one colour per kind of region, shared by the map bar and the rows */
+static lv_color_t part_color(const flash_region_t &r)
 {
-    if (p->type == ESP_PARTITION_TYPE_APP) return UI_COL_ACCENT;
-    switch (p->subtype) {
+    if (!r.p) return lv_color_hex(0xF778BA);
+    if (r.p->type == ESP_PARTITION_TYPE_APP) return UI_COL_ACCENT;
+    switch (r.p->subtype) {
     case ESP_PARTITION_SUBTYPE_DATA_NVS:
     case ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS: return UI_COL_GOOD;
     case ESP_PARTITION_SUBTYPE_DATA_SPIFFS:
+    case ESP_PARTITION_SUBTYPE_DATA_LITTLEFS:
     case ESP_PARTITION_SUBTYPE_DATA_FAT: return lv_color_hex(0xD29922);
     case ESP_PARTITION_SUBTYPE_DATA_COREDUMP: return UI_COL_BAD;
     default: return UI_COL_TEXT_DIM;
     }
 }
 
-static const char *part_role(const esp_partition_t *p)
+/* plain-language explanation of what a region is for, for non-firmware folks */
+static const char *part_explain(const flash_region_t &r)
 {
-    if (p == esp_ota_get_running_partition()) return "running firmware";
-    if (p->type == ESP_PARTITION_TYPE_APP) return "firmware slot";
-    switch (p->subtype) {
-    case ESP_PARTITION_SUBTYPE_DATA_NVS: return "settings (key-value store)";
-    case ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS: return "NVS encryption keys";
-    case ESP_PARTITION_SUBTYPE_DATA_OTA: return "which firmware slot boots";
-    case ESP_PARTITION_SUBTYPE_DATA_PHY: return "radio calibration";
-    case ESP_PARTITION_SUBTYPE_DATA_COREDUMP: return "crash dump";
-    case ESP_PARTITION_SUBTYPE_DATA_SPIFFS:
-    case ESP_PARTITION_SUBTYPE_DATA_FAT: return "file system";
-    default: return "data";
-    }
-}
-
-/* plain-language explanation of what a partition is for, for non-firmware folks */
-static const char *part_explain(const esp_partition_t *p)
-{
-    if (p->type == ESP_PARTITION_TYPE_APP)
+    if (!strcmp(r.label, FLASHMAP_BOOT))
+        return "Second-stage bootloader: the small program the chip's ROM starts first. It sets up the "
+               "flash, reads the partition table, picks the firmware slot, checks it and jumps to it. "
+               "ESP-IDF builds it with the firmware; it is flashed at 0x0000.";
+    if (!r.p)
+        return "The partition table: a list of name, type, offset and size of every partition below. "
+               "The bootloader and the firmware both read it. Built from partitions.csv.";
+    if (r.p->type == ESP_PARTITION_TYPE_APP)
         return "The program itself - this toolkit's compiled firmware. The chip boots "
                "from here. 'factory' is the slot flashed over USB; 'ota' slots would "
                "hold updates installed over the air.";
-    switch (p->subtype) {
+    switch (r.p->subtype) {
     case ESP_PARTITION_SUBTYPE_DATA_NVS:
         return "NVS = Non-Volatile Storage: a small key-value store that keeps your "
                "settings across reboots - brightness, palette, saved Wi-Fi, FTP login, "
@@ -118,9 +89,10 @@ static const char *part_explain(const esp_partition_t *p)
         return "Space reserved for a crash dump: if the firmware panics, a snapshot "
                "of memory is written here so the fault can be analysed later.";
     case ESP_PARTITION_SUBTYPE_DATA_SPIFFS:
-        return "SPIFFS file system - the on-board 'internal flash' drive you see in "
-               "this browser. It holds files directly on the chip, no SD card needed "
-               "(captures, the Rogue-AP portal, etc).";
+    case ESP_PARTITION_SUBTYPE_DATA_LITTLEFS:
+        return "LittleFS file system - the on-board 'internal flash' drive you see in "
+               "this browser, with real folders. It holds files directly on the chip, no "
+               "SD card needed (captures, the Rogue-AP portal, etc).";
     case ESP_PARTITION_SUBTYPE_DATA_FAT:
         return "A FAT file system stored in the chip's own flash (not the SD card).";
     default:
@@ -128,32 +100,37 @@ static const char *part_explain(const esp_partition_t *p)
     }
 }
 
+static EXT_RAM_BSS_ATTR flash_region_t s_regions[FLASHMAP_MAX]; /* what the rows point to */
+
 static void on_part_row(lv_event_t *e)
 {
-    const esp_partition_t *p = (const esp_partition_t *)lv_event_get_user_data(e);
-    static char body[900];
-    char sz[16];
-    fmt_part_size(sz, sizeof(sz), p->size);
+    const flash_region_t &r = *(const flash_region_t *)lv_event_get_user_data(e);
+    static EXT_RAM_BSS_ATTR char body[1200];
+    char sz[16], us[40] = "";
+    fmt_part_size(sz, sizeof(sz), r.size);
+    if (r.used >= 0)
+        snprintf(us, sizeof(us), "\nUsed: %u KB (%d%%)", (unsigned)((r.used + 1023) / 1024), (int)(r.used * 100 / r.size));
     int n = snprintf(body, sizeof(body),
-             "%s\n\n%s\n\nThis is a region of the chip's internal flash memory, not a file.\n\n"
-             "Type: %s / %s\nSize: %s (%lu bytes)\nStart: 0x%06lx\nEnd: 0x%06lx\nEncrypted: %s%s",
-             part_explain(p), part_role(p), p->type == ESP_PARTITION_TYPE_APP ? "app" : "data", subtype_name(p), sz,
-             (unsigned long)p->size, (unsigned long)p->address, (unsigned long)(p->address + p->size - 1),
-             p->encrypted ? "yes" : "no", p->readonly ? "\nRead-only" : "");
+             "%s\n\nThis is a region of the chip's internal flash memory, not a file.\n\n"
+             "Type: %s / %s\nSize: %s (%lu bytes)%s\nStart: 0x%06lx\nEnd: 0x%06lx%s%s",
+             part_explain(r), r.type, r.sub, sz, (unsigned long)r.size, us, (unsigned long)r.addr,
+             (unsigned long)(r.addr + r.size - 1), r.p && r.p->encrypted ? "\nEncrypted" : "",
+             r.p && r.p->readonly ? "\nRead-only" : "");
     /* Read-only peek at the first bytes so you can see what's actually stored
        (8 bytes per line keeps each line inside the screen width). Reading never
        changes anything; formatting a partition is offered in the web Files tab. */
     uint8_t buf[64];
-    uint32_t rl = p->size < sizeof(buf) ? (uint32_t)p->size : (uint32_t)sizeof(buf);
-    if (n > 0 && n < (int)sizeof(body) && esp_partition_read(p, 0, buf, rl) == ESP_OK) {
+    uint32_t rl = std::min<uint32_t>(r.size, sizeof(buf));
+    if (n > 0 && n < (int)sizeof(body) && 
+        (r.p ? esp_partition_read(r.p, 0, buf, rl) : esp_flash_read(nullptr, buf, r.addr, rl)) == ESP_OK) {
         n += snprintf(body + n, sizeof(body) - n, "\n\nFirst %u bytes (hex):", (unsigned)rl);
         for (uint32_t i = 0; i < rl && n > 0 && n < (int)sizeof(body) - 4; i++)
             n += snprintf(body + n, sizeof(body) - n, "%s%02x", (i % 8 == 0) ? "\n" : " ", buf[i]);
         if (n > 0 && n < (int)sizeof(body))
-            snprintf(body + n, sizeof(body) - n, "\n\nTo read more or format it, open the web Files tab.");
+            snprintf(body + n, sizeof(body) - n, "\n\nTo see more, open the web Files tab.");
     }
     static char title[24];
-    strlcpy(title, p->label, sizeof(title));
+    strlcpy(title, r.label, sizeof(title));
     ui_info(title, body);
 }
 
@@ -162,53 +139,50 @@ static void on_part_row(lv_event_t *e)
 static void add_partitions(lv_obj_t *list)
 {
     uint32_t chip = 0;
-    esp_flash_get_size(nullptr, &chip);
-    const esp_partition_t *parts[24];
-    int n = 0;
-    esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, nullptr);
-    while (it && n < 24) {
-        parts[n++] = esp_partition_get(it);
-        it = esp_partition_next(it);
-    }
-    if (it) esp_partition_iterator_release(it);
-    std::sort(parts, parts + n, [](const esp_partition_t *a, const esp_partition_t *b) { return a->address < b->address; });
-    uint32_t end = 0;
-    for (int i = 0; i < n; i++) end = std::max(end, parts[i]->address + parts[i]->size);
-    if (chip < end) chip = end;
+    int n = flashmap_list(s_regions, FLASHMAP_MAX, &chip, true);
 
     char cap[48];
     snprintf(cap, sizeof(cap), "PARTITIONS - %u MB FLASH", (unsigned)((chip + 1024u * 1024 - 1) / (1024u * 1024)));
     lv_obj_t *c = ui_caption(list, cap);
     lv_obj_set_style_pad_top(c, 6, 0);
 
+    #define MAP_BAR_H 16
     /* map bar: each partition at its offset, 2 px minimum so tiny ones show */
     const int32_t BW = 308 - 2;
     lv_obj_t *bar = lv_obj_create(list);
     lv_obj_remove_style_all(bar);
-    lv_obj_set_size(bar, BW + 2, 10);
-    lv_obj_set_style_radius(bar, 5, 0);
+    lv_obj_set_size(bar, BW + 2, MAP_BAR_H);
+    lv_obj_set_style_radius(bar, 4, 0);
     lv_obj_set_style_clip_corner(bar, true, 0);
     lv_obj_set_style_bg_color(bar, ui_col_neutral(1), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+    /* the free part of a region is a pale version of its colour, the used part solid */
     for (int i = 0; i < n && chip; i++) {
-        int32_t x0 = (int32_t)((uint64_t)parts[i]->address * BW / chip);
-        int32_t w = std::max<int32_t>(2, (int32_t)((uint64_t)parts[i]->size * BW / chip) - 1);
-        lv_obj_t *seg = lv_obj_create(bar);
-        lv_obj_remove_style_all(seg);
-        lv_obj_set_pos(seg, x0 + 1, 0);
-        lv_obj_set_size(seg, w, 10);
-        lv_obj_set_style_bg_color(seg, part_color(parts[i]), 0);
-        lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
-        lv_obj_remove_flag(seg, LV_OBJ_FLAG_CLICKABLE);
+        const flash_region_t &r = s_regions[i];
+        int32_t x0 = (int32_t)((uint64_t)r.addr * BW / chip);
+        int32_t w = std::max<int32_t>(2, (int32_t)((uint64_t)r.size * BW / chip) - 1);
+        int32_t uw = r.used < 0 ? w : std::min<int32_t>(w, (int32_t)(r.used * w / r.size));
+        for (int part = 0; part < 2; part++) {
+            int32_t pw = part ? uw : w;
+            if (pw <= 0) continue;
+            lv_obj_t *seg = lv_obj_create(bar);
+            lv_obj_remove_style_all(seg);
+            lv_obj_set_pos(seg, x0 + 1, 0);
+            lv_obj_set_size(seg, pw, MAP_BAR_H);
+            lv_obj_set_style_bg_color(seg, part_color(r), 0);
+            lv_obj_set_style_bg_opa(seg, part ? LV_OPA_COVER : LV_OPA_40, 0);
+            lv_obj_remove_flag(seg, LV_OBJ_FLAG_CLICKABLE);
+        }
     }
 
-    lv_obj_t *hint = ui_label(list, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "tap a row for what it is");
+    lv_obj_t *hint = ui_label(list, &lv_font_montserrat_10, UI_COL_TEXT_DIM, "solid = used, pale = free \xe2\x80\xa2 tap a row for what it is");
     lv_obj_set_style_pad_bottom(hint, 2, 0);
 
     const esp_partition_t *running = esp_ota_get_running_partition();
     for (int i = 0; i < n; i++) {
-        const esp_partition_t *p = parts[i];
+        const flash_region_t &r = s_regions[i];
+        bool is_run = r.p && r.p == running;
         lv_obj_t *row = lv_button_create(list);
         lv_obj_remove_style_all(row);
         lv_obj_set_size(row, LV_PCT(100), 30);
@@ -217,39 +191,40 @@ static void add_partitions(lv_obj_t *list)
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(row, UI_RADIUS, 0);
         lv_obj_set_style_pad_hor(row, 8, 0);
-        lv_obj_add_event_cb(row, on_part_row, LV_EVENT_CLICKED, (void *)p);
+        lv_obj_add_event_cb(row, on_part_row, LV_EVENT_CLICKED, &s_regions[i]);
 
         lv_obj_t *dot = lv_obj_create(row);
         lv_obj_remove_style_all(dot);
         lv_obj_set_size(dot, 8, 8);
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(dot, part_color(p), 0);
+        lv_obj_set_style_bg_color(dot, part_color(r), 0);
         lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
         lv_obj_align(dot, LV_ALIGN_LEFT_MID, 0, 0);
 
         /* fixed columns: name | type/subtype | size | offset */
-        lv_obj_t *nm = ui_label(row, &lv_font_montserrat_12, UI_COL_TEXT, p->label);
+        lv_obj_t *nm = ui_label(row, &lv_font_montserrat_12, UI_COL_TEXT, r.label);
         lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
         lv_obj_set_width(nm, 82);
-        lv_obj_align(nm, LV_ALIGN_LEFT_MID, 14, p == running ? -6 : 0);
-        if (p == running) {
+        lv_obj_align(nm, LV_ALIGN_LEFT_MID, 14, is_run ? -6 : 0);
+        if (is_run) {
             lv_obj_t *rl = ui_label(row, &lv_font_montserrat_10, UI_COL_GOOD, "running");
             lv_obj_align(rl, LV_ALIGN_LEFT_MID, 14, 7);
         }
-        char ty[20];
-        snprintf(ty, sizeof(ty), "%s/%s", p->type == ESP_PARTITION_TYPE_APP ? "app" : "data", subtype_name(p));
+        char ty[28];
+        if (r.used >= 0) snprintf(ty, sizeof(ty), "%s %d%%", r.sub, (int)(r.used * 100 / r.size));
+        else strlcpy(ty, r.sub, sizeof(ty));
         lv_obj_t *tl = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT_DIM, ty);
         lv_obj_set_width(tl, 82);
         lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
         lv_obj_align(tl, LV_ALIGN_LEFT_MID, 100, 0);
         char sz[16];
-        fmt_part_size(sz, sizeof(sz), p->size);
+        fmt_part_size(sz, sizeof(sz), r.size);
         lv_obj_t *sl = ui_label(row, &lv_font_montserrat_12, UI_COL_TEXT, sz);
         lv_obj_set_width(sl, 56);
         lv_obj_set_style_text_align(sl, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_align(sl, LV_ALIGN_RIGHT_MID, -62, 0);
         char of[12];
-        snprintf(of, sizeof(of), "0x%06lx", (unsigned long)p->address);
+        snprintf(of, sizeof(of), "0x%06lx", (unsigned long)r.addr);
         lv_obj_t *ol = ui_label(row, &lv_font_montserrat_10, UI_COL_TEXT_DIM, of);
         lv_obj_set_width(ol, 58);
         lv_obj_set_style_text_align(ol, LV_TEXT_ALIGN_RIGHT, 0);

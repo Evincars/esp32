@@ -80,14 +80,54 @@ tr.sel td{background:color-mix(in srgb,var(--accent) 14%,transparent)}
 tbody tr{cursor:default}
 #pk tbody tr,#procs tbody tr{cursor:pointer}
 #pk tbody tr:hover td,#procs tbody tr:hover td{background:color-mix(in srgb,var(--text) 4%,transparent)}
-/* SD file rows: clear hover highlight so you can see which row you're on */
-#sdtbl tbody tr{transition:background .1s}
-#sdtbl tbody tr:hover td{background:color-mix(in srgb,var(--accent) 12%,transparent)}
-#sdtbl td{vertical-align:middle}
+/* file browser (one component for both drives) */
+.fvcrumb{font-size:13px;margin-bottom:6px;display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.fvcrumb a,.fvtbl td a.acc{text-decoration:none}
+.fvbar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center}
+.fvdrop{border:1px dashed var(--border);border-radius:4px;padding:10px;transition:background .15s}
+.fvdrop.over{background:color-mix(in srgb,var(--accent) 10%,transparent);border-color:var(--accent)}
+.fvtbl tbody tr{transition:background .1s}
+.fvtbl tbody tr:hover td{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.fvtbl td{vertical-align:middle}
+.fvtbl td:first-child{width:24px}
+.fvtbl td:last-child{text-align:right;white-space:nowrap}
+.storerow{cursor:pointer;border:1px solid var(--border);border-radius:6px;padding:7px 9px;margin-bottom:6px;transition:background .1s}
+.storerow:hover{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.storerow.on{border-color:var(--accent)}
+.storerow.on .barlabel span:first-child{color:var(--accent)}
+.storerow .bar{height:7px;margin:5px 0 0}
+/* flash layout, drawn like a partition manager: solid = used, pale = free */
+.pmap{display:flex;gap:3px;min-width:640px;padding:4px;border:1px solid var(--border);border-radius:6px;background:var(--bg)}
+.pseg{--c:var(--dim);position:relative;min-width:58px;height:64px;padding:6px 7px;border:2px solid var(--c);border-radius:4px;overflow:hidden;
+  background:color-mix(in srgb,var(--c) 12%,var(--surface));color:var(--text);text-align:left;font:inherit;cursor:pointer}
+.pseg:hover,.pseg:focus-visible{background:color-mix(in srgb,var(--c) 26%,var(--surface));outline:none}
+.pseg i{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--c) 42%,transparent)}
+.pseg b,.pseg span{position:relative;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;line-height:1.45}
+.pseg b{font-size:12px;font-weight:600}
+.pseg.free{border-style:dashed;cursor:default;background:repeating-linear-gradient(45deg,transparent 0 6px,color-mix(in srgb,var(--dim) 14%,transparent) 6px 8px)}
+.pdot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.pused{display:inline-block;width:70px;height:6px;border-radius:3px;background:var(--border);overflow:hidden;vertical-align:1px;margin-right:6px}
+.pused i{display:block;height:100%}
+/* upload panel: bottom right, stays while switching tabs */
+#uppanel{position:fixed;right:16px;bottom:16px;width:min(360px,calc(100vw - 32px));background:var(--surface);border:1px solid var(--border);
+  border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.45);z-index:45;font-size:13px;overflow:hidden;display:none}
+#uppanel.show{display:block}
+#uppanel.err{border-color:var(--bad)}
+.uphead{display:flex;align-items:center;gap:6px;padding:8px 8px 8px 12px;border-bottom:1px solid var(--border)}
+.uphead b{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.uphead button,.uprow button{border:none;background:transparent;color:var(--dim);cursor:pointer;padding:2px 7px;font-size:14px;line-height:1.2}
+.uphead button:hover,.uprow button:hover{color:var(--text)}
+.uplist{max-height:min(300px,45vh);overflow:auto}
+#uppanel.min .uplist,#uppanel.min .upnote{display:none}
+.uprow{padding:7px 8px 7px 12px;border-bottom:1px solid var(--border)}
+.uprow .t{display:flex;align-items:center;gap:6px}
+.uprow .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.uprow .bar{margin:4px 6px 3px 0}
+.uprow .d{font-size:11px;color:var(--dim);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.upnote{padding:6px 12px;font-size:11px;color:var(--dim)}
 /* clickable partition rows: pointer + clear hover highlight */
 table.rowlink tbody tr,.partrow{cursor:pointer;transition:background .1s}
 table.rowlink tbody tr:hover td,.partrow:hover td{background:color-mix(in srgb,var(--accent) 12%,transparent)}
-#sdtbl td:last-child{text-align:right;white-space:nowrap}
 .good{color:var(--good)}.bad{color:var(--bad)}.acc{color:var(--accent)}.dim{color:var(--dim)}
 .tag{font-size:11px;border:1px solid var(--border);border-radius:3px;padding:0 4px;color:var(--dim)}
 .badge{font-size:10px;font-weight:600;border-radius:3px;padding:0 4px;margin-right:6px;background:color-mix(in srgb,var(--good) 22%,transparent);color:var(--good)}
@@ -390,7 +430,7 @@ canvas#frmap.drag{cursor:grabbing}
   <section id="sshsec">
     <h2>SSH server <span class="aside" id="sshstate"></span></h2>
     <dl class="kv" id="ssh"></dl>
-    <div class="ctlrow"><button id="sshtoggle"></button></div>
+    <div class="ctlrow"><button id="sshtoggle"></button><button id="sshhelp" title="list the commands of the SSH console">? Commands</button></div>
   </section>
 
   <section id="ftpsec">
@@ -398,14 +438,14 @@ canvas#frmap.drag{cursor:grabbing}
     <dl class="kv" id="ftp"></dl>
     <div class="ctlrow">
       <button id="ftptoggle"></button>
-      <span class="dim">credentials on the Files &amp; SD tab</span>
+      <span class="dim">credentials on the Files &amp; SD tab; uploads made on that tab go over HTTP</span>
     </div>
   </section>
 
   <section id="httpsec">
     <h2>HTTP server <span class="aside" id="httpstate"></span></h2>
     <dl class="kv" id="http"></dl>
-    <div class="ctlrow"><span class="dim">this dashboard; stopping it from here would close the page</span></div>
+    <div class="ctlrow"><button id="httpstop" class="danger">Stop HTTP</button><span class="dim">this dashboard goes offline with it</span></div>
   </section>
   </div><!-- /servers -->
   </div><!-- /system tab -->
@@ -562,43 +602,13 @@ canvas#frmap.drag{cursor:grabbing}
   <!-- ============ FILES & SD tab ============ -->
   <div class="tabpanel" data-tab="files">
   <section class="wide" id="filestore">
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
-      <span class="seg" id="filesub"><button data-sub="flash" class="on">Internal flash</button><button data-sub="sd">SD card</button></span>
-      <span class="dim" style="font-size:12px">pick a drive — the bars show how full each one is</span>
-    </div>
+    <h2>Drives <span class="aside dim">click a drive to open it</span></h2>
     <div id="storebars"></div>
   </section>
   <section class="wide" id="sdsec">
     <h2>SD card files <span class="aside" id="sdsum"></span></h2>
     <div id="sdftp" class="dim" style="font-size:12px;margin-bottom:8px"></div>
-    <div id="sdcrumb" style="font-size:13px;margin-bottom:6px;display:flex;flex-wrap:wrap;gap:4px;align-items:center"></div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center">
-      <button id="sdmkdir">+ Folder</button>
-      <button id="sdpickbtn">⬆ Upload</button>
-      <input type="file" id="sdpick" multiple style="display:none">
-      <input id="sdsearch" placeholder="🔎 filter files…" style="width:160px" autocomplete="off" spellcheck="false">
-      <label class="chk">sort
-        <select id="sdsort">
-          <option value="name">name</option>
-          <option value="size">size</option>
-          <option value="mtime">date added</option>
-        </select>
-      </label>
-      <button id="sddir" title="toggle ascending / descending">▲</button>
-      <button id="sdrefresh" title="reload this folder">↻</button>
-    </div>
-    <div id="sddrop" style="border:1px dashed var(--border);border-radius:4px;padding:10px;transition:background .15s">
-      <div class="table"><table id="sdtbl"><thead><tr>
-        <th></th><th>Name</th><th class="num">Size</th><th>Modified</th><th></th>
-      </tr></thead><tbody></tbody></table></div>
-    </div>
-    <div id="sdprog" style="display:none;margin-top:8px">
-      <div style="display:flex;gap:8px;align-items:center">
-        <div class="bar" style="flex:1"><i id="sdbar" style="width:0%"></i></div>
-        <button id="sdcancel" class="danger">✕ Cancel</button>
-      </div>
-      <div class="dim" style="font-size:12px" id="sdprogl"></div>
-    </div>
+    <div id="fv-sd"></div>
     <div id="sdftpcfg" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px">
       <span class="dim">FTP credentials:</span>
       <input id="sdfuser" placeholder="user" style="width:120px">
@@ -619,27 +629,14 @@ canvas#frmap.drag{cursor:grabbing}
 
   <section class="wide" id="flashsec">
     <h2>Internal flash files <span class="aside" id="flsum"></span></h2>
-    <p class="dim" style="font-size:12px;margin:0 0 8px">The on-board SPIFFS storage (no SD card needed). Good for small files and the Rogue-AP captive-portal site. SPIFFS is flat — a "folder" is just a name prefix — and each file path must stay under 31 characters.</p>
-    <div id="flcrumb" style="font-size:13px;margin-bottom:6px;display:flex;flex-wrap:wrap;gap:4px;align-items:center"></div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center">
-      <input id="flsub" placeholder="into folder (e.g. portal)" style="width:150px" title="optional sub-folder to upload into — this is how you make a portal/ folder">
-      <button id="flpickbtn">⬆ Upload</button>
-      <input type="file" id="flpick" multiple style="display:none">
-      <button id="flrefresh" title="reload">↻</button>
-    </div>
-    <div class="table"><table id="fltbl"><thead><tr>
-      <th></th><th>Name</th><th class="num">Size</th><th>Modified</th><th></th>
-    </tr></thead><tbody></tbody></table></div>
-    <div id="flprog" style="display:none;margin-top:8px">
-      <div class="bar"><i id="flbar" style="width:0%"></i></div>
-      <div class="dim" style="font-size:12px" id="flprogl"></div>
-    </div>
+    <p class="dim" style="font-size:12px;margin:0 0 8px">On-board LittleFS storage, no SD card needed: good for captures, small files and the Rogue-AP captive-portal site (a folder with an <code>index.html</code>).</p>
+    <div id="fv-flash"></div>
     <div id="partmap" style="margin-top:16px"></div>
   </section>
 
   <section class="wide" id="pcapsec">
     <h2>Packet capture → file (Wireshark PCAP)</h2>
-    <p class="dim" style="font-size:12px;margin:0 0 8px">The live Capture view only keeps the most recent frames in RAM. Record to a <b>.pcap</b> file to keep <b>every</b> frame, then download it here (or over FTP) and open it in Wireshark. On the SD card it writes to <code>/captures/</code>; on internal flash (SPIFFS, a flat filesystem with short names) it writes a short-named file to the drive root.</p>
+    <p class="dim" style="font-size:12px;margin:0 0 8px">The live Capture view only keeps the most recent frames in RAM. Record to a <b>.pcap</b> file to keep <b>every</b> frame, then download it here (or over FTP) and open it in Wireshark. On both drives it goes to the <code>captures</code> folder.</p>
     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
       <span class="dim" style="font-size:12px">Write to</span>
       <select id="pcaptarget" title="where new captures are written">
@@ -691,7 +688,7 @@ canvas#frmap.drag{cursor:grabbing}
     <div class="table"><table id="frpred"><thead><tr>
       <th>Flight</th><th>Type</th><th class="num">In</th><th class="num">Closest</th><th>Where</th><th class="num">Altitude</th><th class="num">Elev.</th>
     </tr></thead><tbody></tbody></table></div>
-    <p class="note">Aircraft whose straight-line course passes within your <b id="frzonetxt">20 km</b> watch zone (the amber ring) in the next 30 minutes, soonest first.
+    <p class="note">Aircraft coming closer in the next 30 minutes on a straight-line course, soonest first: through your <b id="frzonetxt">20 km</b> watch zone (the amber ring), then the ones passing up to 100 km away and the selected one.
       “Elev.” is how high above the horizon to look at the closest point. Turns, climbs and descents are not predicted.</p>
   </section>
   <section>
@@ -856,13 +853,14 @@ function showTab(name, fromClick) {
   /* load the Files tab's listing immediately on a user switch so it feels
      instant (guarded by fromClick: during the initial call the SD helpers
      further down the script aren't defined yet) */
-  if (fromClick && name === 'files') { sdLoad(); flashLoad(); }
+  if (fromClick && name === 'files') filesRefresh();
   if (fromClick && name === 'vpn') wgPoll(true).catch(() => {});
   if (fromClick && name === 'flights') { frMemShown = false; frRedraw(); frPoll().catch(() => {}); }
 }
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab, true)));
 showTab(activeTab, false);
 let themeName = '', pkLast = 0, pkRows = [], selSeq = 0, cur = {}, gw = '';
+let lastStatus = null;   /* the newest /api/status */
 let modalKind = '', tkOpen = 0, tkData = null, tkErr = '';
 let pkView = store.get('pkView', 'all'), pkNoAck = store.get('pkNoAck', false);
 let tkSort = store.get('tkSort', {k: 'cpu', d: -1});
@@ -992,6 +990,7 @@ async function status() {
   gw = w.gw || '';
   if (!$('#pinghost').value && gw && document.activeElement !== $('#pinghost')) $('#pinghost').value = gw;
 
+  lastStatus = s;
   const sh = s.ssh;
   if (sh) {
     $('#sshstate').innerHTML = sh.running ? `<span class="good">running on :${sh.port}${sh.clients ? ' · ' + sh.clients + ' client' : ''}</span>`
@@ -1012,6 +1011,7 @@ async function status() {
     $('#httpstate').innerHTML = '<span class="good">running on :' + wb.port + '</span>';
     $('#http').innerHTML = [['State', '<span class="good">running</span>'], ['Port', wb.port],
       ['Requests served', wb.requests],
+      ['Transferred', `↑ ${humanSize(wb.up || 0)} · ↓ ${humanSize(wb.down || 0)}${wb.files ? ` <span class="dim">(${wb.files} upload${wb.files === 1 ? '' : 's'})</span>` : ''}`],
       ['URL', `<span class="acc" style="font-family:ui-monospace,monospace">http://${host}/</span>`]]
       .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
   }
@@ -1024,7 +1024,7 @@ async function status() {
     const host = w.ip || '&lt;board-ip&gt;';
     $('#ftp').innerHTML = [['State', ft.running ? '<span class="good">running</span>' : 'stopped'],
       ['Port', ft.port], ['User', esc(ft.user)], ['Active', ft.active], ['Sessions', ft.sessions],
-      ['Transferred', `↑ ${humanSize(ft.up)} · ↓ ${humanSize(ft.down)}`],
+      ['Via FTP', `↑ ${humanSize(ft.up)} · ↓ ${humanSize(ft.down)}`],
       ['Connect', `<span class="acc" style="font-family:ui-monospace,monospace">ftp://${esc(ft.user)}@${host}:${ft.port}</span>`]]
       .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
     $('#ftptoggle').textContent = ft.running ? 'Stop FTP' : 'Start FTP';
@@ -1840,7 +1840,10 @@ $('#csirate').addEventListener('change', e => post('/api/csi?rate=' + e.target.v
 $('#csisens').addEventListener('input', () => { csiSensDrag = true; });
 $('#csisens').addEventListener('change', e => { csiSensDrag = false; post('/api/csi?sens=' + e.target.value).catch(() => {}); });
 
-function every(fn, ms) { const run = () => fn().catch(() => {}).finally(() => setTimeout(run, typeof ms === 'function' ? ms() : ms)); run(); }
+/* nothing is polled during an upload (the board serves one request at a time) or
+   after the server was stopped from here */
+let upActive = false, httpStopped = false;
+function every(fn, ms) { const run = () => (upActive || httpStopped ? Promise.resolve() : fn()).catch(() => {}).finally(() => setTimeout(run, typeof ms === 'function' ? ms() : ms)); run(); }
 every(status, 2000);
 every(tasks, () => modalKind === 'task' ? 1000 : 2000);
 every(aps, 5000);
@@ -1851,102 +1854,248 @@ every(packets, 1500);
 every(spectrum, () => spec && spec.running ? 1000 : 4000);
 every(csiPoll, () => csi && csi.running ? 400 : 3000);
 
-/* ============ SD card file browser ============ */
-let sdPath = '/';
-let sdData = null;
+/* ============ File browser: one component, two drives ============ */
 let sdStat = null;                              /* last /api/sd status, for the usage bars */
 let filesSub = store.get('filesub', 'flash');   /* which drive the Files tab shows */
-let sdUploading = false;
 const humanSize = n => { if (n < 1024) return n + ' B'; const u = ['KB','MB','GB','TB']; let x = n/1024, i = 0; while (x >= 1024 && i < u.length-1) { x /= 1024; i++; } return x.toFixed(x < 10 ? 2 : x < 100 ? 1 : 0) + ' ' + u[i]; };
 const fmtTime = s => { if (!s) return ''; const d = new Date(s * 1000); return d.toISOString().replace('T', ' ').substring(0, 16); };
+const joinPath = (dir, name) => (dir === '/' ? '' : dir) + '/' + name;
+const fileIsText = n => /\.(txt|log|md|csv|json|html?|css|js|conf|ini|xml)$/i.test(n);
+const FILE_IMG = {png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp', ico: 'image/x-icon'};
+const fileImgType = n => FILE_IMG[(n.split('.').pop() || '').toLowerCase()];
 
-function sdRenderCrumb() {
-  const parts = sdPath.split('/').filter(x => x);
-  let acc = '';
-  const links = [`<a href="#" data-p="/" class="acc" style="text-decoration:none">/sdcard</a>`];
-  parts.forEach(p => {
-    acc += '/' + p;
-    links.push('<span class="dim">/</span>');
-    links.push(`<a href="#" data-p="${acc}" class="acc" style="text-decoration:none">${esc(p)}</a>`);
-  });
-  const el = $('#sdcrumb');
-  el.innerHTML = links.join('');
-  el.querySelectorAll('a').forEach(a => a.addEventListener('click', e => {
-    e.preventDefault();
-    sdPath = a.dataset.p;
-    sdLoad();
-  }));
-}
+/* o = {id, root: '/sdcard', name, api: '/api/sd', download: path => url, free: () => bytes|null, onData} */
+function FileView(o) {
+  const el = $('#fv-' + o.id), q = sel => el.querySelector(sel);
+  const v = {o, path: '/', data: null};
+  let sort = store.get(o.id + 'sort', 'name'), asc = store.get(o.id + 'asc', true), filter = '';
+  el.innerHTML = `<div class="fvcrumb"></div>
+    <div class="fvbar">
+      <button data-a="mkdir">+ Folder</button>
+      <button data-a="pick">⬆ Upload</button>
+      <input type="file" multiple style="display:none">
+      <input class="fvfilter" placeholder="🔎 filter files…" style="width:160px" autocomplete="off" spellcheck="false">
+      <label class="chk">sort <select><option value="name">name</option><option value="size">size</option><option value="mtime">date added</option></select></label>
+      <button data-a="dir" title="toggle ascending / descending"></button>
+      <button data-a="refresh" title="reload this folder">↻</button>
+      <button data-a="uploads" class="upopen" style="display:none">Show uploads</button>
+    </div>
+    <div class="fvdrop"><div class="table"><table class="fvtbl"><thead><tr>
+      <th></th><th>Name</th><th class="num">Size</th><th>Modified</th><th></th></tr></thead><tbody></tbody></table></div></div>`;
+  const tb = q('tbody'), drop = q('.fvdrop'), pick = q('input[type=file]'), msg = (t, bad) => { tb.innerHTML = `<tr><td colspan="5" class="${bad ? 'bad' : 'empty'}">${t}</td></tr>`; };
+  q('select').value = sort;
+  const arrow = () => { q('[data-a=dir]').textContent = asc ? '▲' : '▼'; };
+  arrow();
 
-let sdSort = store.get('sdsort', 'name');
-let sdAsc = store.get('sdasc', true);
-let sdFilter = '';
-
-function sdSortRows(items) {
-  const f = sdFilter.toLowerCase();
-  let rows = items.filter(r => !f || r.name.toLowerCase().includes(f));
-  const dir = sdAsc ? 1 : -1;
-  rows.sort((a, b) => {
-    if (a.dir !== b.dir) return a.dir ? -1 : 1; /* folders first, always */
-    let r;
-    if (sdSort === 'size') r = (a.size - b.size);
-    else if (sdSort === 'mtime') r = (a.mtime - b.mtime);
-    else r = a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: 'base'});
-    return r * dir;
-  });
-  return rows;
-}
-
-function sdRender() {
-  const d = sdData;
-  if (!d) return;
-  sdRenderCrumb();
-  const all = d.items || [];
-  const rows = sdSortRows(all);
-  const tb = $('#sdtbl tbody');
-  if (!all.length) {
-    tb.innerHTML = '<tr><td colspan="5" class="empty">Empty folder — drop files here to upload.</td></tr>';
-    return;
+  function crumb() {
+    let acc = '';
+    q('.fvcrumb').innerHTML = `<a href="#" data-p="/" class="acc">${o.root}</a>` + v.path.split('/').filter(x => x).map(p => {
+      acc += '/' + p;
+      return `<span class="dim">/</span><a href="#" data-p="${esc(acc)}" class="acc">${esc(p)}</a>`; }).join('');
   }
-  if (!rows.length) {
-    tb.innerHTML = `<tr><td colspan="5" class="empty">No file matches “${esc(sdFilter)}”.</td></tr>`;
-    return;
+  function rows() {
+    const f = filter.toLowerCase(), d = asc ? 1 : -1;
+    return v.data.items.filter(r => !f || r.name.toLowerCase().includes(f)).sort((a, b) => {
+      if (a.dir !== b.dir) return a.dir ? -1 : 1;                  /* folders first, always */
+      const n = a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: 'base'});
+      return d * (sort === 'size' ? a.size - b.size || n : sort === 'mtime' ? a.mtime - b.mtime || n : n);
+    });
   }
-  tb.innerHTML = rows.map(r => {
-    const icon = r.dir ? '📁' : '📄';
-    const nameCell = r.dir
-      ? `<a href="#" class="acc" data-cd="${esc(r.name)}" style="text-decoration:none">${esc(r.name)}</a>`
-      : `${esc(r.name)}`;
-    const dlPath = (sdPath === '/' ? '' : sdPath) + '/' + r.name;
-    const actions = r.dir
-      ? `<button data-act="del" data-n="${esc(r.name)}" class="danger">Delete</button>`
-      : `<a href="/api/sd/download?path=${encodeURIComponent(dlPath)}" download="${esc(r.name)}"><button>⬇ Download</button></a>
-         <button data-act="del" data-n="${esc(r.name)}" class="danger">Delete</button>`;
-    return `<tr><td style="width:24px">${icon}</td><td style="overflow-wrap:anywhere">${nameCell}</td><td class="num">${r.dir ? '-' : humanSize(r.size)}</td><td class="dim">${fmtTime(r.mtime)}</td><td>${actions}</td></tr>`;
-  }).join('');
-  tb.querySelectorAll('a[data-cd]').forEach(a => a.addEventListener('click', e => {
-    e.preventDefault();
-    sdPath = (sdPath === '/' ? '' : sdPath) + '/' + a.dataset.cd;
-    sdFilter = ''; $('#sdsearch').value = '';
-    sdLoad();
-  }));
-  tb.querySelectorAll('button[data-act=del]').forEach(b => b.addEventListener('click', async () => {
-    const n = b.dataset.n;
-    if (!confirm('Delete ' + n + '?')) return;
+  function render() {
+    if (!v.data) return;
+    crumb();
+    if (!v.data.items.length) return msg('Empty folder — drop files here to upload.');
+    const list = rows();
+    if (!list.length) return msg(`No file matches “${esc(filter)}”.`);
+    tb.innerHTML = list.map(r => {
+      const n = esc(r.name), full = joinPath(v.path, r.name);
+      const act = r.dir ? '' : (fileIsText(r.name) || fileImgType(r.name) ? `<button data-view="${n}">👁 View</button> ` : '')
+        + `<a href="${o.download(full)}" download="${n}"><button>⬇ Download</button></a> `;
+      return `<tr><td>${r.dir ? '📁' : '📄'}</td><td style="overflow-wrap:anywhere">${r.dir ? `<a href="#" class="acc" data-cd="${n}">${n}</a>` : n}</td>
+        <td class="num">${r.dir ? '-' : humanSize(r.size)}</td><td class="dim">${fmtTime(r.mtime)}</td>
+        <td>${act}<button data-del="${n}" class="danger">Delete</button></td></tr>`;
+    }).join('');
+  }
+  v.load = async () => {
+    const want = v.path;
     try {
-      await post('/api/sd/op?op=delete&path=' + encodeURIComponent((sdPath === '/' ? '' : sdPath) + '/' + n));
-      await sdLoad();
-    } catch (e) { alert('Delete failed: ' + e.message); }
-  }));
+      const d = await get(`${o.api}/list?path=${encodeURIComponent(want)}`);
+      if (v.path !== want) return;                                 /* the user moved on meanwhile */
+      v.data = d; v.path = d.path || '/';
+      render();
+    } catch (e) {
+      if (v.path !== want) return;
+      v.data = null; crumb();
+      msg(e.message === '503' ? o.offline : e.message === '404' ? 'This folder does not exist any more.' : esc(e.message), true);
+    }
+    if (o.onData) o.onData(v.data);
+  };
+  const go = p => { v.path = p; filter = ''; q('.fvfilter').value = ''; return v.load(); };
+  async function view(name) {
+    const item = v.data.items.find(r => r.name === name), type = fileImgType(name);
+    if (item && item.size > 1048576 && !confirm(`${name} has ${humanSize(item.size)}. Open it anyway?`)) return;
+    try {
+      const r = await fetch(o.download(joinPath(v.path, name)), {cache: 'no-store'});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (type) {
+        const url = URL.createObjectURL(new Blob([await r.arrayBuffer()], {type}));
+        openModal(esc(name), `<img src="${url}" style="max-width:100%;border-radius:4px">`);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else openModal(esc(name), `<pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:0">${esc(await r.text())}</pre>`);
+    } catch (e) { toast('Could not read the file: ' + e.message, true); }
+  }
+  el.addEventListener('click', async e => {
+    const a = e.target.closest('a[data-p],a[data-cd]'), b = e.target.closest('button');
+    if (a) { e.preventDefault(); go(a.dataset.cd !== undefined ? joinPath(v.path, a.dataset.cd) : a.dataset.p); return; }
+    if (!b) return;
+    if (b.dataset.view !== undefined) return view(b.dataset.view);
+    if (b.dataset.del !== undefined) {
+      const name = b.dataset.del, item = v.data.items.find(r => r.name === name), dir = item && item.dir;
+      if (!confirm(dir ? `Delete the folder “${name}” and everything in it?` : `Delete ${name}?`)) return;
+      try { await post(`${o.api}/op?op=delete&rec=${dir ? 1 : 0}&path=${encodeURIComponent(joinPath(v.path, name))}`); }
+      catch (err) { toast('Delete failed: ' + err.message, true); }
+      return v.load();
+    }
+    switch (b.dataset.a) {
+      case 'mkdir': {
+        const n = (prompt('New folder name:') || '').trim();
+        if (!n) return;
+        try { await post(`${o.api}/op?op=mkdir&path=${encodeURIComponent(joinPath(v.path, n))}`); }
+        catch (err) { toast('Could not create the folder: ' + err.message, true); }
+        return v.load();
+      }
+      case 'pick': return pick.click();
+      case 'dir': asc = !asc; store.set(o.id + 'asc', asc); arrow(); return render();
+      case 'refresh': return v.load();
+      case 'uploads': return upShow(true);
+    }
+  });
+  q('select').addEventListener('change', e => { sort = e.target.value; store.set(o.id + 'sort', sort); render(); });
+  q('.fvfilter').addEventListener('input', e => { filter = e.target.value; render(); });
+  pick.addEventListener('change', () => { upAdd(v, [...pick.files]); pick.value = ''; });
+  ['dragenter', 'dragover'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => { if (e.dataTransfer.files.length) upAdd(v, [...e.dataTransfer.files]); });
+  crumb();
+  return v;
 }
+/* a file dropped next to the zone must not replace the page */
+['dragover', 'drop'].forEach(n => window.addEventListener(n, e => { if (!e.target.closest || !e.target.closest('.fvdrop')) e.preventDefault(); }));
 
-/* sort / search / direction controls */
-$('#sdsort').value = sdSort;
-$('#sddir').textContent = sdAsc ? '▲' : '▼';
-$('#sdsort').addEventListener('change', e => { sdSort = e.target.value; store.set('sdsort', sdSort); sdRender(); });
-$('#sddir').addEventListener('click', () => { sdAsc = !sdAsc; store.set('sdasc', sdAsc); $('#sddir').textContent = sdAsc ? '▲' : '▼'; sdRender(); });
-$('#sdsearch').addEventListener('input', e => { sdFilter = e.target.value; sdRender(); });
-$('#sdrefresh').addEventListener('click', () => sdLoad());
+/* ============ Uploads: one queue for both drives, panel bottom right ============ */
+let upItems = [], upHidden = false, upSeq = 0;
+const upEl = document.createElement('div');
+upEl.id = 'uppanel';
+upEl.setAttribute('role', 'status');
+document.body.appendChild(upEl);
+
+function upAdd(view, files) {
+  const have = new Set(((view.data && view.data.items) || []).map(r => r.name));
+  const dup = files.filter(f => have.has(f.name));
+  if (dup.length && !confirm(`Replace ${dup.length === 1 ? '“' + dup[0].name + '”' : dup.length + ' existing files'} in ${view.o.root}${view.path === '/' ? '' : view.path}?`))
+    files = files.filter(f => !have.has(f.name));
+  if (!files.length) return;
+  if (!upActive) upItems = upItems.filter(u => u.st === 'error');       /* a new batch: forget what is done */
+  let free = view.o.free();
+  for (const f of files) {
+    const u = {id: ++upSeq, f, view, path: joinPath(view.path, f.name), dir: view.path, st: 'wait', loaded: 0, rate: 0, err: ''};
+    if (free !== null) {
+      const old = dup.includes(f) ? view.data.items.find(r => r.name === f.name).size : 0;
+      if (f.size > free + old) { u.st = 'error'; u.err = `not enough space: ${humanSize(f.size)} needed, ${humanSize(Math.max(0, free))} free`; }
+      else free -= f.size - old;
+    }
+    upItems.push(u);
+  }
+  upHidden = false; upEl.classList.remove('min');
+  upRender();
+  if (!upActive) upRun();
+}
+async function upRun() {
+  upActive = true;
+  const touched = new Set();
+  let u;
+  while ((u = upItems.find(x => x.st === 'wait'))) {
+    u.st = 'up';
+    touched.add(u.view);
+    try { await upSend(u); u.st = 'done'; u.loaded = u.f.size; }
+    catch (e) { if (u.st !== 'cancel') { u.st = 'error'; u.err = e.message; upHidden = false; } }   /* errors reopen the panel */
+    u.xhr = null;
+    upRender();
+  }
+  upActive = false;
+  const ok = upItems.filter(x => x.st === 'done').length;
+  if (upHidden && ok) toast(`${ok} file${ok === 1 ? '' : 's'} uploaded`);
+  upRender();
+  touched.forEach(v => v.load());
+  sdPollStatus();
+}
+function upSend(u) {
+  return new Promise((resolve, reject) => {
+    const x = u.xhr = new XMLHttpRequest(), t0 = Date.now();
+    let drawn = 0;
+    x.open('POST', `${u.view.o.api}/upload?path=${encodeURIComponent(u.path)}`);
+    x.upload.onprogress = e => {
+      u.loaded = e.loaded;
+      const s = (Date.now() - t0) / 1000;
+      u.rate = s > 0.5 ? e.loaded / s : 0;
+      if (Date.now() - drawn > 200) { drawn = Date.now(); upRender(); }
+    };
+    x.onload = () => {
+      let j = {};
+      try { j = JSON.parse(x.responseText); } catch (e) {}
+      x.status === 200 && j.ok !== false ? resolve() : reject(new Error(j.error || 'HTTP ' + x.status));
+    };
+    x.onerror = () => reject(new Error('connection to the board lost'));
+    x.onabort = () => reject(new Error('cancelled'));
+    x.send(u.f);
+  });
+}
+function upCancel(u) {
+  if (u.st === 'wait') u.st = 'cancel';
+  else if (u.st === 'up') { u.st = 'cancel'; u.xhr.abort(); }          /* the board drops the partial file */
+  upRender();
+}
+function upShow(on) { upHidden = !on; upRender(); }
+function upRender() {
+  const n = upItems.length, act = upItems.filter(u => u.st === 'wait' || u.st === 'up'), bad = upItems.filter(u => u.st === 'error').length;
+  const live = upItems.filter(u => u.st !== 'cancel' && u.st !== 'error');
+  const total = live.reduce((a, u) => a + u.f.size, 0), sent = live.reduce((a, u) => a + Math.min(u.loaded, u.f.size), 0);
+  const pct = total ? Math.floor(sent * 100 / total) : 100, done = live.length - act.length;
+  upEl.classList.toggle('show', n > 0 && !upHidden);
+  upEl.classList.toggle('err', bad > 0);
+  document.querySelectorAll('.upopen').forEach(b => { b.style.display = n && upHidden ? '' : 'none'; b.textContent = act.length ? `Show uploads (${pct}%)` : 'Show uploads'; });
+  if (!n || upHidden) return;
+  const title = act.length ? `Uploading ${Math.min(done + 1, live.length)} of ${live.length} · ${pct}%`
+    : bad ? `${bad} upload${bad === 1 ? '' : 's'} failed` : done ? `${done} upload${done === 1 ? '' : 's'} complete` : 'Upload cancelled';
+  const top = upEl.querySelector('.uplist') ? upEl.querySelector('.uplist').scrollTop : 0;
+  upEl.innerHTML = `<div class="uphead"><b>${title}</b>
+      <button data-u="min" title="${upEl.classList.contains('min') ? 'expand' : 'collapse'}">${upEl.classList.contains('min') ? '▴' : '▾'}</button>
+      <button data-u="close" title="${act.length ? 'hide (the upload goes on)' : 'close'}">✕</button></div>
+    <div class="uplist">${upItems.map(u => {
+      const p = u.f.size ? Math.min(100, Math.floor(u.loaded * 100 / u.f.size)) : u.st === 'done' ? 100 : 0;
+      const eta = u.rate ? Math.ceil((u.f.size - u.loaded) / u.rate) : 0;
+      const d = u.st === 'up' ? (p >= 100 ? 'finishing…' : `${p}% of ${humanSize(u.f.size)}${u.rate ? ` · ${humanSize(Math.round(u.rate))}/s · ${eta >= 60 ? Math.floor(eta / 60) + ' min ' : ''}${eta % 60} s left` : ''}`)
+        : u.st === 'wait' ? `waiting · ${humanSize(u.f.size)}` : u.st === 'done' ? `${humanSize(u.f.size)} → ${esc(u.view.o.root + u.path)}`
+        : u.st === 'cancel' ? 'cancelled' : `<span class="bad">${esc(u.err)}</span>`;
+      const ic = {done: '<span class="good">✓</span>', error: '<span class="bad">!</span>', cancel: '<span class="dim">–</span>'}[u.st] || '';
+      return `<div class="uprow"><div class="t">${ic}<span class="n" title="${esc(u.view.o.root + u.path)}">${esc(u.f.name)}</span>
+        ${u.st === 'up' || u.st === 'wait' ? `<button data-cancel="${u.id}" title="cancel">✕</button>` : ''}${u.st === 'error' ? `<button data-retry="${u.id}" title="try again">↻</button>` : ''}</div>
+        ${u.st === 'up' ? `<div class="bar"><i style="width:${p}%"></i></div>` : ''}<div class="d">${d}</div></div>`; }).join('')}</div>
+    ${act.length ? '<div class="upnote">Live data on the dashboard pauses until the upload is done.</div>' : ''}`;
+  upEl.querySelector('.uplist').scrollTop = top;
+}
+/* pointerdown, not click: the panel is redrawn while it is being pressed (a click
+   without a pointer, detail 0, is the keyboard) */
+['pointerdown', 'click'].forEach(n => upEl.addEventListener(n, e => {
+  const b = e.target.closest('button');
+  if (!b || e.button || (n === 'click' && e.detail)) return;
+  const find = id => upItems.find(u => u.id === +id);
+  if (b.dataset.u === 'min') { upEl.classList.toggle('min'); upRender(); }
+  else if (b.dataset.u === 'close') { if (!upActive) upItems = []; upShow(false); if (upActive) toast('The upload goes on in the background'); }
+  else if (b.dataset.cancel) upCancel(find(b.dataset.cancel));
+  else if (b.dataset.retry) { const u = find(b.dataset.retry); u.st = 'wait'; u.loaded = u.rate = 0; u.err = ''; upRender(); if (!upActive) upRun(); }
+}));
+window.addEventListener('beforeunload', e => { if (upActive) { e.preventDefault(); e.returnValue = ''; } });
 
 async function sdPollStatus() {
   try {
@@ -1959,7 +2108,7 @@ async function sdPollStatus() {
     const f = s.ftp || {};
     $('#sdftp').innerHTML = f.running
       ? `FTP <span class="good">running</span> on port ${f.port} · ${f.active} active · uploaded ${humanSize(f.up)}, downloaded ${humanSize(f.down)} · <span class="dim">use <code>${esc(f.user)}</code> / <code>${esc(f.pass)}</code> in FileZilla</span>`
-      : `FTP <span class="dim">stopped</span> · press "Start FTP" to accept FileZilla clients`;
+      : `FTP <span class="dim">stopped</span> · only needed for FileZilla and other FTP clients. Uploads and downloads on this page go over HTTP and work without it.`;
     $('#sdftoggle').textContent = f.running ? 'Stop FTP' : 'Start FTP';
     $('#sdftoggle').classList.toggle('danger', f.running);
     $('#sdftoggle').classList.toggle('primary', !f.running);
@@ -1976,86 +2125,6 @@ async function sdPollStatus() {
   }
 }
 
-async function sdLoad() {
-  try {
-    sdData = await get('/api/sd/list?path=' + encodeURIComponent(sdPath));
-    sdPath = sdData.path || '/';
-    sdRender();
-  } catch (e) {
-    $('#sdtbl tbody').innerHTML = `<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`;
-  }
-  sdPollStatus();
-}
-
-let sdXhr = null;        /* the upload in flight, for cancel */
-let sdCancelled = false;
-async function sdUpload(files) {
-  if (sdUploading) { alert('Another upload is in progress.'); return; }
-  sdUploading = true;
-  sdCancelled = false;
-  const prog = $('#sdprog');
-  prog.style.display = '';
-  const started = Date.now();
-  let done = 0;
-  for (const f of files) {
-    if (sdCancelled) break;
-    const t0 = Date.now();
-    try {
-      await new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        sdXhr = xhr;
-        xhr.open('POST', '/api/sd/upload?path=' + encodeURIComponent((sdPath === '/' ? '' : sdPath) + '/' + f.name));
-        xhr.upload.onprogress = e => {
-          if (!e.lengthComputable) return;
-          const pct = e.loaded * 100 / e.total;
-          $('#sdbar').style.width = pct + '%';
-          const secs = (Date.now() - t0) / 1000;
-          const rate = secs > 0 ? e.loaded / secs : 0;
-          const eta = rate > 0 ? (e.total - e.loaded) / rate : 0;
-          $('#sdprogl').textContent = `${f.name} (${done + 1}/${files.length}) · ${pct.toFixed(0)}% of ${humanSize(f.size)} · ${humanSize(rate)}/s · ETA ${eta.toFixed(0)}s`;
-        };
-        xhr.onload = () => xhr.status === 200 ? resolve() : reject(new Error('HTTP ' + xhr.status + ' ' + xhr.responseText));
-        xhr.onerror = () => reject(new Error('network error'));
-        xhr.onabort = () => reject(new Error('cancelled'));
-        $('#sdprogl').textContent = `${f.name} (${done + 1}/${files.length}) · ${humanSize(f.size)} · starting…`;
-        $('#sdbar').style.width = '0%';
-        xhr.send(f);
-      });
-    } catch (e) {
-      if (!sdCancelled) alert('Upload failed for ' + f.name + ': ' + e.message);
-      break;
-    }
-    done++;
-  }
-  sdXhr = null;
-  prog.style.display = 'none';
-  sdUploading = false;
-  await sdLoad();
-}
-
-/* Cancel: abort the browser-side XHR and tell the board to drop the partial file. */
-$('#sdcancel').addEventListener('click', async () => {
-  sdCancelled = true;
-  if (sdXhr) sdXhr.abort();
-  try { await post('/api/sd/cancel'); } catch (e) {}
-});
-
-$('#sdmkdir').addEventListener('click', async () => {
-  const n = prompt('New folder name:');
-  if (!n) return;
-  try {
-    await post('/api/sd/op?op=mkdir&path=' + encodeURIComponent((sdPath === '/' ? '' : sdPath) + '/' + n));
-    await sdLoad();
-  } catch (e) { alert('Mkdir failed: ' + e.message); }
-});
-$('#sdpickbtn').addEventListener('click', () => $('#sdpick').click());
-$('#sdpick').addEventListener('change', e => { if (e.target.files.length) sdUpload([...e.target.files]); e.target.value = ''; });
-const drop = $('#sddrop');
-['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); drop.style.background = 'color-mix(in srgb,var(--accent) 10%,transparent)'; }));
-['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); drop.style.background = ''; }));
-drop.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) sdUpload([...e.dataTransfer.files]); });
-/* Prevent the browser from navigating to the dropped file if the user misses the zone */
-['dragover', 'drop'].forEach(ev => window.addEventListener(ev, e => { if (e.target === drop || drop.contains(e.target)) return; e.preventDefault(); }));
 $('#sdftoggle').addEventListener('click', async () => {
   const r = $('#sdftoggle').textContent.includes('Stop') ? 'stop' : 'start';
   try { await post('/api/ftp?op=' + r); await sdPollStatus(); } catch (e) { alert(e.message); }
@@ -2088,6 +2157,47 @@ $('#sdfboot').addEventListener('change', async e => {
 $('#sshtoggle').addEventListener('click', async () => {
   const stop = $('#sshtoggle').textContent.includes('Stop');
   try { await ctl('ssh', stop ? 'stop' : 'start'); await status(); } catch (e) { alert(e.message); }
+});
+$('#sshhelp').addEventListener('click', async () => {
+  openModal('SSH console — commands', '<div class="dim">loading…</div>', 'sshhelp');
+  try {
+    const d = await get('/api/ssh/help');
+    if (modalKind !== 'sshhelp') return;
+    const sh = (lastStatus && lastStatus.ssh) || {}, ip = (lastStatus && lastStatus.wifi && lastStatus.wifi.ip) || location.hostname;
+    const tgt = `ssh ${sh.port && sh.port !== 22 ? `-p ${sh.port} ` : ''}${sh.user || 'root'}@${ip}`;
+    const pre = t => `<pre class="hex" style="margin:4px 0 10px">${esc(t)}</pre>`;
+    let group = '', rows = '';
+    d.commands.forEach(c => {
+      if (c.group !== group) { group = c.group; rows += `<tr><th colspan="2" style="padding-top:12px">${esc(group)}</th></tr>`; }
+      rows += `<tr><td style="vertical-align:top"><code><b>${esc(c.name)}</b> ${esc(c.args)}</code>${c.alias ? `<div class="dim" style="font-size:11px">also ${esc(c.alias.split(',').join(', '))}</div>` : ''}</td><td style="white-space:normal">${esc(c.desc)}</td></tr>`;
+    });
+    $('#mbody').innerHTML = `<p style="margin:0 0 8px">The login is ordinary SSH, but the commands are <b>the board's own</b>: there is no Linux on it, so no bash, pipes, wildcards or scripts.
+        The usual names (<code>ls</code>, <code>cd</code>, <code>cat</code>, <code>rm</code>, <code>ps</code>, <code>ping</code>…) work much like you know them.</p>
+      ${sh.running ? '' : '<p class="bad" style="margin:0 0 8px">The SSH server is stopped — start it first.</p>'}
+      <div class="dim">Open a console:</div>${pre(tgt)}
+      <div class="dim">Download and upload a file (run on your computer; <code>scp</code> and <code>sftp</code> are not supported):</div>
+      ${pre(`${tgt} "get /flash/captures/a.pcap" > a.pcap\n${tgt} "put /sdcard/notes.txt" < notes.txt`)}
+      <div class="table"><table>${rows}</table></div>`;
+  } catch (e) { if (modalKind === 'sshhelp') $('#mbody').innerHTML = `<div class="bad">Could not load the list: ${esc(e.message)}</div>`; }
+});
+
+/* ---- System tab: stop the server this page comes from ---- */
+$('#httpstop').addEventListener('click', async () => {
+  if (upActive) { toast('An upload is running — wait for it or cancel it first', true); return; }
+  if (!confirm('Stop the HTTP server?\n\nThis dashboard goes offline. Start it again on the device (Web screen) or over SSH: service http start')) return;
+  const ws = (lastStatus && lastStatus.web) || {};
+  try { await ctl('http', 'stop'); } catch (e) { toast(e.message, true); return; }
+  httpStopped = true;
+  $('#httpstate').innerHTML = '<span class="bad">stopped</span>';
+  $('#httpstop').disabled = true;
+  openModal('HTTP server stopped', `<p>The dashboard is offline and this page no longer updates.</p>
+    <p>To start it again:</p><ul><li>on the device: <b>Web</b> screen → Start</li><li>over SSH: <code>service http start</code></li>
+    <li>${ws.autostart ? 'or restart the board: the server starts at boot' : 'restarting the board is not enough: “start at boot” is off'}</li></ul>
+    <button class="primary" id="httpretry">Reconnect</button> <span id="httpretryl" class="dim"></span>`);
+  $('#httpretry').addEventListener('click', async () => {
+    $('#httpretryl').textContent = 'trying…';
+    try { await get('/api/status'); location.reload(); } catch (e) { $('#httpretryl').textContent = 'still offline'; }
+  });
 });
 $('#wifireconnect').addEventListener('click', async () => {
   const ssid = prompt('Network name (SSID) to connect to:', ''); if (!ssid) return;
@@ -2213,121 +2323,57 @@ function pcapRender(p) {
   else if (p.frames)
     info.innerHTML = `last file: ${esc(p.path)} (${humanSize(p.bytes)}, ${p.frames} frames)${drop} — open the folder above to download`;
   else
-    info.innerHTML = 'not recording — writes a <code>.pcap</code> while the sniffer runs (SD card: <code>/captures/</code>, internal flash: the drive root)';
+    info.innerHTML = 'not recording — writes a <code>.pcap</code> while the sniffer runs to the <code>captures</code> folder of the chosen drive';
 }
 
-/* ---- Files tab: Internal flash / SD sub-tabs + storage usage graphic ---- */
+/* ---- Files tab: the two drives, their usage bars, which one is open ---- */
 function storeBar(id, label, used, total, ok, note) {
   const pct = total ? Math.min(100, Math.round(used * 100 / total)) : 0;
-  const active = filesSub === id;
-  const col = pct >= 90 ? 'var(--bad)' : pct >= 70 ? 'var(--acc)' : 'var(--good)';
-  const right = ok ? `${humanSize(used)} / ${humanSize(total)} (${pct}%)` : `<span class="bad">${note || 'unavailable'}</span>`;
-  return `<div class="storerow${active ? ' on' : ''}" data-sub="${id}" style="cursor:pointer;border:1px solid ${active ? 'var(--accent)' : 'var(--border)'};border-radius:6px;padding:7px 9px;margin-bottom:6px">
-      <div class="barlabel"><span style="color:${active ? 'var(--accent)' : 'var(--text)'}">${label}</span><span>${right}</span></div>
-      <div class="bar" style="margin:4px 0 0"><i style="width:${ok ? pct : 0}%;background:${col}"></i></div>
+  const col = pct >= 90 ? 'var(--bad)' : pct >= 70 ? '#d29922' : 'var(--good)';
+  const right = ok ? `${humanSize(used)} / ${humanSize(total)} (${pct}%)` : `<span class="dim">${note || 'unavailable'}</span>`;
+  return `<div class="storerow${filesSub === id ? ' on' : ''}" data-sub="${id}" role="button" tabindex="0">
+      <div class="barlabel"><span>${label}</span><span>${right}</span></div>
+      <div class="bar"><i style="width:${ok ? pct : 0}%;background:${col}"></i></div>
     </div>`;
 }
+let flUse = null;   /* {total, used} of the internal flash, or {err} */
 function renderStore() {
-  const el = $('#storebars'); if (!el) return;
-  const fl = flData && flData.total
-    ? storeBar('flash', 'Internal flash (SPIFFS)', flData.used || 0, flData.total, true)
-    : storeBar('flash', 'Internal flash (SPIFFS)', 0, 0, false, 'reading…');
   const sd = sdStat && sdStat.mounted
     ? storeBar('sd', `SD card (${esc(sdStat.fs || 'FAT')})`, sdStat.total - sdStat.free, sdStat.total, true)
-    : storeBar('sd', 'SD card', 0, 0, false, sdStat ? (sdStat.state === 'no_card' ? 'no card' : sdStat.state === 'probing' ? 'probing…' : sdStat._err || sdStat.state) : 'checking…');
-  el.innerHTML = fl + sd;
+    : storeBar('sd', 'SD card', 0, 0, false, sdStat ? (sdStat.state === 'no_card' ? 'no card' : sdStat.state === 'probing' ? 'probing…' : esc(sdStat._err || sdStat.state)) : 'checking…');
+  const html = storeBar('flash', 'Internal flash (LittleFS)', flUse ? flUse.used || 0 : 0, flUse ? flUse.total || 0 : 0, !!(flUse && flUse.total), flUse ? flUse.err : 'reading…') + sd;
+  if (renderStore.last !== html) $('#storebars').innerHTML = renderStore.last = html;   /* keeps the keyboard focus */
 }
-function setFilesSub(w) {
+let partList = [], partCur = null, partOff = 0, partMapLoaded = false;
+const fvFlash = FileView({id: 'flash', root: '/flash', api: '/api/flash', offline: 'The internal flash storage is not available.',
+  download: p => '/api/flash/file?dl=1&path=' + encodeURIComponent(p),
+  free: () => flUse && flUse.total ? flUse.total - flUse.used : null,
+  onData: d => {
+    if (d) flUse = {total: d.total, used: d.used || 0};
+    else if (!flUse || !flUse.total) flUse = {err: 'unavailable'};
+    $('#flsum').innerHTML = flUse.total ? `<span class="dim">${humanSize(flUse.used)} / ${humanSize(flUse.total)} used</span>` : '';
+    renderStore();
+    renderPartMap();
+  }});
+const fvSd = FileView({id: 'sd', root: '/sdcard', api: '/api/sd', offline: 'No SD card is mounted — insert a FAT32 card, it is picked up within a few seconds.',
+  download: p => '/api/sd/download?path=' + encodeURIComponent(p),
+  free: () => sdStat && sdStat.mounted ? sdStat.free : null});
+const filesView = () => filesSub === 'sd' ? fvSd : fvFlash;
+function setFilesSub(w, load) {
   filesSub = w; store.set('filesub', w);
   $('#flashsec').style.display = w === 'flash' ? '' : 'none';
   $('#sdsec').style.display = w === 'sd' ? '' : 'none';
-  document.querySelectorAll('#filesub button').forEach(b => b.classList.toggle('on', b.dataset.sub === w));
   renderStore();
-  if (w === 'sd') sdLoad();   /* opening the SD drive probes the card and refreshes its usage bar */
+  if (load) filesView().load();
 }
-$('#filesub').addEventListener('click', e => { const b = e.target.closest('button[data-sub]'); if (b) setFilesSub(b.dataset.sub); });
-$('#storebars').addEventListener('click', e => { const r = e.target.closest('.storerow[data-sub]'); if (r) setFilesSub(r.dataset.sub); });
+function filesRefresh() {
+  if (filesSub !== 'flash' && !flUse) fvFlash.load();   /* its usage bar shows on the other drive too */
+  return Promise.all([filesView().load(), sdPollStatus()]);
+}
+$('#storebars').addEventListener('click', e => { const r = e.target.closest('.storerow'); if (r) setFilesSub(r.dataset.sub, true); });
+$('#storebars').addEventListener('keydown', e => { const r = e.target.closest('.storerow'); if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setFilesSub(r.dataset.sub, true); } });
+setFilesSub(filesSub, false);
 
-let flPath = '/', flData = null, flUploading = false;
-let partList = [], partCur = null, partOff = 0, partMapLoaded = false;  /* declared early to avoid TDZ from flashLoad()/init */
-setFilesSub(filesSub); /* after flData exists: renderStore() reads it */
-function flCrumb() {
-  const parts = flPath.split('/').filter(x => x);
-  let acc = '';
-  const links = [`<a href="#" data-p="/" class="acc" style="text-decoration:none">/flash</a>`];
-  parts.forEach(p => { acc += '/' + p; links.push('<span class="dim">/</span>'); links.push(`<a href="#" data-p="${acc}" class="acc" style="text-decoration:none">${esc(p)}</a>`); });
-  const el = $('#flcrumb');
-  el.innerHTML = links.join('');
-  el.querySelectorAll('a').forEach(a => a.addEventListener('click', ev => { ev.preventDefault(); flPath = a.dataset.p; flashLoad(); }));
-}
-const flViewable = n => /\.(txt|log|md|csv|json|html?|css|js|svg)$/i.test(n);
-const flImage = n => /\.(png|jpe?g|gif|svg|webp|ico)$/i.test(n);
-function flRender() {
-  const d = flData; if (!d) return;
-  flCrumb();
-  if (d.total) $('#flsum').innerHTML = `<span class="dim">${humanSize(d.used || 0)} / ${humanSize(d.total)} used</span>`;
-  renderStore();
-  renderPartMap();
-  const items = (d.items || []).slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, {numeric: true}));
-  const tb = $('#fltbl tbody');
-  if (!items.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">No files yet — upload a captive-portal site (with an index.html) or any file here.</td></tr>'; return; }
-  tb.innerHTML = items.map(r => {
-    const full = (flPath === '/' ? '' : flPath) + '/' + r.name;
-    const name = r.dir ? `<a href="#" class="acc" data-cd="${esc(r.name)}" style="text-decoration:none">${esc(r.name)}</a>` : esc(r.name);
-    let act = '';
-    if (!r.dir) {
-      if (flViewable(r.name) || flImage(r.name)) act += `<button data-view="${esc(full)}" data-img="${flImage(r.name) ? 1 : 0}">👁 View</button> `;
-      act += `<a href="/api/flash/file?dl=1&path=${encodeURIComponent(full)}" download="${esc(r.name)}"><button>⬇</button></a> `;
-    }
-    act += `<button data-del="${esc(full)}" class="danger">Delete</button>`;
-    return `<tr><td style="width:24px">${r.dir ? '📁' : '📄'}</td><td style="overflow-wrap:anywhere">${name}</td><td class="num">${r.dir ? '-' : humanSize(r.size)}</td><td class="dim">${fmtTime(r.mtime)}</td><td style="white-space:nowrap">${act}</td></tr>`;
-  }).join('');
-  tb.querySelectorAll('a[data-cd]').forEach(a => a.addEventListener('click', ev => { ev.preventDefault(); flPath = (flPath === '/' ? '' : flPath) + '/' + a.dataset.cd; flashLoad(); }));
-  tb.querySelectorAll('button[data-del]').forEach(b => b.addEventListener('click', async () => {
-    if (!confirm('Delete ' + b.dataset.del + '?')) return;
-    try { await post('/api/flash/op?op=delete&path=' + encodeURIComponent(b.dataset.del)); await flashLoad(); } catch (e) { alert('Delete failed: ' + e.message); }
-  }));
-  tb.querySelectorAll('button[data-view]').forEach(b => b.addEventListener('click', async () => {
-    const p = b.dataset.view, url = '/api/flash/file?path=' + encodeURIComponent(p);
-    const nm = p.split('/').pop();
-    if (b.dataset.img === '1') { openModal(esc(nm), `<img src="${url}" style="max-width:100%;border-radius:4px">`); return; }
-    try { const r = await fetch(url, {cache: 'no-store'}); const t = await r.text();
-      openModal(esc(nm), `<pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:0">${esc(t)}</pre>`); }
-    catch (e) { alert('Could not read file: ' + e.message); }
-  }));
-}
-async function flashLoad() {
-  try { flData = await get('/api/flash/list?path=' + encodeURIComponent(flPath)); flPath = flData.path || '/'; flRender(); }
-  catch (e) { $('#fltbl tbody').innerHTML = `<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`; }
-}
-async function flashUpload(files) {
-  if (flUploading) { alert('An upload is already running.'); return; }
-  flUploading = true;
-  const sub = $('#flsub').value.trim().replace(/^\/+|\/+$/g, '');
-  const prog = $('#flprog'); prog.style.display = '';
-  for (let i = 0; i < files.length; i++) {
-    const f = files[i];
-    const base = (flPath === '/' ? '' : flPath) + (sub ? '/' + sub : '');
-    const path = base + '/' + f.name;
-    try {
-      await new Promise((res, rej) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/flash/upload?path=' + encodeURIComponent(path));
-        xhr.upload.onprogress = e => { if (!e.lengthComputable) return; const p = e.loaded * 100 / e.total; $('#flbar').style.width = p + '%'; $('#flprogl').textContent = `${f.name} (${i + 1}/${files.length}) · ${p.toFixed(0)}% of ${humanSize(f.size)}`; };
-        xhr.onload = () => xhr.status === 200 ? res() : rej(new Error('HTTP ' + xhr.status + ' ' + xhr.responseText));
-        xhr.onerror = () => rej(new Error('network error'));
-        $('#flbar').style.width = '0%'; $('#flprogl').textContent = `${f.name} · starting…`;
-        xhr.send(f);
-      });
-    } catch (e) { alert('Upload failed for ' + f.name + ': ' + e.message); break; }
-  }
-  prog.style.display = 'none'; flUploading = false;
-  if (sub) flPath = (flPath === '/' ? '' : flPath) + '/' + sub;   /* jump into the folder we just filled */
-  await flashLoad();
-}
-$('#flpickbtn').addEventListener('click', () => $('#flpick').click());
-$('#flpick').addEventListener('change', e => { if (e.target.files.length) flashUpload([...e.target.files]); e.target.value = ''; });
-$('#flrefresh').addEventListener('click', () => flashLoad());
 /* plain-language note for each partition subtype (mirrors the on-device Files screen) */
 const PART_WHAT = {
   app: "The firmware itself — this toolkit's compiled program; the chip boots from here.",
@@ -2338,6 +2384,9 @@ const PART_WHAT = {
   otadata: "A tiny marker recording which firmware slot the chip should boot next (used for over-the-air updates).",
   phy: "phy_init — factory radio calibration for the Wi-Fi / Bluetooth PHY (transmit power, frequency trim). Read once at every boot.",
   coredump: "Reserved space for a crash dump: if the firmware panics, a snapshot of memory is written here so the fault can be analysed later.",
+  '2nd stage': "Second-stage bootloader — the small program the chip's ROM starts first. ESP-IDF builds it together with the firmware and it is flashed at 0x0000.",
+  table: "The partition table — the list of name, type, offset and size of every partition. The bootloader and the firmware both read it; it is built from partitions.csv.",
+  littlefs: "LittleFS file system — the on-board ‘internal flash’ drive you browse on this tab (captures, the Rogue-AP portal, …). It has real folders, survives a power cut and needs no SD card.",
   spiffs: "SPIFFS file system — the on-board ‘internal flash’ drive you browse on this tab (captures, the Rogue-AP portal, …). It stores files directly on the chip, no SD card needed.",
   fat: "A FAT file system stored in the chip's own flash (not the SD card).",
   data: "A reserved data region of the on-board flash."
@@ -2377,7 +2426,7 @@ async function partErase() {
   try {
     const r = await post('/api/flash/part/erase?label=' + encodeURIComponent(partCur.label));
     toast(`${partCur.label}: ${r.msg || 'done'}`);
-    flashLoad();            /* usage bars may have changed */
+    fvFlash.path = '/'; fvFlash.load();   /* files and usage may have changed */
     renderPartMap(true);    /* sizes/labels may have changed */
     partShowHex(true);
   } catch (e) { alert('Format failed: ' + e.message); }
@@ -2397,8 +2446,11 @@ function openPartDetail(p) {
   const sz = n => n >= 1048576 ? (n / 1048576).toFixed(n % 1048576 ? 1 : 0) + ' MB' : (n / 1024).toFixed(0) + ' KB';
   const isNvs = p.sub === 'nvs';
   const isApp = p.type === 'app';
-  const human = isNvs || isApp;   /* has a friendly view; raw bytes folded away below */
-  const fmtBtn = isApp
+  const isBoot = p.type === 'boot', isLoader = p.sub === '2nd stage';
+  const human = isNvs || isApp || isBoot;   /* has a friendly view; raw bytes folded away below */
+  const fmtBtn = isBoot
+    ? `<span class="dim" style="font-size:12px">Read-only here: without it the board could not start.</span>`
+    : isApp
     ? `<span class="dim" style="font-size:12px">The firmware itself can't be formatted from here.</span>`
     : isNvs
       ? `<span class="dim" style="font-size:12px">The live settings store is protected — use a factory reset to clear it.</span>`
@@ -2406,7 +2458,8 @@ function openPartDetail(p) {
   /* NVS is shown as a key-value store, an app partition as readable firmware
      info; both fold the raw bytes away below for the curious. */
   const kv = isNvs ? `<div id="nvskv" style="margin:0 0 12px"><div class="dim" style="font-size:12px">reading key-value store…</div></div>`
-    : isApp ? `<div id="appinfo" style="margin:0 0 12px"><div class="dim" style="font-size:12px">reading firmware info…</div></div>` : '';
+    : isApp ? `<div id="appinfo" style="margin:0 0 12px"><div class="dim" style="font-size:12px">reading firmware info…</div></div>`
+    : isBoot ? `<div id="bootinfo" style="margin:0 0 12px"></div>` : '';
   const hexWrap = human
     ? `<details style="margin-top:2px"><summary class="dim" style="cursor:pointer;font-size:12px">show the raw bytes too</summary>
          <div class="dim" style="font-size:12px;margin:6px 0 2px">left: offset (hex) · middle: each byte (hex) · right: text:</div>
@@ -2415,15 +2468,17 @@ function openPartDetail(p) {
     : `<div class="dim" style="font-size:12px;margin-bottom:2px">Raw bytes — left: offset (hex) · middle: each byte (hex) · right: text:</div>
        <pre class="hex" id="parthex" style="max-height:46vh">reading…</pre>
        <div style="margin-top:6px"><button id="partmore" style="display:none"></button></div>`;
-  openModal(`Partition <code>${esc(p.label)}</code>`,
+  openModal(`${isBoot ? 'Flash region' : 'Partition'} <code>${esc(p.label)}</code>`,
     `<p style="margin:0 0 8px">${esc(partWhat(p))}</p>
-     <p class="dim" style="font-size:12px;margin:0 0 10px">This is a region of the chip's internal flash — <b>not a file</b>. Type ${esc(p.type)}/${esc(p.sub)} · ${sz(p.size)} · starts at 0x${p.addr.toString(16)}.</p>
+     <p class="dim" style="font-size:12px;margin:0 0 10px">This is a region of the chip's internal flash — <b>not a file</b>. Type ${esc(p.type)}/${esc(p.sub)} · ${sz(p.size)} ${p.used >= 0 ? ` (${humanSize(p.used)} used)` : ''} · starts at 0x${p.addr.toString(16).padStart(4, '0')}.</p>
      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">${fmtBtn}<span class="dim" id="partat" style="font-size:12px;margin-left:auto"></span></div>
      ${kv}${hexWrap}`, 'part');
   const fb = $('#partfmt'); if (fb) fb.addEventListener('click', partErase);
   const mb = $('#partmore'); if (mb) mb.addEventListener('click', () => partShowHex(false));
   if (isNvs) loadNvs();
   if (isApp) loadAppDesc(p.label);
+  if (isLoader) loadBootInfo();
+  else if (isBoot) loadPartTable();
   partShowHex(true);
 }
 /* human-readable view of an app (firmware) partition: project, version, build
@@ -2446,31 +2501,98 @@ async function loadAppDesc(label) {
     el.innerHTML = `<div class="dim" style="font-size:12px">${/empty slot|not an app/i.test(e.message) ? 'This app slot holds no firmware image.' : 'Could not read the firmware info: ' + esc(e.message)}</div>`;
   }
 }
+/* What sits at 0x0000: version and build date of the bootloader on the chip, and
+   the ESP-IDF source it is compiled from (nothing custom is added to it). */
+const BOOT_SRC = 'https://github.com/espressif/esp-idf/blob/v6.1/components/bootloader/subproject/main/bootloader_start.c';
+const BOOT_CODE = `/* ESP-IDF v6.1, components/bootloader/subproject/main/bootloader_start.c
+   (c) Espressif Systems, Apache-2.0 - shortened */
+void __attribute__((noreturn)) call_start_cpu0(void)
+{
+    // 1. Hardware initialization
+    if (bootloader_init() != ESP_OK) {
+        bootloader_reset();
+    }
+
+    // 2. Select the number of boot partition
+    bootloader_state_t bs = {0};
+    int boot_index = select_partition_number(&bs);
+    if (boot_index == INVALID_INDEX) {
+        bootloader_reset();
+    }
+
+    // 3. Load the app image for booting
+    bootloader_utility_load_boot_image(&bs, boot_index);
+}`;
+async function loadBootInfo() {
+  const el = $('#bootinfo'); if (!el) return;
+  let d = null;
+  try { d = await get('/api/flash/appdesc?label=bootloader'); } catch (e) {}
+  const row = (k, v) => `<dt>${k}</dt><dd style="text-align:left">${v}</dd>`;
+  el.innerHTML = `${d ? `<dl class="kv">${row('Built by', 'ESP-IDF ' + esc(d.idf))}${row('Built', esc(d.date))}${row('Version', String(d.version))}</dl>`
+      : '<div class="dim" style="font-size:12px">The bootloader on the chip carries no description.</div>'}
+    <p style="margin:10px 0 4px"><b>What happens at power-on</b></p>
+    <ol style="margin:0 0 10px;padding-left:20px;font-size:13px">
+      <li>The <b>ROM bootloader</b> (1st stage, fixed in the chip) loads this program from 0x0000 into RAM.</li>
+      <li>This <b>2nd-stage bootloader</b> sets up the flash and the clocks and reads the partition table at 0x8000.</li>
+      <li>It picks the firmware slot (here always <code>factory</code> at 0x10000), checks its checksum and SHA-256, and jumps to it.</li></ol>
+    <details open><summary class="dim" style="cursor:pointer;font-size:12px">its main function — the stock ESP-IDF code</summary>
+      <pre class="hex" style="max-height:40vh;margin:6px 0">${esc(BOOT_CODE)}</pre>
+      <a href="${BOOT_SRC}" class="acc" target="_blank" rel="noopener" style="font-size:12px">full source on GitHub ↗</a></details>`;
+}
+/* the partition table decoded from its raw 32-byte entries */
+async function loadPartTable() {
+  const el = $('#bootinfo'); if (!el) return;
+  try {
+    const b = ((await get(`/api/flash/part/read?label=${encodeURIComponent(partCur.label)}&off=0&len=512`)).hex.match(/../g) || []).map(x => parseInt(x, 16));
+    const u32 = o => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+    let rows = '';
+    for (let o = 0; o + 32 <= b.length && b[o] === 0xAA && b[o + 1] === 0x50; o += 32)
+      rows += `<tr><td><code>${esc(String.fromCharCode(...b.slice(o + 12, o + 28)).replace(/\0.*$/, ''))}</code></td><td>${b[o + 2] === 0 ? 'app' : b[o + 2] === 1 ? 'data' : b[o + 2]} / 0x${b[o + 3].toString(16).padStart(2, '0')}</td>
+        <td>0x${u32(o + 4).toString(16)}</td><td class="num">${humanSize(u32(o + 8))}</td></tr>`;
+    el.innerHTML = rows ? `<div class="table"><table><thead><tr><th>Name</th><th>Type / subtype</th><th>Offset</th><th class="num">Size</th></tr></thead><tbody>${rows}</tbody></table></div>` : '';
+  } catch (e) { el.innerHTML = `<div class="bad" style="font-size:12px">${esc(e.message)}</div>`; }
+}
 /* the partition table is shown inline in the Internal-flash view; tapping a row
    opens its detail (hex read / format). Loaded once, refreshed after a format. */
+let partMapAt = 0;
 async function renderPartMap(force) {
   const el = $('#partmap'); if (!el) return;
-  if (partMapLoaded && !force) return;
+  if (partMapLoaded && !force && Date.now() - partMapAt < 30000) return;   /* the used part changes slowly */
+  partMapAt = Date.now();
   try {
     const d = await get('/api/flash/parts');
     const hexa = n => '0x' + n.toString(16).padStart(6, '0');
-    const sz = n => n >= 1048576 ? (n / 1048576).toFixed(n % 1048576 ? 1 : 0) + 'M' : (n / 1024).toFixed(0) + 'K';
-    partList = d.parts;
-    const rows = d.parts.map((p, i) => `<tr class="partrow" data-pi="${i}"><td><code>${esc(p.label)}</code></td><td>${esc(p.type)}/${esc(p.sub)}</td><td class="num">${sz(p.size)}</td><td class="dim">${hexa(p.addr)}</td></tr>`).join('');
-    el.innerHTML = `<h3 style="margin:0 0 4px;font-size:14px">Flash partition table <span class="dim" style="font-weight:400;font-size:12px">· ${(d.chip / 1048576).toFixed(0)} MB chip · tap a row to read its bytes or format it</span></h3>
-      <div class="table"><table class="rowlink"><thead><tr><th>Name</th><th>Type/sub</th><th class="num">Size</th><th>Offset</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    /* regions in address order, with the unallocated gaps between them */
+    const list = []; let at = 0;
+    const gap = to => { if (to > at) list.push({label: 'unallocated', free: true, addr: at, size: to - at, used: -1}); };
+    d.parts.slice().sort((a, b) => a.addr - b.addr).forEach(p => { gap(p.addr); list.push(p); at = p.addr + p.size; });
+    gap(d.chip);
+    partList = list;
+    const col = p => p.free ? 'var(--dim)' : p.type === 'boot' ? '#f778ba' : p.type === 'app' ? 'var(--accent)' : /^nvs/.test(p.sub) ? 'var(--good)'
+      : /littlefs|spiffs|fat/.test(p.sub) ? '#d29922' : p.sub === 'coredump' ? 'var(--bad)' : 'var(--dim)';
+    const pct = p => p.used >= 0 ? p.used * 100 / p.size : null;
+    const pc = p => pct(p) === null ? '' : pct(p) > 0 && pct(p) < 1 ? '<1%' : Math.round(pct(p)) + '%';
+    const seg = list.map((p, i) => `<${p.free ? 'div' : 'button'} class="pseg${p.free ? ' free' : ''}" data-pi="${i}" style="--c:${col(p)};flex:${p.size} 1 0"
+        title="${esc(p.label)} · ${hexa(p.addr)} – ${hexa(p.addr + p.size - 1)} · ${humanSize(p.size)}${pc(p) ? ' · ' + pc(p) + ' used' : ''}">
+        ${pct(p) !== null ? `<i style="width:${pct(p)}%"></i>` : ''}<b>${esc(p.label)}</b><span>${humanSize(p.size)}</span><span>${pc(p)}</span></${p.free ? 'div' : 'button'}>`).join('');
+    const rows = list.map((p, i) => `<tr${p.free ? '' : ` class="partrow" data-pi="${i}"`}><td><span class="pdot" style="background:${p.free ? 'transparent' : col(p)};border:1px solid ${col(p)}"></span>${p.free ? '<span class="dim">unallocated</span>' : `<code>${esc(p.label)}</code>`}${p.running ? ' <span class="tag good">running</span>' : ''}</td>
+        <td class="dim">${p.free ? '' : `${esc(p.type)} / ${esc(p.sub)}`}</td><td class="num">${humanSize(p.size)}</td>
+        <td>${pct(p) === null ? '' : `<span class="pused"><i style="width:${pct(p)}%;background:${col(p)}"></i></span>${humanSize(p.used)} <span class="dim">(${pc(p)})</span>`}</td>
+        <td class="dim">${hexa(p.addr)}</td><td class="dim">${hexa(p.addr + p.size - 1)}</td></tr>`).join('');
+    el.innerHTML = `<h3 style="margin:0 0 6px;font-size:14px">Flash layout <span class="dim" style="font-weight:400;font-size:12px">· ${(d.chip / 1048576).toFixed(0)} MB chip · solid = used, pale = free · small regions are drawn wider than they are · click one for details</span></h3>
+      <div class="table" style="margin-bottom:8px"><div class="pmap">${seg}</div></div>
+      <div class="table"><table class="rowlink"><thead><tr><th>Name</th><th>Type</th><th class="num">Size</th><th>Used</th><th>Start</th><th>End</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     partMapLoaded = true;
-    const tb = el.querySelector('tbody');
-    if (tb) tb.addEventListener('click', e => { const r = e.target.closest('.partrow'); if (r) openPartDetail(partList[+r.dataset.pi]); });
   } catch (e) { el.innerHTML = `<div class="bad" style="font-size:12px">Could not read partitions: ${esc(e.message)}</div>`; }
 }
 
-/* Only poll the SD card list / log while the Files tab is on screen or an
-   upload is running, so the card isn't hit every few seconds in the
+$('#partmap').addEventListener('click', e => { const r = e.target.closest('[data-pi]'), p = r && partList[+r.dataset.pi]; if (p && !p.free) openPartDetail(p); });
+
+/* Only poll the drives / log while the Files tab is on screen, so the card isn't hit every few seconds in the
    background (keeps it free for FTP and pcap). */
-async function sdLoadIfActive() { if (activeTab === 'files' || sdUploading) { if (!flUploading) flashLoad(); return sdLoad(); } }
-async function sdLogIfActive() { if (activeTab === 'files' || sdUploading) return sdPollLog(); }
-every(sdLoadIfActive, () => sdUploading ? 4000 : 6000);
+async function filesIfActive() { if (activeTab === 'files') return filesRefresh(); }
+async function sdLogIfActive() { if (activeTab === 'files') return sdPollLog(); }
+every(filesIfActive, 6000);
 every(sdLogIfActive, 2000);
 /* ---------- Flight radar ----------
    The board queries adsb.lol and predicts the closest approach; this tab
@@ -2881,15 +3003,19 @@ function frTables() {
   const rowCls = a => a.hex === frSel ? ' class="sel"' : '';
   /* overflights: straight-line course within the watch zone in the next 30 min */
   $('#frzonetxt').textContent = uDist(frZone(), -1);
-  const pred = fr.ac.filter(a => { const t = frCpaIn(a); return frShown(a) && t > 0 && t < 1800 && a.cpa.d < frZone(); })
-                    .sort((p, q) => frCpaIn(p) - frCpaIn(q)).slice(0, 25);
-  $('#frpred tbody').innerHTML = pred.length ? pred.map(a => {
+  const inZone = a => a.cpa.d < frZone();
+  /* the selected one always: its closest point is drawn on the map */
+  const pred = fr.ac.filter(a => { const t = frCpaIn(a); return frShown(a) && t > 0 && t < 1800 && (inZone(a) || a.cpa.d < 100 || a.hex === frSel); })
+                    .sort((p, q) => inZone(q) - inZone(p) || frCpaIn(p) - frCpaIn(q)).slice(0, 40);
+  const nz = pred.filter(inZone).length;
+  $('#frpred tbody').innerHTML = pred.length ? pred.map((a, i) => {
+    const sep = i === nz ? `<tr><td colspan="7" class="dim" style="font-size:11px;padding-top:10px">${nz ? '' : 'None through your zone. '}Passing outside your ${uDist(frZone(), -1)} zone:</td></tr>` : '';
     const elev = a.alt !== null && !a.gnd ? Math.round(Math.atan2(a.alt * 0.3048, Math.max(a.cpa.d, 0.05) * 1000) * 180 / Math.PI) + '°' : '—';
-    return `<tr data-hex="${a.hex}"${rowCls(a)}><td><b style="color:${frCol(a)}">●</b> ${a.w ? '<span class="frwatch">★</span>' : ''}${esc(frName(a))}${a.cpa.d < 2 ? '<span class="frover">OVERHEAD</span>' : ''}</td>
+    return sep + `<tr data-hex="${a.hex}"${rowCls(a)}><td><b style="color:${frCol(a)}">●</b> ${a.w ? '<span class="frwatch">★</span>' : ''}${esc(frName(a))}${a.cpa.d < 2 ? '<span class="frover">OVERHEAD</span>' : ''}</td>
       <td>${esc(a.t || '')}</td><td class="num">${frEta(frCpaIn(a))}</td><td class="num">${uDist(a.cpa.d)}</td>
       <td>${frCompass(a.cpa.b)} <span class="dim">${Math.round(a.cpa.b)}°</span></td><td class="num">${frAlt(a)}</td><td class="num">${elev}</td></tr>`;
   }).join('') : `<tr><td colspan="7" class="empty">${fr.loc ? 'Nothing heading your way in the next 30 minutes.' : 'Waiting for a location.'}</td></tr>`;
-  $('#frpredsum').textContent = pred.length ? pred.length + ' expected' : '';
+  $('#frpredsum').textContent = pred.length ? `${nz} through your zone · ${pred.length - nz} farther away` : '';
 
   const rows = fr.ac.filter(frShown).slice(0, 120);
   $('#frtbl tbody').innerHTML = rows.length ? rows.map(a => `<tr data-hex="${a.hex}"${rowCls(a)}>

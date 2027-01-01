@@ -370,6 +370,17 @@ static int16_t c16(double v)
     return (int16_t)std::clamp(lround(v), -30000L, 30000L);
 }
 
+/* Pulls a far-away line end closer along the same direction: at high zoom a
+   minute of flight is thousands of pixels, and clamping x and y separately would
+   turn the line. The start is on the screen, so nothing visible changes. */
+static void shorten(double x0, double y0, double *x1, double *y1)
+{
+    double len = std::max(fabs(*x1 - x0), fabs(*y1 - y0));
+    if (len <= 2000) return;
+    *x1 = x0 + (*x1 - x0) * 2000 / len;
+    *y1 = y0 + (*y1 - y0) * 2000 / len;
+}
+
 static int64_t unix_ms(void)
 {
     struct timeval tv;
@@ -590,6 +601,7 @@ static void build_scene(void)
                 double la2, lo2, x2, y2;
                 dead_reckon(i, dt + VECTOR_S, &la2, &lo2);
                 project(la2, lo2, &x2, &y2);
+                shorten(x, y, &x2, &y2);
                 a.vx = c16(x2);
                 a.vy = c16(y2);
                 a.fl |= SC_VEC;
@@ -604,6 +616,7 @@ static void build_scene(void)
                     double d = f.gs_kt * 0.514444 * std::min(t, 3600.0), tr = f.track * M_PI / 180.0, x2, y2;
                     project(lat + d * cos(tr) / 111320.0, lon + d * sin(tr) / (111320.0 * cos(lat * M_PI / 180.0)), &x2,
                             &y2);
+                    shorten(x, y, &x2, &y2);
                     a.cx = c16(x2);
                     a.cy = c16(y2);
                     a.fl |= SC_CPA;
@@ -1405,8 +1418,15 @@ static void on_list(lv_event_t *)
     }
 }
 
+#define PASS_FAR_KM 100 /* overflight list: how far outside the watch zone still counts */
+
+static bool cpa_in_zone(const flight_t &f) { return f.cpa_km < g_settings.fl_zone_km; }
+
+/* the ones through the watch zone first, each group soonest first */
 static int cmp_cpa(const void *a, const void *b)
 {
+    bool za = cpa_in_zone(*(const flight_t *)a), zb = cpa_in_zone(*(const flight_t *)b);
+    if (za != zb) return za ? -1 : 1;
     float ta = ((const flight_t *)a)->cpa_s, tb = ((const flight_t *)b)->cpa_s;
     return ta < tb ? -1 : ta > tb;
 }
@@ -1508,11 +1528,12 @@ static void on_passes(lv_event_t *)
 {
     lv_obj_t *body = ui_sheet(S.content, "Overflights: aircraft, satellites");
     lv_obj_set_style_pad_row(body, 4, 0);
-    char it[200], zd[16];
+    char it[260], zd[16];
     u_dist(zd, sizeof(zd), g_settings.fl_zone_km, -1);
     snprintf(it, sizeof(it),
-             "Aircraft whose current heading brings them within your %s zone in the next 30 min, soonest first "
-             "(straight-line estimate - turns and descents change it). Zone size: radar settings.",
+             "Aircraft whose current heading brings them closer in the next 30 min, soonest first: through your "
+             "%s zone, then the ones passing farther away. Straight-line estimate - turns and descents change it. "
+             "Zone size: radar settings.",
              zd);
     lv_obj_t *intro = ui_label(body, &lv_font_montserrat_10, UI_COL_TEXT_DIM, it);
     lv_label_set_long_mode(intro, LV_LABEL_LONG_WRAP);
@@ -1524,12 +1545,20 @@ static void on_passes(lv_event_t *)
     int m = 0;
     for (int i = 0; i < S.n; i++) {
         const flight_t &f = S.list[i];
-        if (!hidden(f) && f.cpa_s > dt && f.cpa_s - dt < 1800 && f.cpa_km < g_settings.fl_zone_km) tmp[m++] = f;
+        /* the selected one always: its closest point is drawn on the map */
+        if (!hidden(f) && f.cpa_s > dt && f.cpa_s - dt < 1800 &&
+            (cpa_in_zone(f) || f.cpa_km < PASS_FAR_KM || f.icao == S.sel))
+            tmp[m++] = f;
     }
     qsort(tmp, m, sizeof(flight_t), cmp_cpa);
     if (m == 0) ui_label(body, &lv_font_montserrat_12, UI_COL_TEXT_DIM, "Nothing heading your way right now.");
     for (int i = 0; i < m && i < 40; i++) {
         const flight_t &f = tmp[i];
+        if (!cpa_in_zone(f) && (i == 0 || cpa_in_zone(tmp[i - 1]))) {
+            char cap[48];
+            snprintf(cap, sizeof(cap), "PASSING OUTSIDE YOUR %s ZONE", zd);
+            ui_caption(body, cap);
+        }
         char nb[10], ab[16], tb[16], left[32], right[40], sub[80];
         fmt_alt(ab, sizeof(ab), f);
         fmt_dur(tb, sizeof(tb), f.cpa_s - dt);

@@ -83,10 +83,11 @@ typedef struct {
     char last_err[64];   /* last write error, "" if none */
 } pcap_state_t;
 
-/* Start recording every captured frame to a .pcap file on the SD card (needs
+/* Start recording every captured frame to a .pcap file on the SD card
+   or the internal flash, see g_settings.capture_target (needs
    the sniffer to be running, or it starts the next time it is). Link type
    follows the current sniffer mode: Ethernet for LAN, 802.11 for Air.
-   The path is composed as /sdcard/captures/YYYYMMDD-HHMMSS-<mode>.pcap. */
+   The path is composed as <drive>/captures/YYYYMMDD-HHMMSS-<mode>.pcap. */
 bool sniffer_pcap_start(void);
 void sniffer_pcap_stop(void);
 void sniffer_pcap_state(pcap_state_t *out);

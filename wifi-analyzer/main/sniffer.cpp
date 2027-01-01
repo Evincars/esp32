@@ -150,7 +150,7 @@ static void pcap_write_global(FILE *f, int lt)
 static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
 {
     /* The whole file write runs under s_pcap_io - NOT the global s_lock - so a slow
-       SPIFFS/SD write can never block sniffer_get()/sniffer_stats() on the UI thread
+       flash/SD write can never block sniffer_get()/sniffer_stats() on the UI thread
        (that froze the device and made Stop unresponsive). s_pcap_io also serializes
        this write against sniffer_pcap_stop()'s fclose, so the handle can't be closed
        out from under an in-flight fwrite. */
@@ -161,7 +161,7 @@ static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
     if (f) {
         /* Serialize the card write against web upload/download with a NON-blocking
            try-lock: if an upload is holding the card we skip this frame (live capture
-           keeps running) and count the drop. Internal flash (SPIFFS) has no such
+           keeps running) and count the drop. Internal flash (LittleFS) has no such
            lock, so none is taken there. */
         if (s_pcap_flash || sdcard_io_lock(0)) {
             /* wallclock-ish timestamp: boot base in seconds, offset by pk->t_ms */
@@ -181,6 +181,9 @@ static void pcap_record(const sniff_pkt_t *pk, const uint8_t *data)
                 /* flush every ~128 KiB so Wireshark can tail the live file */
                 if (s_pcap.bytes - s_pcap_flushed_at > 128 * 1024) {
                     fflush(f);
+                    /* LittleFS publishes the size and data of an open file only on
+                       sync/close: without this a power cut would lose all of it */
+                    if (s_pcap_flash) fsync(fileno(f));
                     s_pcap_flushed_at = s_pcap.bytes;
                 }
             } else {
@@ -213,24 +216,11 @@ bool sniffer_pcap_start(void)
     localtime_r(&now, &tm);
     char name[160];
     const char *modestr = s_mode == SNIFF_MODE_LAN ? "lan" : "air";
-    if (flash) {
-        /* SPIFFS is a FLAT filesystem with a 32-char object-name limit
-           (CONFIG_SPIFFS_OBJ_NAME_LEN), and the "/flash" base path is stripped
-           before SPIFFS sees the name. A "/captures/YYYYMMDD-HHMMSS-lan.pcap"
-           name is 34 chars once the base is gone, so fopen() fails with
-           ENAMETOOLONG - which the old code mis-reported as "flash full". Use a
-           short, unique, subdir-free name that fits: /cap-MMDD-HHMMSS-x.pcap. */
-        snprintf(name, sizeof(name), "%s/cap-%02d%02d-%02d%02d%02d-%c.pcap", root,
-                 tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, modestr[0]);
-    } else {
-        /* SD card is FAT: long names and a tidy captures/ subfolder are fine.
-           mkdir may fail with EEXIST, which we ignore. */
-        char dir[64];
-        snprintf(dir, sizeof(dir), "%s/captures", root);
-        mkdir(dir, 0755);
-        snprintf(name, sizeof(name), "%s/captures/%04d%02d%02d-%02d%02d%02d-%s.pcap", root,
-                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, modestr);
-    }
+    /* both drives have real folders; mkdir fails with EEXIST from the second time on */
+    snprintf(name, sizeof(name), "%s/captures", root);
+    mkdir(name, 0755);
+    snprintf(name, sizeof(name), "%s/captures/%04d%02d%02d-%02d%02d%02d-%s.pcap", root, tm.tm_year + 1900,
+             tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, modestr);
     FILE *f = fopen(name, "wb");
     if (!f) {
         strlcpy(s_pcap.last_err, flash ? "fopen failed (flash full?)" : "fopen failed (SD not mounted?)",
@@ -871,8 +861,8 @@ static void process(const stage_hdr_t *h, const uint8_t *data, sniff_pkt_t *pk)
         if (tr.head) tr.head->m.head_seq = seq;
         if (tr.head || tr.cont) (tr.head ? tr.head : tr.cont)->m.last_seq = seq;
     } /* release s_lock BEFORE the file write */
-    /* Append to the live .pcap without holding s_lock: writing a frame to SPIFFS
-       (internal flash) or the SD card can block for a long time (SPIFFS GC), and
+    /* Append to the live .pcap without holding s_lock: writing a frame to
+       internal flash or the SD card can block for a long time (sector erases), and
        must never stall the UI thread's sniffer_get()/sniffer_stats() - that froze
        the whole device and made the Stop button unresponsive. pcap_record() takes
        its own s_pcap_io lock. */
@@ -937,8 +927,8 @@ static bool alloc_buffers(void)
         return false;
     }
     /* The worker stack stays in INTERNAL RAM on purpose: this task calls
-       pcap_record(), which writes the live .pcap to internal-flash SPIFFS when the
-       capture target is flash, and a SPIFFS write disables the CPU cache (flash
+       pcap_record(), which writes the live .pcap to the internal flash when the
+       capture target is flash, and a flash write disables the CPU cache (flash
        auto-suspend is off). A PSRAM stack is unreachable while the cache is off, so
        a PSRAM-stacked task would crash on the first flash write. 6 KB is modest and
        the task is created once and reused. */

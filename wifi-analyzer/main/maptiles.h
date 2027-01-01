@@ -22,7 +22,7 @@ typedef enum {
 
 #define MAP_TILE 256
 #define MAP_ZOOM_MIN 5
-#define MAP_ZOOM_MAX 13
+#define MAP_ZOOM_MAX 16 /* ~1.5 m per pixel, same as the web dashboard */
 
 const char *maptiles_style_name(int style);
 /* Required credit line to show over the map ("" for MAP_STYLE_NONE). */

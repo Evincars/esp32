@@ -124,3 +124,7 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 
 # WireGuard handshakes (Curve25519 + BLAKE2s) run in the lwIP thread: ~2 KB more stack
 CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=5120
+
+# LittleFS on the internal "storage" partition: real folders, names up to 127
+# characters (the component's default is 63).
+CONFIG_LITTLEFS_OBJ_NAME_LEN=128

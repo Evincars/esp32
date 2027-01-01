@@ -134,43 +134,106 @@ static int auth_cb(byte authType, WS_UserAuthData *ad, void *)
     return WOLFSSH_USERAUTH_INVALID_PASSWORD;
 }
 
-static void ssh_write(WOLFSSH *ssh, const char *s)
+/* Sends everything: wolfSSH takes at most one packet per call and refuses while
+   the client's receive window is full or keys are being exchanged. In both cases
+   the way out is to process the client's next packet. */
+static bool ssh_send(WOLFSSH *ssh, const char *p, size_t n, bool err)
 {
-    wolfSSH_stream_send(ssh, (byte *)s, strlen(s));
+    while (n) {
+        /* the stack is in PSRAM, so is most of what is sent: fine, lwIP copies it */
+        uint32_t want = n > 8192 ? 8192 : (uint32_t)n;
+        int r = err ? wolfSSH_extended_data_send(ssh, (byte *)p, want) : wolfSSH_stream_send(ssh, (byte *)p, want);
+        if (r > 0) {
+            p += r;
+            n -= r;
+            continue;
+        }
+        if (r != WS_WINDOW_FULL && r != WS_REKEYING && r != WS_WANT_WRITE && r != 0) return false;
+        word32 ch = 0;
+        int w = wolfSSH_worker(ssh, &ch);
+        if (w != WS_SUCCESS && w != WS_CHAN_RXD && w != WS_REKEYING && w != WS_WANT_READ && w != WS_WANT_WRITE)
+            return false;
+    }
+    return true;
 }
 
-static void ssh_out(const char *text, void *ctx) { ssh_write((WOLFSSH *)ctx, text); }
+static void ssh_write(WOLFSSH *ssh, const char *s) { ssh_send(ssh, s, strlen(s), false); }
+
+static void io_write(const char *d, size_t n, bool err, void *ctx)
+{
+    if (!ssh_send((WOLFSSH *)ctx, d, n, err)) cli_connection_lost();
+}
+
+static int io_read(uint8_t *buf, size_t n, void *ctx)
+{
+    for (;;) {
+        int r = wolfSSH_stream_read((WOLFSSH *)ctx, buf, n);
+        if (r > 0) return r;
+        if (r == WS_EOF) return 0;
+        if (r != WS_WANT_READ && r != WS_WANT_WRITE && r != WS_REKEYING) return -1;
+    }
+}
+
+/* `ssh user@board "command"`: runs it with the client's stdin and stdout and
+   returns its exit status. This is how files are downloaded and uploaded. */
+static int run_exec(WOLFSSH *ssh)
+{
+    const char *cmd = wolfSSH_GetSessionCommand(ssh);
+    cli_io_t io = {io_write, io_read, ssh};
+    cli_session_begin();
+    return cmd ? cli_execute(cmd, &io) : 1;
+}
 
 /* Minimal line editor over the shell channel, feeding whole lines to the CLI. */
 static void run_shell(WOLFSSH *ssh)
 {
+    cli_io_t io = {io_write, nullptr, ssh};
+    cli_session_begin();
     ssh_write(ssh, cli_banner());
     ssh_write(ssh, cli_prompt());
 
-    char line[160];
+    char line[CLI_LINE_MAX];
     int len = 0;
+    int esc = 0;    /* inside an escape sequence (arrow keys...): swallowed */
+    byte last = 0;
     byte buf[96];
     for (;;) {
         int n = wolfSSH_stream_read(ssh, buf, sizeof(buf));
-        if (n == WS_WANT_READ || n == WS_WANT_WRITE) continue;
+        if (n == WS_WANT_READ || n == WS_WANT_WRITE || n == WS_REKEYING) continue;
         if (n <= 0) break; /* EOF, disconnect, or error */
         for (int i = 0; i < n; i++) {
-            byte c = buf[i];
+            byte c = buf[i], prev = last;
+            last = c;
+            if (esc) {
+                esc = esc == 1 ? (c == '[' || c == 'O' ? 2 : 0) : (c >= 0x40 && c < 0x7f ? 0 : 2);
+                continue;
+            }
+            if (c == '\n' && prev == '\r') continue; /* CRLF is one Enter */
             if (c == '\r' || c == '\n') {
                 ssh_write(ssh, "\r\n");
                 if (len > 0) {
                     line[len] = 0;
-                    if (strcmp(line, "exit") == 0 || strcmp(line, "quit") == 0) return;
-                    cli_execute(line, ssh_out, ssh);
+                    if (!strcmp(line, "exit") || !strcmp(line, "quit") || !strcmp(line, "logout")) return;
+                    cli_execute(line, &io);
                     len = 0;
                 }
                 ssh_write(ssh, cli_prompt());
+            } else if (c == 0x1b) {
+                esc = 1;
+            } else if (c == 0x04) { /* Ctrl+D */
+                if (len == 0) return;
+            } else if (c == 0x03) { /* Ctrl+C */
+                len = 0;
+                ssh_write(ssh, "^C\r\n");
+                ssh_write(ssh, cli_prompt());
             } else if (c == 0x7f || c == 0x08) {
                 if (len > 0) {
+                    /* a UTF-8 character is one column: drop all of its bytes */
+                    while (len > 1 && ((byte)line[len - 1] & 0xC0) == 0x80) len--;
                     len--;
                     ssh_write(ssh, "\b \b");
                 }
-            } else if (c >= 0x20 && c < 0x7f && len < (int)sizeof(line) - 1) {
+            } else if (c >= 0x20 && len < (int)sizeof(line) - 1) {
                 line[len++] = c;
                 char e[2] = {(char)c, 0};
                 ssh_write(ssh, e); /* echo */
@@ -182,9 +245,6 @@ static void run_shell(WOLFSSH *ssh)
 static void server_task(void *)
 {
     wolfSSH_Init();
-#ifdef DEBUG_WOLFSSH
-    wolfSSH_Debugging_ON(); /* prints the handshake / algorithm negotiation to serial */
-#endif
     WOLFSSH_CTX *ctx = wolfSSH_CTX_new(WOLFSSH_ENDPOINT_SERVER, nullptr);
     if (!ctx) {
         ESP_LOGE(TAG, "CTX_new failed");
@@ -240,14 +300,28 @@ static void server_task(void *)
         WOLFSSH *ssh = wolfSSH_new(ctx);
         if (ssh) {
             wolfSSH_set_fd(ssh, cs);
-            int r = wolfSSH_accept(ssh);
+#ifdef DEBUG_WOLFSSH
+            wolfSSH_Debugging_ON(); /* prints the handshake / algorithm negotiation to serial */
+#endif
+            int r = wolfSSH_accept(ssh), status = 0;
+#ifdef DEBUG_WOLFSSH
+            wolfSSH_Debugging_OFF(); /* several lines per packet would cripple file transfers */
+#endif
             if (r == WS_SUCCESS) {
-                run_shell(ssh);
+                if (wolfSSH_GetSessionType(ssh) == WOLFSSH_SESSION_EXEC) status = run_exec(ssh);
+                else run_shell(ssh);
             } else {
                 int e = wolfSSH_get_error(ssh);
                 ESP_LOGW(TAG, "handshake failed (accept=%d err=%d %s)", r, e, wolfSSH_ErrorToName(e));
             }
-            wolfSSH_stream_exit(ssh, 0);
+            wolfSSH_stream_exit(ssh, status);
+            /* Closing with unread input makes lwIP send a reset, and the client would
+               lose the end of a download: let it finish and hang up first. */
+            shutdown(cs, SHUT_WR);
+            struct timeval bye = {2, 0};
+            setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, &bye, sizeof(bye));
+            char sink[64];
+            for (int i = 0; i < 4096 && recv(cs, sink, sizeof(sink), 0) > 0; i++) {}
             wolfSSH_free(ssh);
         }
         close(cs);
@@ -284,8 +358,8 @@ bool ssh_server_start(void)
     s_running = true;
 
     /* Put the big SSH/crypto stack in PSRAM so it doesn't eat scarce internal
-       DRAM. The task itself never touches flash (NVS writes happen in the caller),
-       so a PSRAM stack is safe here. A fresh dynamic TCB+stack is allocated on
+       DRAM. The task itself never touches flash (NVS writes happen in the caller,
+       file commands in the CLI's helper task), so a PSRAM stack is safe here. A fresh dynamic TCB+stack is allocated on
        every start and freed by vTaskDeleteWithCaps() on exit -- unlike a reused
        static TCB, this leaves no window where a just-stopped task and a new one
        share the same control block (which corrupted the restart). */

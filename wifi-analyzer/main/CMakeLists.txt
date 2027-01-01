@@ -73,6 +73,8 @@ idf_component_register(
         "ui/ui_files.cpp"
         "ui/ui_ping.cpp"
         "flashfs.cpp"
+        "flashmap.cpp"
+        "fsops.cpp"
         "resman.cpp"
     INCLUDE_DIRS "." "ui"
     EMBED_TXTFILES "web/index.html"
@@ -108,7 +110,7 @@ idf_component_register(
         nvs_flash
         sdmmc
         spi_flash
-        spiffs
+        joltwallet__littlefs
         wireguard
 )
 

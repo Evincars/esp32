@@ -51,8 +51,11 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   - *Broadcast* - a non-connectable advertising airtime/RF test (confirm-gated, benign payload, rotating random
     addresses). Deliberately **not** crafted to trigger pairing/notification pop-ups on other devices.
 - **SSH server** - log in over SSH (wolfSSH) and drive the toolkit from a terminal: `ssh root@<board-ip>`.
-  The console has commands for `sys`, `net`, `scan`, `hosts`, `ports <ip>` and `tv` (see `help`), so a LAN scan or
-  port scan shows up in your PC terminal. Editable user/password/port, an auto-generated ECC host key (stored in
+  The console is the board's own (not a Linux shell): files on both drives (`ls`, `cd`, `cat`, `cp`, `mv`, `rm -r`,
+  `mkdir`, `df`...), `service` (start/stop HTTP, FTP, sniffer, PCAP recording, VPN), `ps`/`kill`, `scan`, `hosts`,
+  `ports <ip>`, `ping`, `tv` - see `help`, or **? Commands** on the dashboard's SSH tile. Files are transferred by
+  running one command: `ssh root@<ip> "get /flash/a.pcap" > a.pcap` and `ssh root@<ip> "put /sdcard/b.txt" < b.txt`
+  (no scp/sftp). Editable user/password/port, an auto-generated ECC host key (stored in
   NVS), and an on-device enable toggle. Crypto is software-only (the wolfSSL ESP32 hardware-crypto port predates
   ESP-IDF 6.1), so the first key exchange takes a few seconds. Set up on the **SSH** tile.
 - **TV cast** - finds DIAL devices on the LAN over SSDP (a Samsung TV exposes DIAL on port 8008) and launches apps
@@ -136,19 +139,24 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
   replay, spoofed source, rate limit, bad MAC). The lwIP task stack is 5120 B (`sdkconfig.defaults`) for the
   handshake's crypto. **Security:** the web dashboard has no password, so anyone on your LAN can download client
   configs; keep the web server off when you don't need it.
-- **Browser file manager** - the HTTP dashboard's **Files & SD** tab switches between **Internal flash** and the
-  **SD card** with a sub-tab, and shows a usage bar for each drive (how full it is) that doubles as the switcher.
-  Each drive lists its files with a breadcrumb, create-folder, download, delete and drag-and-drop upload. Uploads
-  use a plain `POST` body so very large files (gigabytes on a 256 GB card) stream through without ever living in RAM.
+- **Browser file manager** - the HTTP dashboard's **Files & SD** tab shows a usage bar for each drive (**Internal
+  flash**, **SD card**); clicking one opens it. Both use the same file view: breadcrumb, filter, sorting,
+  create-folder, view, download, delete (folders with their content) and drag-and-drop upload. Uploads go through a
+  queue with a panel at the bottom right (progress, speed, errors, cancel, retry) that stays while you switch tabs.
+  They use a plain HTTP `POST` body - the FTP server is not involved - so very large files (gigabytes on a 256 GB
+  card) stream through without ever living in RAM.
   The on-device **Files** screen shows the same two drives, and at the internal-flash root the partition table with
   a flash map; tap a partition for a plain-language explanation (what NVS, phy_init, factory, storage... are for)
-  plus a read-only hex peek at its first bytes. On the web the partition table is tappable too: it reads any
-  partition's raw bytes as a paged hex dump, and can **format** a data partition (SPIFFS is reformatted, others
-  are erased; the firmware and the live `nvs` settings store are protected). The on-board SPIFFS `storage`
-  partition is **8 MB** (`partitions.csv`), leaving the 6 MB `factory` app slot untouched.
+  plus a read-only hex peek at its first bytes. The web draws the whole chip like a partition manager, including
+  the **bootloader** at 0x0000, the partition table and unallocated space, with the used part of each region. It
+  reads any region as a paged hex dump, decodes the partition table, and can **format** a data partition (`storage`
+  is reformatted, others are erased; bootloader, partition table, firmware and the live `nvs` settings store are
+  protected). `storage` is an **8 MB LittleFS** partition (`partitions.csv`) with real folders, leaving the 6 MB
+  `factory` app slot untouched. *Upgrading from a SPIFFS build:* the first boot reformats `storage`, so download
+  its files first, and flash with a full `idf.py flash` (the partition table changes).
 - **Web server** - HTTP dashboard on port 80 (QR code on the device) for any phone/PC on the same network: system
   metrics with a history chart, Wi-Fi details, AP table, LAN hosts, port scan results and a live packet list with
-  per-layer detail. Read-only, plus a "Rescan" button. Optionally started at boot.
+  per-layer detail. Read-only, plus a "Rescan" button. Optionally started at boot; can be stopped from its own tile.
 - **System monitor** - CPU load per core, die temperature (with min/max), battery voltage, internal RAM, PSRAM,
   app flash usage, 60 s history chart, chip and firmware details.
 - **Clock** - NTP time with a 60-tick seconds ring; time zone in Settings.
@@ -255,8 +263,9 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 | `main/netid.*` | MAC identity: randomize STA/AP/BT MACs to an HP OUI, persisted and re-applied at boot |
 | `main/bt_mgr.*` | BLE (NimBLE): observer scan, Nordic-UART peripheral, broadcast RF test; coexists with Wi-Fi |
 | `main/ui/ui_bluetooth.cpp` | Bluetooth screen (Scan / Device / Broadcast tabs) |
-| `main/cli.*` | transport-agnostic command console (scan/hosts/ports/tv/sys...) shared by SSH |
-| `main/ssh_server.*` | wolfSSH server: ECC host key, password auth, shell channel into the CLI |
+| `main/cli.*` | transport-agnostic command console (files, services, scan/hosts/ports/tv/sys...) used by SSH |
+| `main/flashfs.*`, `main/flashmap.*`, `main/fsops.*` | LittleFS on the internal flash; list of flash regions with used bytes; recursive delete |
+| `main/ssh_server.*` | wolfSSH server: ECC host key, password auth, shell and exec channels into the CLI |
 | `main/tvcast.*` | DIAL control: SSDP discovery and app launch/stop (YouTube, Netflix) |
 | `main/ui/ui_ssh.cpp` | SSH setup page (enable, user/password/port, host key) |
 | `main/ui/ui_tvcast.cpp` | TV cast page (discover devices, launch apps) |
