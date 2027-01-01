@@ -186,6 +186,22 @@ pre{margin:10px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,mon
 .sheet h3{margin:0 0 12px;font-size:15px;display:flex;justify-content:space-between;align-items:center;gap:10px}
 .sheet .x{cursor:pointer;color:var(--dim);border:1px solid var(--border);border-radius:4px;padding:2px 9px;font-size:12px;white-space:nowrap}
 @media (max-width:560px){.modal{padding:6px}.sheet{padding:12px}}
+/* per-feature info button + formatted info dialog */
+.ibtn{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:1px solid var(--border);color:var(--dim);font:italic 600 11px/1 Georgia,'Times New Roman',serif;flex:none}
+.ibtn:hover{color:var(--accent);border-color:var(--accent)}
+.infosheet{max-width:640px;max-height:88vh;display:flex;flex-direction:column;padding:0;overflow:hidden}
+.infosheet .infohdr{margin:0;padding:13px 18px;background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:1}
+.infobody{overflow:auto;padding:10px 18px 18px;font-size:13px;line-height:1.55;color:var(--text)}
+.infobody>p:first-child{margin-top:0}
+.infobody p{margin:7px 0}
+.infobody h4{margin:15px 0 5px;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--accent);font-weight:700}
+.infobody ul{margin:6px 0;padding-left:20px}
+.infobody li{margin:3px 0}
+.infobody b{font-weight:700;color:var(--text)}
+.infobody i{font-style:italic;color:var(--dim)}
+.infobody .ind{margin:7px 0;padding:2px 0 2px 13px;border-left:2px solid var(--border)}
+.infobody code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:color-mix(in srgb,var(--accent) 12%,transparent);border:1px solid var(--border);border-radius:4px;padding:0 5px}
+.infobody .warn{margin-top:12px;padding:8px 11px;border:1px solid var(--bad);border-radius:6px;background:color-mix(in srgb,var(--bad) 9%,transparent);font-size:12px}
 /* collapsible JSON / XML tree */
 .tree{font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;overflow:auto;max-height:70vh}
 .tree details{margin-left:13px;border-left:1px solid var(--border);padding-left:8px}
@@ -901,6 +917,7 @@ canvas#frmap.drag{cursor:grabbing}
   </div><!-- /vpn tab -->
 </main>
 <div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div class="sheet"><h3><span id="mtitle"></span><span class="x" onclick="closeModal()">✕ close</span></h3><div id="mbody"></div></div></div>
+<div class="modal" id="infomodal" onclick="if(event.target===this)closeInfo()"><div class="sheet infosheet"><h3 class="infohdr"><span id="infotitle"></span><span class="x" onclick="closeInfo()">✕ close</span></h3><div class="infobody" id="infobody"></div></div></div>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -1507,7 +1524,107 @@ syncPkControls();
 /* ---------- modal + payload renderers ---------- */
 function openModal(title, html, kind) { modalKind = kind || ''; $('#mtitle').innerHTML = title; $('#mbody').innerHTML = html; $('#modal').classList.add('show'); }
 function closeModal() { $('#modal').classList.remove('show'); modalKind = ''; tkOpen = 0; }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+/* ---------- per-feature info dialogs ---------- */
+const FEATURE_INFO = {
+  repeater: {title: 'Repeater', html: `
+    <p><b>What it does:</b> shares this board's Wi-Fi with your other devices as a second network — a range extender or pocket hotspot.</p>
+    <h4>How it works</h4>
+    <p>It runs in <b>APSTA</b> mode: the board stays a client of your router <i>(STA = station)</i> and at the same time hosts its own access point <i>(AP)</i>. A small <b>NAPT</b> router <i>(Network Address &amp; Port Translation — the same address-sharing your home router does)</i> bridges the two, so devices joining the board reach the internet through the uplink.</p>
+    <p>Live client count and per-side byte counters are shown. Editable AP SSID/password in the board's settings.</p>
+    <div class="warn">Starting it switches the Wi-Fi into AP+STA mode.</div>`},
+  netid: {title: 'MAC identity', html: `
+    <p><b>What it does:</b> randomizes the board's hardware addresses so it is harder to fingerprint or track across networks.</p>
+    <h4>How it works</h4>
+    <p>Every radio advertises a <b>MAC address</b> <i>(Media Access Control — a globally unique 6-byte hardware address)</i>. <b>Spoof</b> rewrites the Wi-Fi station, Wi-Fi AP and Bluetooth MACs to a random address under an HP vendor <b>OUI</b> <i>(Organizationally Unique Identifier — the first 3 bytes that name the maker)</i>, persists it and re-applies it at every boot.</p>
+    <p><b>Restore factory</b> returns the original burned-in MACs.</p>`},
+  beacon: {title: 'Beacon spam', html: `
+    <p><b>What it does:</b> fills the air with fake Wi-Fi networks, so a crowd of made-up SSIDs appears in the network list of nearby phones and laptops.</p>
+    <h4>How it works</h4>
+    <p>It transmits forged 802.11 <b>beacon frames</b> <i>(a beacon is the periodic broadcast every real access point sends to announce its name/SSID and capabilities)</i> from ever-changing BSSIDs. Set an SSID prefix to label them.</p>
+    <div class="warn">Transmitting drops this browser's Wi-Fi link. Authorized testing only.</div>`},
+  deauth: {title: 'Deauth', html: `
+    <p><b>What it does:</b> knocks devices off a Wi-Fi network — to test how it copes, or to force clients to reconnect (useful before a handshake capture).</p>
+    <h4>How it works</h4>
+    <p>It sends 802.11 <b>deauthentication frames</b> <i>(a management frame that tells a client it has been disconnected; in classic Wi-Fi it is unauthenticated, so anyone can forge it)</i>. Give a single <b>BSSID + channel</b>, or leave the BSSID empty to <b>flood all</b> — it hops channels and deauths every scanned AP at once.</p>
+    <div class="ind">WPA3 and 802.11w networks <b>(PMF — Protected Management Frames)</b> sign these frames and resist the attack.</div>
+    <div class="warn">Transmitting drops this browser's Wi-Fi link. Authorized testing only.</div>`},
+  handshake: {title: 'Handshake', html: `
+    <p><b>What it does:</b> captures a WPA/WPA2 login exchange so the network's password can be attacked <b>offline</b> on a PC — nothing is cracked on the board itself.</p>
+    <h4>How it works</h4>
+    <p>A WPA network proves a client knows the password with a four-message <b>4-way handshake</b> when it joins; those <b>EAPOL</b> frames <i>(the authentication messages, which are not encrypted)</i> — or a single <b>PMKID</b> from the first one — are enough. The board locks its monitor radio to the target's channel and writes every frame to a <code>.pcap</code> (Files tab to download). <b>Auto-deauth</b> briefly kicks clients so they re-handshake.</p>
+    <h4>Then</h4>
+    <p>Convert with <code>hcxpcapngtool</code> and run <code>hashcat</code> offline. WPA3 / PMF resist it.</p>
+    <div class="warn">Monitor mode (and auto-deauth) drop this browser's Wi-Fi link. Enter the BSSID + channel from the Scan tab. Authorized testing only.</div>`},
+  karma: {title: 'Probe / Karma', html: `
+    <p><b>What it does:</b> two lures aimed at devices that are quietly searching for networks they remember.</p>
+    <h4>Karma</h4>
+    <p>Listens for directed <b>probe requests</b> <i>(the little broadcasts a phone sends asking "is network X nearby?")</i> and instantly answers each with a matching fake AP — so a device hunting a remembered <b>open</b> network "finds" it here.</p>
+    <h4>Probe flood</h4>
+    <p>Sprays probe requests for a long list of common SSIDs from ever-changing MACs, filling nearby Wi-Fi trackers with phantom clients.</p>
+    <div class="warn">Both transmit and drop this browser's Wi-Fi link. Authorized testing only.</div>`},
+  blespam: {title: 'BLE spam', html: `
+    <p><b>What it does:</b> makes nearby phones and PCs flash Bluetooth pairing / "device nearby" popups.</p>
+    <h4>How it works</h4>
+    <p>It rapidly forges the proximity-pairing adverts used by <b>Apple</b> (iOS popups), <b>Microsoft Swift Pair</b> (Windows) and <b>Google Fast Pair</b> (Android), each from a fresh random address. Uses <b>BLE only</b> <i>(Bluetooth Low Energy)</i>, not Wi-Fi.</p>
+    <div class="ind">Coverage depends on the target's OS version — recent builds ignore much of the forged traffic.</div>
+    <div class="warn">Authorized testing only.</div>`},
+  badble: {title: 'Bad BLE', html: `
+    <p><b>What it does:</b> turns the board into a wireless keyboard and, once a phone or PC accepts it, auto-types a scripted sequence of keystrokes — enough to open a run box, launch an app or paste a command, hands-free.</p>
+    <h4>How it works</h4>
+    <p>It advertises as a standard <b>HID-over-GATT</b> peripheral <i>(HID-over-GATT is the Bluetooth LE profile every BLE keyboard/mouse uses to send "input reports" to a host)</i>. Once a host pairs — <b>Just Works</b>, i.e. no PIN or on-screen confirmation — and subscribes, it plays back a <b>DuckyScript</b> <i>(the keystroke-injection language of the USB Rubber Ducky)</i> over the air.</p>
+    <h4>Script commands (US layout)</h4>
+    <ul>
+      <li><code>REM</code> — comment &nbsp; <code>STRING</code> — type text</li>
+      <li><code>DELAY &lt;ms&gt;</code>, <code>DEFAULTDELAY &lt;ms&gt;</code> — pauses</li>
+      <li><code>ENTER TAB ESC SPACE BACKSPACE DELETE</code>, arrows, <code>HOME END PAGEUP PAGEDOWN CAPSLOCK</code>, <code>F1</code>–<code>F12</code></li>
+      <li><code>GUI</code> <i>(the Windows / Command key)</i>, <code>CTRL ALT SHIFT</code> combos, e.g. <code>GUI r</code></li>
+    </ul>
+    <p>Type your payload in the box above, or pick a built-in one on the device screen.</p>
+    <div class="warn">Whether a target accepts an unattended keyboard depends on its pairing policy; modern phones prompt first. Only on devices you own or are authorized to test.</div>`},
+  pwn: {title: 'Pwnagotchi', html: `
+    <p><b>What it does:</b> a hands-off handshake collector — it roams the Wi-Fi channels on its own and grabs every WPA login exchange nearby devices happen to emit.</p>
+    <h4>How it works</h4>
+    <p>The monitor radio hops across the 2.4 GHz channels and records every <b>WPA handshake / PMKID</b> it sees to a <code>.pcap</code> (Files tab to download), with a little mood face reacting to catches. It is fully <b>passive</b> — it never transmits.</p>
+    <div class="warn">Monitor mode drops this browser's Wi-Fi link while it runs. Authorized testing only.</div>`},
+  arp: {title: 'ARP spoof / MITM', html: `
+    <p><b>What it does:</b> puts this board in the middle of another LAN device's internet connection, so that device's traffic flows through (here: stops at) the board instead of going straight to the router.</p>
+    <h4>How it works</h4>
+    <p>Hosts on a LAN find each other's <b>MAC address</b> with <b>ARP</b> <i>(Address Resolution Protocol — which has no authentication, so any host can claim any IP)</i>. The board repeatedly tells the victim that the <b>gateway's</b> IP <i>(your router)</i> is at the board's MAC — and, <b>two-way</b>, tells the gateway the victim's IP is here too. The victim's upstream packets are then steered to the board: the classic <b>man-in-the-middle</b> (MITM) position.</p>
+    <div class="ind">No IP forwarding is set up, so the victim's internet is effectively <b>cut</b> while it runs (a foothold / disruption, not transparent relaying). Pair it with the Sniffer to observe. On <b>Stop</b> the true MAC/IP bindings are re-advertised, so the caches heal and the LAN recovers.</div>
+    <p>Enter a victim IP from the Network tab's LAN hosts (its MAC is optional — it is resolved if blank).</p>
+    <div class="warn">Works only on your own local network. Authorized testing only.</div>`},
+  rogue: {title: 'Rogue AP', html: `
+    <p><b>What it does:</b> a fake open "free Wi-Fi" that shows a login page and records whatever visitors type — a phishing / social-engineering simulation.</p>
+    <h4>How it works</h4>
+    <p>It opens an open access point; a built-in DNS redirector makes every lookup resolve to the board <i>(a captive portal — the forced sign-in page you meet on public Wi-Fi)</i> and serves a spoofed login page. Typed credentials appear in a live list. The page can be the built-in one or a custom folder (an <code>index.html</code>) on internal flash or SD.</p>
+    <div class="warn">Starting it <b>stops this web dashboard</b> — both want port 80. Authorized testing only.</div>`},
+  bt: {title: 'Bluetooth LE', html: `
+    <p><b>What it does:</b> a general Bluetooth Low Energy toolbox (the onboard radio, no extra hardware).</p>
+    <h4>Modes</h4>
+    <ul>
+      <li><b>Scan</b> — observe nearby advertisers: name, address, RSSI, vendor, and whether they use a randomized (private) address.</li>
+      <li><b>Advertise</b> — run a <b>Nordic UART</b> peripheral <i>(NUS — a simple two-way serial-over-BLE service)</i> so a phone can connect and exchange text.</li>
+      <li><b>Broadcast</b> — a deliberately benign non-connectable advert, an airtime / RF test (not pairing spam — that is the separate BLE spam tool).</li>
+    </ul>`},
+};
+function openInfo(key) { const d = FEATURE_INFO[key]; if (!d) return; $('#infotitle').textContent = d.title; $('#infobody').innerHTML = d.html; $('#infomodal').classList.add('show'); }
+function closeInfo() { $('#infomodal').classList.remove('show'); }
+/* drop a small "i" button into each feature header, just before its status chip */
+(function () {
+  const map = {'t-repstate': 'repeater', 't-nidstate': 'netid', 't-bcnstate': 'beacon', 't-dthstate': 'deauth',
+    't-hsstate': 'handshake', 't-pkstate': 'karma', 't-bsstate': 'blespam', 't-badstate': 'badble',
+    't-pwnstate': 'pwn', 't-arpstate': 'arp', 't-rogstate': 'rogue', 't-btstate': 'bt'};
+  for (const id in map) {
+    const el = document.getElementById(id);
+    if (!el || !FEATURE_INFO[map[id]]) continue;
+    const b = document.createElement('span');
+    b.className = 'ibtn'; b.textContent = 'i'; b.title = 'About this feature';
+    b.addEventListener('click', () => openInfo(map[id]));
+    el.parentNode.insertBefore(b, el);
+  }
+})();
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeInfo(); } });
 
 /* "not enough internal RAM" dialog: lists running features with Stop buttons so
    the user can free memory and retry. onStopped() runs after a feature stops.

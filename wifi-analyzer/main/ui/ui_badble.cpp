@@ -89,16 +89,19 @@ static void on_toggle(lv_event_t *)
 }
 
 #define BADBLE_INFO \
-    "A Bluetooth Low Energy keyboard is a standard HID-over-GATT peripheral. This turns the " \
-    "ESP32-S3 into one: it advertises as a keyboard, and once a host pairs (Just Works, no PIN) " \
-    "and subscribes to the input report, it plays back a DuckyScript - the same keystroke-" \
-    "injection language as a USB Rubber Ducky - over the air.\n\n" \
-    "Supported: REM, STRING, DELAY <ms>, DEFAULTDELAY, ENTER/TAB/ESC/SPACE/BACKSPACE/DELETE, " \
-    "arrow keys, HOME/END/PAGEUP/PAGEDOWN, CAPSLOCK, F1-F12, and GUI/WINDOWS/CTRL/ALT/SHIFT " \
-    "combos (US layout). Pick a built-in payload here, or POST a custom script from the web " \
-    "Tools tab.\n\n" \
+    "What it does: turns the ESP32-S3 into a wireless keyboard and, once a phone or PC accepts it, " \
+    "auto-types a scripted sequence of keystrokes - enough to open a run box, launch an app or " \
+    "paste a command, hands-free.\n\n" \
+    "It advertises as a standard HID-over-GATT peripheral (HID-over-GATT: the Bluetooth LE profile " \
+    "every BLE keyboard/mouse uses to send \"input reports\" to a host). Once a host pairs - Just " \
+    "Works, i.e. no PIN or on-screen confirmation - and subscribes to the input report, it plays " \
+    "back a DuckyScript (the same keystroke-injection language as a USB Rubber Ducky) over the air.\n\n" \
+    "Supported: REM (comment), STRING (type text), DELAY <ms>, DEFAULTDELAY, ENTER/TAB/ESC/SPACE/" \
+    "BACKSPACE/DELETE, arrow keys, HOME/END/PAGEUP/PAGEDOWN, CAPSLOCK, F1-F12, and GUI (the " \
+    "Windows/Command key) / CTRL / ALT / SHIFT combos (US layout). Pick a built-in payload here, " \
+    "or POST a custom script from the web Tools tab.\n\n" \
     "Whether a target accepts an unattended keyboard depends on its pairing policy; modern phones " \
-    "usually prompt. Authorized testing only."
+    "usually prompt first. Authorized testing only."
 
 lv_obj_t *ui_badble_create(void)
 {

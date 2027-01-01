@@ -879,18 +879,47 @@ static void on_info_close(lv_event_t *e)
 
 void ui_info(const char *title, const char *body)
 {
-    /* sized to the text, up to almost the whole screen (then it scrolls) */
-    lv_obj_t *mb = ui_dialog(title, 300, LV_SIZE_CONTENT);
-    ui_dialog_add_close(mb); /* always-visible close, so long text needs no scroll-to-bottom */
+    /* sized to the text, up to almost the whole screen (then it scrolls). No sticky
+       title bar: the title rides along inside the scrolling body, and only a small
+       close "X" is pinned to the corner so it is always reachable. */
+    lv_obj_t *mb = ui_dialog("", 300, LV_SIZE_CONTENT);
+    lv_obj_t *content = lv_msgbox_get_content(mb);
+    if (content) {
+        lv_obj_set_style_pad_top(content, 6, 0);
+        lv_obj_set_style_pad_bottom(content, 8, 0); /* the last line was clipped ~2 px */
+    }
+
+    if (title && title[0]) {
+        lv_obj_t *ttl = lv_msgbox_add_text(mb, title);
+        lv_obj_set_style_text_font(ttl, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(ttl, UI_COL_ACCENT, 0);
+        lv_obj_set_style_pad_right(ttl, 24, 0); /* clear of the floating X */
+        lv_obj_set_style_pad_bottom(ttl, 2, 0);
+        lv_label_set_long_mode(ttl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(ttl, LV_PCT(100));
+    }
     lv_obj_t *txt = lv_msgbox_add_text(mb, body);
     lv_label_set_long_mode(txt, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(txt, LV_PCT(100));
-    lv_obj_t *ok = ui_dialog_button(mb, "OK", UI_BTN_PRIMARY);
-    lv_obj_set_width(ok, 56);
-    lv_obj_add_event_cb(ok, on_info_close, LV_EVENT_CLICKED, mb);
+
+    /* floating close button: a direct child of the box (not the scrolling content),
+       so it stays put while the body scrolls - the only sticky element. */
+    lv_obj_t *x = lv_button_create(mb);
+    lv_obj_remove_style_all(x);
+    lv_obj_set_size(x, 22, 22);
+    lv_obj_set_style_radius(x, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(x, ui_col_neutral(1), 0);
+    lv_obj_set_style_bg_opa(x, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(x, ui_col_neutral(2), LV_STATE_PRESSED);
+    lv_obj_set_ext_click_area(x, 6);
+    lv_obj_align(x, LV_ALIGN_TOP_RIGHT, -2, 2);
+    lv_obj_add_event_cb(x, on_info_close, LV_EVENT_CLICKED, mb);
+    lv_obj_t *xl = ui_label(x, &lv_font_montserrat_12, UI_COL_TEXT, LV_SYMBOL_CLOSE);
+    icon_center(xl);
+
     /* content-sized boxes don't let the body scroll: past the cap, fix the height */
     lv_obj_update_layout(mb);
-    if (lv_obj_get_height(mb) >= 228) lv_obj_set_height(mb, 228);
+    if (lv_obj_get_height(mb) >= 226) lv_obj_set_height(mb, 226);
 }
 
 typedef struct {

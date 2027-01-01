@@ -118,14 +118,19 @@ static void on_rescan(lv_event_t *)
 }
 
 #define ARP_INFO \
-    "Devices on a LAN find each other's MAC address with ARP, which has no authentication: any " \
-    "host can claim any IP. This screen repeatedly tells the victim that the gateway's IP is at " \
-    "this device's MAC (and, two-way, tells the gateway the victim's IP is here), so the victim's " \
-    "upstream packets are steered to the ESP32 - the classic man-in-the-middle position.\n\n" \
-    "No IP forwarding is configured, so while it runs the victim's traffic stops here and its " \
-    "internet is effectively cut; pair it with the Sniffer to observe. On Stop the true MAC/IP " \
-    "bindings are re-advertised so the LAN recovers.\n\n" \
-    "Pick a victim from the LAN host list (run Rescan LAN or the Network screen to populate it). " \
+    "What it does: puts this device in the middle of another LAN host's internet connection, so " \
+    "its traffic flows through (or, here, stops at) the ESP32 instead of going straight to the " \
+    "router.\n\n" \
+    "Hosts on a LAN find each other's MAC address (the hardware address of a network card) with ARP " \
+    "- the Address Resolution Protocol, which has no authentication: any host can claim any IP. " \
+    "This screen repeatedly tells the victim that the gateway's IP (the router) is at this device's " \
+    "MAC, and two-way, tells the gateway that the victim's IP is here too, so the victim's upstream " \
+    "packets are steered to the ESP32 - the classic man-in-the-middle (MITM) position.\n\n" \
+    "No IP forwarding is set up, so while it runs the victim's traffic stops here and its internet " \
+    "is effectively cut (a foothold / disruption, not transparent relaying); pair it with the " \
+    "Sniffer to observe. On Stop the true MAC/IP bindings are re-advertised so the caches heal and " \
+    "the LAN recovers.\n\n" \
+    "Pick a victim from the LAN host list (run Rescan LAN, or the Network screen, to populate it). " \
     "Works only on your own local network. Authorized testing only."
 
 lv_obj_t *ui_arp_create(void)
