@@ -32,7 +32,7 @@ app_settings_t g_settings = {
     .fl_zoom = 8,
     .fl_style = 0,
     .fl_interval_s = 15,
-    .fl_labels = true,
+    .fl_labels = false,    /* device map: tap an aircraft for its info; web has labels on by default */
     .fl_city = "",
     .fl_loc_ssid = "",
     .fl_key = "",
@@ -50,6 +50,7 @@ app_settings_t g_settings = {
     .sat_pick = 0x1f,       /* ISS, Tiangong, Hubble, BlueWalker 3, Envisat */
     .fl_units = 0,          /* metric */
     .wallpaper = 0,         /* no dashboard wallpaper */
+    .wallpaper_img = "",    /* no image wallpaper */
 };
 
 void app_settings_load(void)

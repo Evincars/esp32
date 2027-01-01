@@ -60,6 +60,58 @@ void bt_broadcast_stop(void);
 bool bt_broadcast_running(void);
 uint32_t bt_broadcast_count(void);
 
+/* ---------------- advertisement spam (authorized testing only) ---------------- */
+/* Rapidly cycles crafted BLE advertisements (random address each time) that make
+   nearby phones/PCs pop a pairing/"device nearby" prompt. Many recent iOS/Android
+   builds ignore the forgeries, so coverage depends on the target's OS version. */
+typedef enum {
+    BT_SPAM_APPLE,     /* Apple proximity pairing (iOS popups) */
+    BT_SPAM_SWIFTPAIR, /* Microsoft Swift Pair (Windows) */
+    BT_SPAM_FASTPAIR,  /* Google Fast Pair (Android) */
+    BT_SPAM_ALL,       /* rotate through all three */
+    BT_SPAM_MODES,
+} bt_spam_mode_t;
+extern const char *const BT_SPAM_NAMES[BT_SPAM_MODES];
+
+bool bt_spam_start(int mode);
+void bt_spam_stop(void);
+bool bt_spam_running(void);
+uint32_t bt_spam_count(void);
+int bt_spam_mode(void);
+
+/* ---------------- Bad BLE (DuckyScript over BLE HID, authorized testing only) ----
+   Advertises as a Bluetooth Low Energy HID keyboard. When a host (phone/PC) pairs
+   and subscribes to the input report, the stored DuckyScript payload is typed out.
+   Supports: REM, STRING, DELAY, DEFAULTDELAY/DEFAULT_DELAY, ENTER/TAB/ESC/SPACE/
+   BACKSPACE/DELETE, arrows, HOME/END/PAGEUP/PAGEDOWN, CAPSLOCK, F1-F12, and the
+   GUI/WINDOWS/CTRL/ALT/SHIFT modifier combos (US keymap). Needs no extra hardware;
+   whether a target accepts an unattended keyboard depends on its pairing policy. */
+typedef enum {
+    BADBLE_IDLE,
+    BADBLE_ADVERTISING, /* waiting for a host to connect */
+    BADBLE_CONNECTED,   /* connected, waiting for the host to subscribe */
+    BADBLE_RUNNING,     /* typing the payload */
+    BADBLE_DONE,        /* payload finished */
+} badble_state_t;
+
+typedef struct {
+    bool active;
+    int state; /* badble_state_t */
+    bool notify_ready;
+    uint32_t keys_sent;
+    uint32_t total_keys;
+    char adv_name[32];
+} badble_status_t;
+
+/* ducky = the DuckyScript text (copied, <=1023 bytes); adv_name = advertised
+   keyboard name (nullptr -> "BLE Keyboard"). Returns false if BLE isn't ready or
+   Bad BLE is already running. */
+bool bt_badble_start(const char *ducky, const char *adv_name);
+void bt_badble_stop(void);
+bool bt_badble_running(void);
+void bt_badble_status(badble_status_t *out);
+const char *bt_badble_state_str(int state);
+
 /* ---------------- helpers ---------------- */
 const char *bt_company_name(uint16_t id);
 const char *bt_appearance_name(uint16_t appearance);

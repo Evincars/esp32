@@ -569,6 +569,75 @@ canvas#frmap.drag{cursor:grabbing}
       <div class="ctlrow"><input id="t-bcnname" placeholder="SSID prefix (FreeWiFi)" style="width:160px"><button id="t-bcn" data-f="beacon">Start</button></div>
     </section>
     <section>
+      <h2>Deauth <span class="aside" id="t-dthstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Floods 802.11 deauth frames. Leave the target empty to hit <b>every scanned AP</b> (run a Scan first); or paste one BSSID + channel. 802.11w/WPA3 resist it.</p>
+      <div class="ctlrow" style="flex-wrap:wrap;gap:6px">
+        <input id="t-dthbssid" placeholder="BSSID (empty = all)" style="width:160px">
+        <input id="t-dthch" placeholder="ch" style="width:44px">
+        <button id="t-dth" data-f="deauth">Start</button>
+      </div>
+    </section>
+    <section>
+      <h2>Handshake <span class="aside" id="t-hsstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Captures the WPA 4-way handshake + PMKID to a <b>.pcap</b> on your capture drive (Files tab to download). Needs a target BSSID + channel; auto-deauth speeds it up.</p>
+      <div class="ctlrow" style="flex-wrap:wrap;gap:6px">
+        <input id="t-hsbssid" placeholder="BSSID" style="width:160px">
+        <input id="t-hsch" placeholder="ch" style="width:44px">
+        <label class="chk" style="font-size:12px"><input type="checkbox" id="t-hsdeauth"> auto-deauth</label>
+        <button id="t-hs" data-f="handshake">Start</button>
+      </div>
+      <p class="dim" id="t-hsinfo" style="font-size:11px;margin:6px 0 0"></p>
+    </section>
+    <section>
+      <h2>Probe / Karma <span class="aside" id="t-pkstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Karma answers clients' probe requests with a matching fake AP; Probe flood sprays probe requests for common SSIDs. Both transmit and drop this browser's link.</p>
+      <div class="ctlrow">
+        <button id="t-karma">Karma</button>
+        <button id="t-probe">Probe flood</button>
+        <button id="t-pkstop">Stop</button>
+      </div>
+    </section>
+    <section>
+      <h2>BLE spam <span class="aside" id="t-bsstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Forges Apple / Windows / Android pairing adverts so nearby phones and PCs flash prompts. BLE only (not Wi-Fi). Newer OS builds ignore much of it.</p>
+      <div class="ctlrow">
+        <select id="t-bssub">
+          <option value="3">All</option>
+          <option value="0">Apple iOS</option>
+          <option value="1">Windows SwiftPair</option>
+          <option value="2">Android FastPair</option>
+        </select>
+        <button id="t-bs">Start</button>
+      </div>
+    </section>
+    <section>
+      <h2>Bad BLE <span class="aside" id="t-badstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Advertises as a Bluetooth keyboard; once a host pairs (Just Works, no PIN) it types the DuckyScript below. BLE only. Authorized testing only.</p>
+      <div class="ctlrow"><input id="t-badname" placeholder="advertised name (BLE Keyboard)" style="width:220px"></div>
+      <textarea id="t-badscript" rows="5" spellcheck="false" style="width:100%;margin-top:6px;font-family:monospace;font-size:12px;box-sizing:border-box" placeholder="DELAY 400&#10;GUI r&#10;DELAY 300&#10;STRING notepad&#10;ENTER"></textarea>
+      <div class="ctlrow" style="margin-top:6px"><button id="t-bad" data-f="badble">Start</button></div>
+      <p class="dim" id="t-badinfo" style="font-size:11px;margin:6px 0 0"></p>
+    </section>
+    <section>
+      <h2>Pwnagotchi <span class="aside" id="t-pwnstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Passive: roams the channels and records WPA handshakes / PMKIDs clients emit, to a <b>.pcap</b> (Files tab to download). Never transmits, but monitor mode drops this browser's link.</p>
+      <div class="ctlrow"><span id="t-pwnface" style="font-family:monospace;font-size:15px"></span><button id="t-pwn" data-f="pwn">Start</button></div>
+      <p class="dim" id="t-pwninfo" style="font-size:11px;margin:6px 0 0"></p>
+    </section>
+    <section>
+      <h2>ARP spoof / MITM <span class="aside" id="t-arpstate"></span></h2>
+      <p class="dim" style="font-size:12px;margin:0 0 6px">Poisons a LAN host's ARP cache so its gateway traffic is redirected here (a MITM foothold — the victim's internet is cut while active). Caches heal on Stop. Your own network only.</p>
+      <div class="ctlrow">
+        <input id="t-arpip" placeholder="victim IP (192.168.1.x)" style="width:170px">
+        <input id="t-arpmac" placeholder="victim MAC (optional)" style="width:160px">
+      </div>
+      <div class="ctlrow" style="margin-top:6px">
+        <label class="chk" style="font-size:12px"><input type="checkbox" id="t-arptwo" checked> two-way (poison gateway too)</label>
+        <button id="t-arp" data-f="arp">Start</button>
+      </div>
+      <p class="dim" id="t-arpinfo" style="font-size:11px;margin:6px 0 0"></p>
+    </section>
+    <section>
       <h2>Rogue AP <span class="aside" id="t-rogstate"></span></h2>
       <p class="dim" style="font-size:12px;margin:0 0 6px">Opens a fake open network with a captive portal that logs what is typed. Authorized testing only.</p>
       <div class="ctlrow" style="margin-bottom:6px"><input id="t-rogname" placeholder="SSID (Free WiFi)" style="width:150px"><button id="t-rog" data-f="rogue">Start</button></div>
@@ -866,7 +935,7 @@ let pkView = store.get('pkView', 'all'), pkNoAck = store.get('pkNoAck', false);
 let tkSort = store.get('tkSort', {k: 'cpu', d: -1});
 
 async function get(url) { const r = await fetch(url, {cache: 'no-store'}); if (!r.ok) throw new Error(r.status); return r.json(); }
-async function post(url) { const r = await fetch(url, {method: 'POST'}); let j = {}; try { j = await r.json(); } catch (e) {} if (!r.ok || j.ok === false) throw new Error(j.error || r.status); return j; }
+async function post(url, body) { const o = {method: 'POST'}; if (body != null) o.body = body; const r = await fetch(url, o); let j = {}; try { j = await r.json(); } catch (e) {} if (!r.ok || j.ok === false) throw new Error(j.error || r.status); return j; }
 /* unified feature control: ctl('sniffer','start'), ctl('wifi','connect',{ssid,pass}) ... */
 function ctl(f, op, args) {
   let q = `/api/ctl?f=${encodeURIComponent(f)}&op=${encodeURIComponent(op)}`;
@@ -1090,6 +1159,40 @@ function renderTools(s) {
   $('#t-btstate').innerHTML = btOn
     ? `<span class="good">${[bt.scanning ? 'scanning (' + bt.scan + ')' : '', bt.periph ? 'advertising' : '', bt.broadcast ? 'broadcast' : '', bt.connected ? 'connected' : ''].filter(Boolean).join(' · ')}</span>`
     : '<span class="dim">idle</span>';
+  /* RF / attacks added to the web */
+  const dth = s.deauth || {}, hs = s.handshake || {}, krm = s.karma || {}, prb = s.probe || {}, bs = s.blespam || {};
+  $('#t-dthstate').innerHTML = chip(dth.running, dth.all ? `flood-all · ${dth.all} APs · ${dth.pps || 0}/s` : `ch${dth.channel} · ${dth.pps || 0}/s`, 'bad');
+  toolBtn('#t-dth', dth.running, 'Start');
+  $('#t-hsstate').innerHTML = chip(hs.running, `ch${hs.channel} · ${hs.eapol || 0} EAPOL`, 'bad');
+  toolBtn('#t-hs', hs.running, 'Start');
+  $('#t-hsinfo').innerHTML = hs.running
+    ? `${hs.eapol || 0} EAPOL · ${hs.bursts || 0} bursts · ${hs.bytes < 1048576 ? ((hs.bytes / 1024) | 0) + ' KB' : (hs.bytes / 1048576).toFixed(1) + ' MB'} → <code>${esc((hs.file || '').split('/').pop() || '—')}</code>`
+    : '';
+  const pkOn = krm.running || prb.running;
+  $('#t-pkstate').innerHTML = pkOn
+    ? `<span class="bad">${krm.running ? 'karma · ' + (krm.ssids || 0) + ' SSIDs' : 'probe · ' + (prb.pps || 0) + '/s'}</span>`
+    : '<span class="dim">off</span>';
+  const SPN = ['Apple iOS', 'Windows SwiftPair', 'Android FastPair', 'All'];
+  $('#t-bsstate').innerHTML = chip(bs.running, `${SPN[bs.mode] || 'spam'} · ${bs.ads || 0} ads`, 'bad');
+  toolBtn('#t-bs', bs.running, 'Start');
+  const pwn = s.pwn || {};
+  $('#t-pwnstate').innerHTML = chip(pwn.running, `ch${pwn.channel} · ${pwn.eapol || 0} caught`, 'good');
+  toolBtn('#t-pwn', pwn.running, 'Start');
+  $('#t-pwnface').textContent = pwn.running ? (pwn.face || '') : '';
+  $('#t-pwninfo').innerHTML = pwn.running
+    ? `${pwn.eapol || 0} EAPOL · ${pwn.uptime || 0}s · ${pwn.bytes < 1048576 ? ((pwn.bytes / 1024) | 0) + ' KB' : (pwn.bytes / 1048576).toFixed(1) + ' MB'} → <code>${esc((pwn.file || '').split('/').pop() || '—')}</code>`
+    : '';
+  const arp = s.arp || {}, bad = s.badble || {};
+  $('#t-arpstate').innerHTML = chip(arp.running, `${esc(arp.victim || '')} ${arp.two_way ? '⇄' : '→'} ${arp.packets || 0} sent`, 'bad');
+  toolBtn('#t-arp', arp.running, 'Start');
+  $('#t-arpinfo').innerHTML = arp.running
+    ? `victim <code>${esc(arp.victim)}</code> ${arp.two_way ? '⇄' : '→'} gateway <code>${esc(arp.gateway)}</code> · ${arp.packets || 0} forged replies`
+    : '';
+  $('#t-badstate').innerHTML = chip(bad.active, `${esc(bad.statestr || '')} · ${bad.keys || 0}/${bad.total || 0}`, 'bad');
+  toolBtn('#t-bad', bad.active, 'Start');
+  $('#t-badinfo').innerHTML = bad.active
+    ? `${esc(bad.statestr || '')}${bad.notify ? ' · subscribed' : ''} · as <code>${esc(bad.name || '')}</code> · ${bad.keys || 0}/${bad.total || 0} keys`
+    : '';
   /* capture toggle (Capture tab) tracks the live sniffer state */
   const sn = s.sniffer;
   if (sn && $('#pktoggle')) {
@@ -2262,6 +2365,59 @@ $('#t-btscan').addEventListener('click', async () => { try { await ctl('bt', 'st
 $('#t-btperiph').addEventListener('click', async () => { try { await ctl('bt', 'start', {mode: 'periph'}); await status(); } catch (e) { alert(e.message); } });
 $('#t-btbcast').addEventListener('click', async () => { try { await ctl('bt', 'start', {mode: 'broadcast'}); await status(); } catch (e) { alert(e.message); } });
 $('#t-btstop').addEventListener('click', async () => { try { await ctl('bt', 'stop'); await status(); } catch (e) { alert(e.message); } });
+$('#t-dth').addEventListener('click', async e => {
+  const stop = e.target.dataset.on;
+  if (!stop && !confirm('Deauth floods 802.11 frames and will drop this browser\'s Wi-Fi link. Continue?')) return;
+  const b = $('#t-dthbssid').value.trim(), ch = $('#t-dthch').value.trim();
+  try { await (stop ? ctl('deauth', 'stop') : ctl('deauth', 'start', b ? {bssid: b, ch: ch || 0} : {})); await status(); }
+  catch (err) { alert(err.message); }
+});
+$('#t-hs').addEventListener('click', async e => {
+  if (e.target.dataset.on) { try { await ctl('handshake', 'stop'); await status(); } catch (err) { alert(err.message); } return; }
+  const b = $('#t-hsbssid').value.trim(), ch = $('#t-hsch').value.trim();
+  if (!b || !ch) { alert('Enter the target BSSID and channel (from the Scan tab).'); return; }
+  if ($('#t-hsdeauth').checked && !confirm('Auto-deauth will drop this browser\'s Wi-Fi link. Continue?')) return;
+  try { await ctl('handshake', 'start', {bssid: b, ch, deauth: $('#t-hsdeauth').checked ? 1 : 0}); await status(); }
+  catch (err) { alert(err.message); }
+});
+$('#t-karma').addEventListener('click', async () => {
+  if (!confirm('Karma transmits and will drop this browser\'s Wi-Fi link. Continue?')) return;
+  try { await ctl('karma', 'start'); await status(); } catch (e) { alert(e.message); }
+});
+$('#t-probe').addEventListener('click', async () => {
+  if (!confirm('Probe flood transmits and will drop this browser\'s Wi-Fi link. Continue?')) return;
+  try { await ctl('probe', 'start'); await status(); } catch (e) { alert(e.message); }
+});
+$('#t-pkstop').addEventListener('click', async () => { try { await ctl('karma', 'stop'); await ctl('probe', 'stop'); await status(); } catch (e) { alert(e.message); } });
+$('#t-bs').addEventListener('click', async e => {
+  const stop = e.target.dataset.on;
+  try { await (stop ? ctl('bt', 'stop', {mode: 'spam'}) : ctl('bt', 'start', {mode: 'spam', sub: $('#t-bssub').value})); await status(); }
+  catch (err) { alert(err.message); }
+});
+$('#t-pwn').addEventListener('click', async e => {
+  const stop = e.target.dataset.on;
+  if (!stop && !confirm('Pwnagotchi monitors in the background and drops this browser\'s Wi-Fi link. Continue?')) return;
+  try { await ctl('pwn', stop ? 'stop' : 'start'); await status(); } catch (err) { alert(err.message); }
+});
+$('#t-arp').addEventListener('click', async e => {
+  if (e.target.dataset.on) { try { await ctl('arp', 'stop'); await status(); } catch (err) { alert(err.message); } return; }
+  const ip = $('#t-arpip').value.trim(), mac = $('#t-arpmac').value.trim();
+  if (!ip) { alert('Enter the victim\'s IP (from the Network tab\'s LAN hosts).'); return; }
+  if (!confirm('ARP spoofing redirects the victim\'s gateway traffic here and cuts its internet while active. Your own network only. Continue?')) return;
+  const args = {ip, two: $('#t-arptwo').checked ? 1 : 0};
+  if (mac) args.mac = mac;
+  try { await ctl('arp', 'start', args); await status(); } catch (err) { alert(err.message); }
+});
+$('#t-bad').addEventListener('click', async e => {
+  if (e.target.dataset.on) { try { await ctl('badble', 'stop'); await status(); } catch (err) { alert(err.message); } return; }
+  const script = $('#t-badscript').value, name = $('#t-badname').value.trim();
+  if (!script.trim()) { alert('Enter a DuckyScript payload (e.g. STRING hello).'); return; }
+  if (script.length > 1023) { alert('Payload too large (max 1 KB).'); return; }
+  if (!confirm('Bad BLE advertises as a keyboard and types this once a host pairs. Only on devices you own or may test. Continue?')) return;
+  let q = `/api/ctl?f=badble&op=start`;
+  if (name) q += `&name=${encodeURIComponent(name)}`;
+  try { await post(q, script); await status(); } catch (err) { alert(err.message); }
+});
 
 /* FTP log poller — cumulative in the DOM so the user sees everything since
    they loaded the page, not just the last 32. Each line gets a color hint

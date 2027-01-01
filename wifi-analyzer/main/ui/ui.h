@@ -26,6 +26,12 @@ void ui_theme_apply(int index);
 #define UI_WALLPAPER_COUNT 5
 extern const char *const UI_WALLPAPER_NAMES[UI_WALLPAPER_COUNT];
 
+/* Image wallpapers: PNGs the user drops in /sdcard/wallpapers or /flash/wallpapers.
+   ui_wallpaper_images fills `paths` (full path) and `names` (file name without the
+   .png) and returns the count, at most UI_WALLPAPER_IMG_MAX. */
+#define UI_WALLPAPER_IMG_MAX 12
+int ui_wallpaper_images(char paths[][64], char names[][40], int max);
+
 #define UI_COL_BG lv_color_hex(g_pal->bg)
 #define UI_COL_HEADER lv_color_hex(g_pal->header)
 #define UI_COL_CARD lv_color_hex(g_pal->surface)
@@ -79,6 +85,12 @@ typedef enum {
     UI_SCR_PING,
     UI_SCR_FLIGHTS,
     UI_SCR_WG,
+    UI_SCR_HANDSHAKE,
+    UI_SCR_KARMA,
+    UI_SCR_BLESPAM,
+    UI_SCR_PWN,
+    UI_SCR_ARP,
+    UI_SCR_BADBLE,
 } ui_screen_id_t;
 
 /* Entry point: shows the splash (normal boots), then calibration if needed, then `start`. */
@@ -171,6 +183,12 @@ lv_obj_t *ui_sniffer_create(void);
 lv_obj_t *ui_packet_create(void);
 lv_obj_t *ui_deauth_create(void);
 lv_obj_t *ui_beacon_create(void);
+lv_obj_t *ui_handshake_create(void);
+lv_obj_t *ui_karma_create(void);
+lv_obj_t *ui_blespam_create(void);
+lv_obj_t *ui_pwn_create(void);
+lv_obj_t *ui_arp_create(void);
+lv_obj_t *ui_badble_create(void);
 lv_obj_t *ui_rogue_create(void);
 lv_obj_t *ui_csi_create(void);
 lv_obj_t *ui_locate_create(void);

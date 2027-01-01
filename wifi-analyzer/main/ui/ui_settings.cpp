@@ -82,9 +82,22 @@ static void on_palette(lv_event_t *e)
     lv_async_call(reload_async, nullptr);
 }
 
+/* image wallpapers listed after the procedural ones; filled when the screen builds */
+static char s_wp_paths[UI_WALLPAPER_IMG_MAX][64];
+static char s_wp_names[UI_WALLPAPER_IMG_MAX][40];
+static int s_wp_nimg;
+
 static void on_wallpaper(lv_event_t *e)
 {
-    g_settings.wallpaper = selected(e);
+    int idx = selected(e);
+    if (idx < UI_WALLPAPER_COUNT) {
+        g_settings.wallpaper = idx;
+        g_settings.wallpaper_img[0] = 0;
+    } else {
+        int i = idx - UI_WALLPAPER_COUNT;
+        if (i >= 0 && i < s_wp_nimg)
+            strlcpy(g_settings.wallpaper_img, s_wp_paths[i], sizeof(g_settings.wallpaper_img));
+    }
     app_settings_save();
     /* the dashboard is rebuilt from scratch next time it is opened, so it picks
        the wallpaper up on its own - nothing to reload here */
@@ -182,7 +195,7 @@ lv_obj_t *ui_settings_create(void)
     lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(content, 4, 0);
 
-    char opts[256] = "";
+    char opts[640] = "";
     for (int i = 0; i < UI_PALETTE_COUNT; i++) {
         strlcat(opts, UI_PALETTES[i].name, sizeof(opts));
         if (i < UI_PALETTE_COUNT - 1) strlcat(opts, "\n", sizeof(opts));
@@ -192,11 +205,21 @@ lv_obj_t *ui_settings_create(void)
 
     opts[0] = 0;
     for (int i = 0; i < UI_WALLPAPER_COUNT; i++) {
+        if (i) strlcat(opts, "\n", sizeof(opts));
         strlcat(opts, UI_WALLPAPER_NAMES[i], sizeof(opts));
-        if (i < UI_WALLPAPER_COUNT - 1) strlcat(opts, "\n", sizeof(opts));
     }
-    row = setting_row(content, "Dashboard wallpaper", "faint backdrop behind the tiles");
-    lv_obj_add_event_cb(row_dropdown(row, opts, g_settings.wallpaper < UI_WALLPAPER_COUNT ? g_settings.wallpaper : 0, 110),
+    /* append any PNGs found on SD / flash as extra wallpaper choices */
+    s_wp_nimg = ui_wallpaper_images(s_wp_paths, s_wp_names, UI_WALLPAPER_IMG_MAX);
+    for (int i = 0; i < s_wp_nimg; i++) {
+        strlcat(opts, "\n", sizeof(opts));
+        strlcat(opts, s_wp_names[i], sizeof(opts));
+    }
+    int wp_sel = g_settings.wallpaper < UI_WALLPAPER_COUNT ? g_settings.wallpaper : 0;
+    if (g_settings.wallpaper_img[0])
+        for (int i = 0; i < s_wp_nimg; i++)
+            if (!strcmp(s_wp_paths[i], g_settings.wallpaper_img)) { wp_sel = UI_WALLPAPER_COUNT + i; break; }
+    row = setting_row(content, "Dashboard wallpaper", "faint backdrop; drop PNGs in /sdcard/wallpapers");
+    lv_obj_add_event_cb(row_dropdown(row, opts, wp_sel, 110),
                         on_wallpaper, LV_EVENT_VALUE_CHANGED, nullptr);
 
     row = setting_row(content, "Brightness", "backlight");

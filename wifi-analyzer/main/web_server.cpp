@@ -58,6 +58,9 @@
 #include "spectrum.h"
 #include "ssh_server.h"
 #include "wifi_attack.h"
+#include "wifi_arp.h"
+#include "wifi_hs.h"
+#include "wifi_pwn.h"
 #include "sysmon.h"
 #include "time_sync.h"
 #include "ui/ui.h"
@@ -435,6 +438,56 @@ static esp_err_t h_status(httpd_req_t *req)
     j.fmt("\"bt\":{\"scanning\":%s,\"scan\":%d,\"periph\":%s,\"broadcast\":%s,\"connected\":%s},",
           bt_scanning() ? "true" : "false", bt_scan_count(), bt_peripheral_running() ? "true" : "false",
           bt_broadcast_running() ? "true" : "false", bt_connected() ? "true" : "false");
+    /* RF / attacks added to the web: deauth (single + flood-all), probe/karma,
+       handshake capture and BLE advert spam */
+    attack_status_t dth;
+    wifi_attack_deauth_status(&dth);
+    j.fmt("\"deauth\":{\"running\":%s,\"pps\":%lu,\"frames\":%lu,\"channel\":%d,\"all\":%d},",
+          dth.running ? "true" : "false", (unsigned long)dth.pps, (unsigned long)dth.frames,
+          dth.channel, wifi_attack_deauth_target_count());
+    attack_status_t krm, prb;
+    wifi_attack_karma_status(&krm);
+    wifi_attack_probe_status(&prb);
+    j.fmt("\"karma\":{\"running\":%s,\"ssids\":%d,\"frames\":%lu},",
+          krm.running ? "true" : "false", wifi_attack_karma_ssids(), (unsigned long)krm.frames);
+    j.fmt("\"probe\":{\"running\":%s,\"pps\":%lu,\"frames\":%lu},",
+          prb.running ? "true" : "false", (unsigned long)prb.pps, (unsigned long)prb.frames);
+    wifi_hs_status_t hss;
+    wifi_hs_status(&hss);
+    j.fmt("\"handshake\":{\"running\":%s,\"channel\":%d,\"eapol\":%lu,\"bursts\":%lu,\"deauth\":%s,\"bytes\":%llu,",
+          hss.running ? "true" : "false", hss.channel, (unsigned long)hss.eapol,
+          (unsigned long)hss.bursts, hss.auto_deauth ? "true" : "false", (unsigned long long)hss.pcap_bytes);
+    j.raw("\"ssid\":"); j.str(hss.ssid);
+    j.raw(",\"file\":"); j.str(hss.pcap_path);
+    j.raw("},");
+    j.fmt("\"blespam\":{\"running\":%s,\"mode\":%d,\"ads\":%lu},",
+          bt_spam_running() ? "true" : "false", bt_spam_mode(), (unsigned long)bt_spam_count());
+    wifi_pwn_status_t pwn;
+    wifi_pwn_status(&pwn);
+    j.fmt("\"pwn\":{\"running\":%s,\"channel\":%d,\"eapol\":%lu,\"uptime\":%lu,\"mood\":%d,\"bytes\":%llu,",
+          pwn.running ? "true" : "false", pwn.channel, (unsigned long)pwn.eapol,
+          (unsigned long)pwn.uptime_s, pwn.mood, (unsigned long long)pwn.pcap_bytes);
+    j.raw("\"face\":"); j.str(wifi_pwn_face(pwn.mood));
+    j.raw(",\"file\":"); j.str(pwn.pcap_path);
+    j.raw("},");
+    wifi_arp_status_t arp;
+    wifi_arp_status(&arp);
+    j.fmt("\"arp\":{\"running\":%s,\"two_way\":%s,\"packets\":%lu,", arp.running ? "true" : "false",
+          arp.two_way ? "true" : "false", (unsigned long)arp.packets);
+    j.fmt("\"victim\":\"%lu.%lu.%lu.%lu\",", (unsigned long)(arp.victim_ip & 0xff),
+          (unsigned long)((arp.victim_ip >> 8) & 0xff), (unsigned long)((arp.victim_ip >> 16) & 0xff),
+          (unsigned long)((arp.victim_ip >> 24) & 0xff));
+    j.fmt("\"gateway\":\"%lu.%lu.%lu.%lu\"},", (unsigned long)(arp.gateway_ip & 0xff),
+          (unsigned long)((arp.gateway_ip >> 8) & 0xff), (unsigned long)((arp.gateway_ip >> 16) & 0xff),
+          (unsigned long)((arp.gateway_ip >> 24) & 0xff));
+    badble_status_t bad;
+    bt_badble_status(&bad);
+    j.fmt("\"badble\":{\"active\":%s,\"state\":%d,\"notify\":%s,\"keys\":%lu,\"total\":%lu,",
+          bad.active ? "true" : "false", bad.state, bad.notify_ready ? "true" : "false",
+          (unsigned long)bad.keys_sent, (unsigned long)bad.total_keys);
+    j.raw("\"statestr\":"); j.str(bt_badble_state_str(bad.state));
+    j.raw(",\"name\":"); j.str(bad.adv_name);
+    j.raw("},");
     sniff_stats_t sns;
     sniffer_stats(&sns);
     j.fmt("\"sniffer\":{\"running\":%s,\"total\":%lu,\"paused\":%s},", sniffer_running() ? "true" : "false",
@@ -1865,6 +1918,17 @@ static esp_err_t h_ssh_help(httpd_req_t *req)
     return j.finish();
 }
 
+static bool parse_mac(const char *s, uint8_t out[6])
+{
+    int v[6];
+    if (sscanf(s, "%x:%x:%x:%x:%x:%x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6) return false;
+    for (int i = 0; i < 6; i++) {
+        if (v[i] < 0 || v[i] > 255) return false;
+        out[i] = (uint8_t)v[i];
+    }
+    return true;
+}
+
 /* POST /api/ctl?f=<feature>&op=<start|stop|...>&...
    One place to start/stop every feature the dashboard exposes. Note: starting an
    attack/AP feature (rogue, repeater, beacon) changes the Wi-Fi mode and will drop
@@ -1929,6 +1993,86 @@ static esp_err_t h_ctl(httpd_req_t *req)
             int count = (int)query_u32(req, "count", 24);
             return ctl_result(req, wifi_attack_beacon_start(prefix[0] ? prefix : "FreeWiFi", count), "could not start");
         }
+    } else if (!strcmp(f, "deauth")) {
+        if (stop) { wifi_attack_deauth_stop(); return ctl_result(req, true, nullptr); }
+        if (start) {
+            char bssid[20] = "";
+            if (query_str(req, "bssid", bssid, sizeof(bssid)) && bssid[0]) {
+                uint8_t b[6];
+                if (!parse_mac(bssid, b)) return ctl_result(req, false, "bad bssid");
+                return ctl_result(req, wifi_attack_deauth_start(b, (uint8_t)query_u32(req, "ch", 0), nullptr),
+                                  "could not start");
+            }
+            /* no target given: flood every scanned AP */
+            int na = wifi_mgr_get_aps(W->aps, WIFI_MAX_APS);
+            if (na < 1) return ctl_result(req, false, "no APs - run a scan first");
+            static wifi_deauth_target_t tg[WIFI_MAX_APS];
+            int n = na > ATTACK_MAX_TARGETS ? ATTACK_MAX_TARGETS : na;
+            for (int i = 0; i < n; i++) {
+                memcpy(tg[i].bssid, W->aps[i].bssid, 6);
+                tg[i].channel = W->aps[i].primary;
+            }
+            return ctl_result(req, wifi_attack_deauth_all_start(tg, n), "could not start");
+        }
+    } else if (!strcmp(f, "probe")) {
+        if (stop) { wifi_attack_probe_stop(); return ctl_result(req, true, nullptr); }
+        if (start) return ctl_result(req, wifi_attack_probe_start("WiFi", 0), "could not start");
+    } else if (!strcmp(f, "karma")) {
+        if (stop) { wifi_attack_karma_stop(); return ctl_result(req, true, nullptr); }
+        if (start) return ctl_result(req, wifi_attack_karma_start(), "could not start");
+    } else if (!strcmp(f, "pwn")) {
+        if (stop) { wifi_pwn_stop(); return ctl_result(req, true, nullptr); }
+        if (start) return ctl_result(req, wifi_pwn_start(), "could not start (radio busy?)");
+    } else if (!strcmp(f, "handshake")) {
+        if (stop) { wifi_hs_stop(); return ctl_result(req, true, nullptr); }
+        if (start) {
+            char bssid[20] = "";
+            uint8_t b[6];
+            if (!query_str(req, "bssid", bssid, sizeof(bssid)) || !parse_mac(bssid, b))
+                return ctl_result(req, false, "bssid required");
+            int ch = (int)query_u32(req, "ch", 0);
+            if (ch < 1 || ch > 14) return ctl_result(req, false, "ch 1..14 required");
+            char ssid[33] = "";
+            query_str(req, "ssid", ssid, sizeof(ssid));
+            return ctl_result(req, wifi_hs_start(b, ssid, (uint8_t)ch, query_u32(req, "deauth", 0) != 0),
+                              "could not start (radio busy?)");
+        }
+    } else if (!strcmp(f, "arp")) {
+        if (stop) { wifi_arp_stop(); return ctl_result(req, true, nullptr); }
+        if (start) {
+            char ipq[20] = "";
+            if (!query_str(req, "ip", ipq, sizeof(ipq)) || !ipq[0]) return ctl_result(req, false, "ip required");
+            uint32_t ip = inet_addr(ipq);
+            if (ip == INADDR_NONE) return ctl_result(req, false, "bad ip");
+            uint8_t mac[6] = {0};
+            char macq[20] = "";
+            if (query_str(req, "mac", macq, sizeof(macq)) && macq[0]) parse_mac(macq, mac);
+            bool two = query_u32(req, "two", 1) != 0;
+            return ctl_result(req, wifi_arp_start(ip, mac, two), "could not start (not connected / MAC unresolved?)");
+        }
+    } else if (!strcmp(f, "badble")) {
+        if (stop) { bt_badble_stop(); return ctl_result(req, true, nullptr); }
+        if (start) {
+            char name[32] = "";
+            query_str(req, "name", name, sizeof(name));
+            size_t clen = req->content_len; /* the DuckyScript arrives in the POST body */
+            if (clen > 1023) return ctl_result(req, false, "payload too large (max 1 KB)");
+            char *script = nullptr;
+            if (clen > 0) {
+                script = (char *)heap_caps_calloc(1, clen + 1, MALLOC_CAP_SPIRAM);
+                if (!script) return ctl_result(req, false, "out of memory");
+                size_t got = 0;
+                while (got < clen) {
+                    int r = httpd_req_recv(req, script + got, clen - got);
+                    if (r <= 0) { free(script); return ctl_result(req, false, "body read failed"); }
+                    got += r;
+                }
+            }
+            bool ok = bt_badble_start(script ? script : "DELAY 400\nSTRING Hello from an ESP32-S3 BLE keyboard.\n",
+                                      name[0] ? name : nullptr);
+            free(script);
+            return ctl_result(req, ok, "could not start (BLE busy?)");
+        }
     } else if (!strcmp(f, "rogue")) {
         /* ?src=none|flash|sd [&dir=folder] chooses the captive-portal source and
            persists it; op=portal just saves the choice, start also applies it */
@@ -1963,13 +2107,15 @@ static esp_err_t h_ctl(httpd_req_t *req)
             if (!strcmp(mode, "scan")) return ctl_result(req, bt_scan_start(), "could not start");
             if (!strcmp(mode, "periph")) return ctl_result(req, bt_peripheral_start(nullptr), "could not start");
             if (!strcmp(mode, "broadcast")) return ctl_result(req, bt_broadcast_start(), "could not start");
-            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"mode must be scan, periph or broadcast\"}");
+            if (!strcmp(mode, "spam")) return ctl_result(req, bt_spam_start((int)query_u32(req, "sub", BT_SPAM_ALL)), "could not start");
+            return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"mode must be scan, periph, broadcast or spam\"}");
         }
         if (stop) {
             if (!strcmp(mode, "scan")) bt_scan_stop();
             else if (!strcmp(mode, "periph")) bt_peripheral_stop();
             else if (!strcmp(mode, "broadcast")) bt_broadcast_stop();
-            else { bt_scan_stop(); bt_broadcast_stop(); }
+            else if (!strcmp(mode, "spam")) bt_spam_stop();
+            else { bt_scan_stop(); bt_broadcast_stop(); bt_spam_stop(); }
             return ctl_result(req, true, nullptr);
         }
     } else if (!strcmp(f, "wifi")) {

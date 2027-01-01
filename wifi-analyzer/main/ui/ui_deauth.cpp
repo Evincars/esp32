@@ -7,11 +7,13 @@
 #include "esp_attr.h"
 
 static struct {
-    lv_obj_t *dd, *state, *btn, *btn_lbl, *v_frames, *v_pps, *v_ch, *warn;
+    lv_obj_t *dd, *state, *btn, *btn_lbl, *v_frames, *v_pps, *v_ch, *warn, *sw_all;
     wifi_ap_record_t aps[WIFI_MAX_APS];
     int ap_count;
     uint32_t seen_gen;
 } S EXT_RAM_BSS_ATTR;
+
+static wifi_deauth_target_t s_tg[WIFI_MAX_APS];
 
 static void fill_dropdown(void)
 {
@@ -47,12 +49,32 @@ static void update(lv_timer_t *)
     lv_label_set_text_fmt(S.v_frames, "%lu", (unsigned long)st.frames);
     lv_label_set_text_fmt(S.v_pps, "%lu/s", (unsigned long)st.pps);
     lv_label_set_text_fmt(S.v_ch, "%d", st.channel);
-    if (on) lv_obj_add_state(S.dd, LV_STATE_DISABLED);
+    bool all = S.sw_all && lv_obj_has_state(S.sw_all, LV_STATE_CHECKED);
+    if (on || all) lv_obj_add_state(S.dd, LV_STATE_DISABLED);
     else lv_obj_remove_state(S.dd, LV_STATE_DISABLED);
+    if (S.sw_all) {
+        if (on) lv_obj_add_state(S.sw_all, LV_STATE_DISABLED);
+        else lv_obj_remove_state(S.sw_all, LV_STATE_DISABLED);
+    }
 }
 
 static void do_start(void)
 {
+    if (S.sw_all && lv_obj_has_state(S.sw_all, LV_STATE_CHECKED)) {
+        if (S.ap_count < 1) {
+            ui_toast("No APs - run Scanner", UI_COL_BAD);
+            return;
+        }
+        int n = S.ap_count > ATTACK_MAX_TARGETS ? ATTACK_MAX_TARGETS : S.ap_count;
+        for (int i = 0; i < n; i++) {
+            memcpy(s_tg[i].bssid, S.aps[i].bssid, 6);
+            s_tg[i].channel = S.aps[i].primary;
+        }
+        if (!wifi_attack_deauth_all_start(s_tg, n))
+            ui_toast("Could not start", UI_COL_BAD);
+        update(nullptr);
+        return;
+    }
     int sel = lv_dropdown_get_selected(S.dd);
     if (sel < 0 || sel >= S.ap_count) {
         ui_toast("Pick a target AP first", UI_COL_BAD);
@@ -71,8 +93,9 @@ static void on_toggle(lv_event_t *)
         update(nullptr);
     } else {
         ui_confirm("Deauth flood",
-                   "Disconnects clients from the selected AP. Only use on networks you are "
-                   "authorized to test. This drops your own Wi-Fi link.",
+                   "Disconnects clients from the selected AP (or every nearby AP in flood-all "
+                   "mode). Only use on networks you are authorized to test. This drops your own "
+                   "Wi-Fi link.",
                    "Start", UI_COL_BAD, do_start);
     }
 }
@@ -115,6 +138,16 @@ lv_obj_t *ui_deauth_create(void)
     lv_obj_set_width(S.dd, LV_PCT(100));
     fill_dropdown();
     S.seen_gen = wifi_mgr_scan_gen();
+
+    /* flood-all toggle: deauth every scanned AP, hopping channels */
+    lv_obj_t *allrow = lv_obj_create(content);
+    lv_obj_remove_style_all(allrow);
+    lv_obj_set_width(allrow, LV_PCT(100));
+    lv_obj_set_height(allrow, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(allrow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(allrow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_label(allrow, &lv_font_montserrat_12, UI_COL_TEXT, "Flood all nearby APs");
+    S.sw_all = lv_switch_create(allrow);
 
     lv_obj_t *card = ui_card(content);
     lv_obj_set_width(card, LV_PCT(100));

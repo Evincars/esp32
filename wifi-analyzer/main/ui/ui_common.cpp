@@ -318,6 +318,12 @@ static lv_obj_t *create_screen(ui_screen_id_t id)
     case UI_SCR_PACKET: return ui_packet_create();
     case UI_SCR_DEAUTH: return ui_deauth_create();
     case UI_SCR_BEACON: return ui_beacon_create();
+    case UI_SCR_HANDSHAKE: return ui_handshake_create();
+    case UI_SCR_KARMA: return ui_karma_create();
+    case UI_SCR_BLESPAM: return ui_blespam_create();
+    case UI_SCR_PWN: return ui_pwn_create();
+    case UI_SCR_ARP: return ui_arp_create();
+    case UI_SCR_BADBLE: return ui_badble_create();
     case UI_SCR_ROGUE: return ui_rogue_create();
     case UI_SCR_CSI: return ui_csi_create();
     case UI_SCR_LOCATE: return ui_locate_create();

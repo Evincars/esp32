@@ -1,6 +1,14 @@
 #include <cstdarg>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <ctime>
+#include <dirent.h>
+#include <strings.h>
+
+#include "esp_heap_caps.h"
+#define LODEPNG_NO_COMPILE_CPP
+#include "libs/lodepng/lodepng.h"
 
 #include "app_settings.h"
 #include "bt_mgr.h"
@@ -23,6 +31,9 @@
 #include "wifi_attack.h"
 #include "wifi_csi.h"
 #include "wifi_ftm.h"
+#include "wifi_hs.h"
+#include "wifi_pwn.h"
+#include "wifi_arp.h"
 #include "wifi_mgr.h"
 #include "wg_vpn.h"
 
@@ -44,6 +55,9 @@ static const tile_def_t TILES[] = {
     {"Sniffer", UI_SCR_SNIFFER, nullptr},
 
     {"Deauth", UI_SCR_DEAUTH, "RF / ATTACKS"}, {"Beacon spam", UI_SCR_BEACON, nullptr},
+    {"Handshake", UI_SCR_HANDSHAKE, nullptr},  {"Probe / Karma", UI_SCR_KARMA, nullptr},
+    {"BLE spam", UI_SCR_BLESPAM, nullptr},     {"Pwnagotchi", UI_SCR_PWN, nullptr},
+    {"ARP spoof", UI_SCR_ARP, nullptr},        {"Bad BLE", UI_SCR_BADBLE, nullptr},
     {"Rogue AP", UI_SCR_ROGUE, nullptr},       {"CSI Radar", UI_SCR_CSI, nullptr},
 
     {"Repeater", UI_SCR_REPEATER, "NETWORK TOOLS"}, {"MAC identity", UI_SCR_IDENTITY, nullptr},
@@ -264,6 +278,48 @@ static void update(lv_timer_t *)
             else set_value(i, dim, "idle");
             break;
         }
+        case UI_SCR_HANDSHAKE: {
+            wifi_hs_status_t st;
+            wifi_hs_status(&st);
+            if (st.running) set_value(i, UI_COL_BAD, "ch%d %lu EAPOL", st.channel, (unsigned long)st.eapol);
+            else set_value(i, dim, "capture");
+            break;
+        }
+        case UI_SCR_KARMA: {
+            attack_status_t st;
+            wifi_attack_karma_status(&st);
+            attack_status_t pp;
+            wifi_attack_probe_status(&pp);
+            if (st.running) set_value(i, UI_COL_BAD, "%d SSIDs", wifi_attack_karma_ssids());
+            else if (pp.running) set_value(i, UI_COL_BAD, "probe %lu/s", (unsigned long)pp.pps);
+            else set_value(i, dim, "lure");
+            break;
+        }
+        case UI_SCR_BLESPAM:
+            if (bt_spam_running()) set_value(i, UI_COL_BAD, "%s", BT_SPAM_NAMES[bt_spam_mode()]);
+            else set_value(i, dim, "off");
+            break;
+        case UI_SCR_PWN: {
+            wifi_pwn_status_t st;
+            wifi_pwn_status(&st);
+            if (st.running) set_value(i, UI_COL_GOOD, "ch%d  %lu caught", st.channel, (unsigned long)st.eapol);
+            else set_value(i, dim, "idle");
+            break;
+        }
+        case UI_SCR_ARP: {
+            wifi_arp_status_t st;
+            wifi_arp_status(&st);
+            if (st.running) set_value(i, UI_COL_BAD, "%lu sent", (unsigned long)st.packets);
+            else set_value(i, dim, "mitm");
+            break;
+        }
+        case UI_SCR_BADBLE: {
+            badble_status_t st;
+            bt_badble_status(&st);
+            if (st.active) set_value(i, UI_COL_BAD, "%s", bt_badble_state_str(st.state));
+            else set_value(i, dim, "hid");
+            break;
+        }
         case UI_SCR_ROGUE: {
             rogue_status_t st;
             rogue_ap_status(&st);
@@ -394,6 +450,85 @@ const char *const UI_WALLPAPER_NAMES[UI_WALLPAPER_COUNT] = {
     "None", "Code", "Matrix", "Hex dump", "Circuit",
 };
 
+/* ---- image wallpapers: PNGs from /sdcard/wallpapers or /flash/wallpapers ---- */
+
+int ui_wallpaper_images(char paths[][64], char names[][40], int max)
+{
+    const char *dirs[] = {"/sdcard/wallpapers", "/flash/wallpapers"};
+    int n = 0;
+    for (int di = 0; di < 2 && n < max; di++) {
+        DIR *d = opendir(dirs[di]);
+        if (!d) continue;
+        struct dirent *e;
+        while ((e = readdir(d)) && n < max) {
+            const char *nm = e->d_name;
+            int L = (int)strlen(nm);
+            if (L < 5 || strcasecmp(nm + L - 4, ".png") != 0) continue;
+            snprintf(paths[n], 64, "%s/%s", dirs[di], nm);
+            int cl = L - 4;
+            if (cl > 39) cl = 39;
+            memcpy(names[n], nm, cl);
+            names[n][cl] = 0;
+            n++;
+        }
+        closedir(d);
+    }
+    return n;
+}
+
+/* Decoded image wallpaper, cached across dashboard rebuilds so it is read and
+   decoded from disk only when the chosen file changes. */
+static uint16_t *s_wp_px;
+static lv_image_dsc_t s_wp_dsc;
+static char s_wp_loaded[64];
+
+static bool wp_load_image(const char *path)
+{
+    if (s_wp_px && strcmp(s_wp_loaded, path) == 0) return true; /* already cached */
+    if (s_wp_px) { heap_caps_free(s_wp_px); s_wp_px = nullptr; }
+    s_wp_loaded[0] = 0;
+
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long fn = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fn <= 0 || fn > 2 * 1024 * 1024) { fclose(f); return false; }
+    uint8_t *data = (uint8_t *)heap_caps_malloc((size_t)fn, MALLOC_CAP_SPIRAM);
+    if (!data) { fclose(f); return false; }
+    size_t rd = fread(data, 1, (size_t)fn, f);
+    fclose(f);
+    if (rd != (size_t)fn) { heap_caps_free(data); return false; }
+
+    unsigned char *img = nullptr;
+    unsigned tw = 0, th = 0;
+    unsigned err = lodepng_decode24(&img, &tw, &th, data, (size_t)fn);
+    heap_caps_free(data);
+    auto *db = (lv_draw_buf_t *)img; /* LVGL's lodepng returns a draw buffer (see maptiles.cpp) */
+    if (err || !db || !db->data || !tw || !th || db->data_size < (uint32_t)tw * th * 3) {
+        if (db) lv_draw_buf_destroy(db);
+        return false;
+    }
+    uint16_t *px = (uint16_t *)heap_caps_malloc((size_t)tw * th * 2, MALLOC_CAP_SPIRAM);
+    if (!px) { lv_draw_buf_destroy(db); return false; }
+    const uint8_t *s = db->data; /* packed RGB888, no row padding */
+    for (uint32_t i = 0; i < (uint32_t)tw * th; i++, s += 3)
+        px[i] = (uint16_t)(((s[0] & 0xF8) << 8) | ((s[1] & 0xFC) << 3) | (s[2] >> 3));
+    lv_draw_buf_destroy(db);
+
+    s_wp_px = px;
+    memset(&s_wp_dsc, 0, sizeof(s_wp_dsc));
+    s_wp_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    s_wp_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    s_wp_dsc.header.w = tw;
+    s_wp_dsc.header.h = th;
+    s_wp_dsc.header.stride = tw * 2;
+    s_wp_dsc.data = (const uint8_t *)px;
+    s_wp_dsc.data_size = (uint32_t)tw * th * 2;
+    strlcpy(s_wp_loaded, path, sizeof(s_wp_loaded));
+    return true;
+}
+
 static uint32_t wp_rnd(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s; }
 
 static lv_obj_t *wp_label(lv_obj_t *wp, int x, int y, const char *txt, lv_color_t col, lv_opa_t opa)
@@ -411,6 +546,16 @@ static lv_obj_t *wp_label(lv_obj_t *wp, int x, int y, const char *txt, lv_color_
    handful of LVGL labels / thin rectangles so it costs no image memory. */
 static void build_wallpaper(lv_obj_t *scr)
 {
+    /* an image wallpaper, if one is set and decodes, wins over the procedural styles */
+    if (g_settings.wallpaper_img[0] && wp_load_image(g_settings.wallpaper_img)) {
+        lv_obj_t *im = lv_image_create(scr);
+        lv_image_set_src(im, &s_wp_dsc);
+        lv_obj_set_pos(im, 0, 0);
+        lv_obj_remove_flag(im, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_move_background(im);
+        return;
+    }
+
     int style = g_settings.wallpaper;
     if (style <= 0 || style >= UI_WALLPAPER_COUNT) return;
 
@@ -539,8 +684,11 @@ lv_obj_t *ui_menu_create(void)
             lv_obj_t *hdr = lv_button_create(content);
             lv_obj_remove_style_all(hdr);
             lv_obj_set_width(hdr, LV_PCT(100));
-            lv_obj_set_height(hdr, 20);
-            lv_obj_set_style_pad_top(hdr, i ? 6 : 0, 0);
+            lv_obj_set_height(hdr, 22);
+            /* gap before a new category sits OUTSIDE the box (margin, not padding),
+               so the press highlight hugs the text instead of leaving the label
+               glued to the bottom edge with a bare top gap */
+            lv_obj_set_style_margin_top(hdr, i ? 8 : 0, 0);
             lv_obj_set_style_radius(hdr, UI_RADIUS_S, 0);
             lv_obj_set_style_bg_opa(hdr, LV_OPA_TRANSP, 0);
             /* press feedback so it reads as a tappable heading (fold / unfold) */
@@ -550,19 +698,20 @@ lv_obj_t *ui_menu_create(void)
             lv_obj_add_event_cb(hdr, on_cat_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)cat_idx);
 
             lv_obj_t *arrow = ui_label(hdr, &lv_font_montserrat_10, UI_COL_ACCENT, LV_SYMBOL_DOWN);
-            lv_obj_align(arrow, LV_ALIGN_LEFT_MID, 0, 2);
+            lv_obj_align(arrow, LV_ALIGN_LEFT_MID, 0, 0);
             s_cat_arrow[cat_idx] = arrow;
 
             lv_obj_t *cap = ui_label(hdr, &lv_font_montserrat_12, UI_COL_ACCENT, TILES[i].cat);
-            lv_obj_align(cap, LV_ALIGN_LEFT_MID, 14, 2);
+            lv_obj_align(cap, LV_ALIGN_LEFT_MID, 14, 0);
         }
         lv_obj_t *tile = lv_button_create(content);
         lv_obj_remove_style_all(tile);
         lv_obj_set_size(tile, tile_w, TILE_H);
         lv_obj_set_style_bg_color(tile, UI_COL_CARD, 0);
         lv_obj_set_style_bg_color(tile, UI_COL_CARD_HI, LV_STATE_PRESSED);
-        /* slightly translucent when a wallpaper is on, so it shows through faintly */
-        lv_obj_set_style_bg_opa(tile, g_settings.wallpaper ? 236 : LV_OPA_COVER, 0);
+        /* translucent when a wallpaper is on, so it shows through: a touch more for a
+           photo wallpaper (which is worth seeing) than for the faint procedural ones */
+        lv_obj_set_style_bg_opa(tile, g_settings.wallpaper_img[0] ? 212 : g_settings.wallpaper ? 236 : LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(tile, UI_COL_BORDER, 0);
         lv_obj_set_style_border_color(tile, UI_COL_ACCENT, LV_STATE_PRESSED);
         lv_obj_set_style_border_width(tile, 1, 0);

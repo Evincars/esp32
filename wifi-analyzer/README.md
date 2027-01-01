@@ -162,7 +162,8 @@ Built with ESP-IDF 6.1 and LVGL 9.2.
 - **Clock** - NTP time with a 60-tick seconds ring; time zone in Settings.
 - **Settings** - color palette (Graphite, Midnight, Ember, Nord, Dracula, Ocean, Forest, Synthwave, Terminal,
   Rose, Daylight, a neon **Cyberpunk** and **Taiga Light / Dark**), a **dashboard wallpaper** (None / Code / Matrix /
-  Hex dump / Circuit - drawn procedurally, so no image assets, and the tiles turn slightly translucent over it),
+  Hex dump / Circuit - drawn procedurally, so no image assets - plus any **PNG** you drop in `/sdcard/wallpapers`
+  or `/flash/wallpapers`, decoded once and cached; the tiles turn slightly translucent over it),
   brightness, auto-connect, scan interval, time zone, web dashboard at
   boot, RST shortcuts, touch calibration, forget saved networks, sleep now. The dashboard's category headers
   are collapsible (they highlight when pressed) and the collapse state is remembered across reboots. Long-running
@@ -186,8 +187,32 @@ the radar settings sheet), not out of it.
 
 - **Deauth** - sends 802.11 deauthentication frames to a chosen AP (broadcast or a selected BSSID) to test how
   resilient nearby clients are to disconnection. Pick a scanned AP, confirm, start/stop; shows frames sent and pps.
+  A **Flood all nearby APs** switch hops the channels and deauths every scanned network at once.
 - **Beacon spam** - broadcasts hundreds of fake access-point beacons (configurable count) so the area fills with
   bogus SSIDs. Confirm-gated; shows the beacon rate.
+- **Handshake** - captures WPA 4-way handshakes and PMKIDs for offline analysis. It locks the sniffer to the target
+  AP's channel, turns on the EAPOL filter and records every frame to a `.pcap` on your capture drive; an optional
+  **auto-deauth** briefly kicks clients so they re-handshake. Shows EAPOL count, deauth bursts and the growing file
+  size. Convert with `hcxpcapngtool` and attack offline with hashcat (nothing is cracked on the device); WPA3 /
+  802.11w resist it.
+- **Probe / Karma** - two lures in one screen. *Karma* listens for clients' directed probe requests and instantly
+  answers each with a matching beacon + probe response, so a device hunting for a remembered open network sees "its"
+  network here. *Probe flood* sprays probe requests for a long list of common SSIDs from ever-changing MACs, filling
+  nearby trackers with phantom clients. Both hop 1/6/11 and drop your own Wi-Fi link.
+- **BLE spam** - rapidly forges Apple proximity-pairing (iOS), Microsoft Swift Pair (Windows) and Google Fast Pair
+  (Android) advertisements, each from a fresh random address, so nearby phones/PCs flash pairing prompts. Uses BLE
+  only (not Wi-Fi); coverage depends on the target's OS version, as recent builds ignore much of it.
+- **Bad BLE** - turns the board into a Bluetooth Low Energy HID keyboard. Once a host pairs (Just Works, no PIN) and
+  subscribes, it plays back a **DuckyScript** payload - the same keystroke-injection language as a USB Rubber Ducky -
+  over the air. Supports `REM`, `STRING`, `DELAY`, `DEFAULTDELAY`, Enter/Tab/Esc/arrows/F-keys and `GUI`/`CTRL`/`ALT`/
+  `SHIFT` combos (US layout). Pick a built-in payload on the device, or POST a custom script from the web Tools tab.
+- **Pwnagotchi-style harvest** - passively roams the 2.4 GHz channels and records every WPA handshake / PMKID nearby
+  clients emit to a `.pcap` (Files tab to download), with a little mood face. Never transmits, but monitor mode drops
+  your own Wi-Fi link.
+- **ARP spoof / MITM** - poisons a LAN host's ARP cache (and, two-way, the gateway's) so the victim's gateway traffic
+  is redirected to the board - the classic man-in-the-middle position. With no IP forwarding set up the victim's
+  internet is cut while it runs (a foothold / disruption); pair it with the Sniffer to observe. On Stop it re-advertises
+  the true MAC/IP bindings so the LAN recovers. Pick a victim from the LAN host list. Your own network only.
 - **Rogue AP** - opens an open "free Wi-Fi" access point with a captive portal. A built-in DNS redirector points
   every lookup at the board, and a spoofed login page captures the credentials visitors type (social-engineering
   simulation). Editable SSID, live client/DNS/HTTP counters and a captured-credentials list. Starting it stops the
@@ -257,11 +282,14 @@ If the picture is mirrored or the colors look inverted, change `LCD_MIRROR_X`, `
 | `main/time_sync.*` | SNTP and time zones |
 | `main/portscan.*` | TCP connect scanner and banner grabbing |
 | `main/sniffer.*` | LAN (lwIP netif hook) and 802.11 (monitor mode) capture into a PSRAM ring |
-| `main/wifi_attack.*` | raw-frame deauth flood and beacon spam engine |
+| `main/wifi_attack.*` | raw-frame deauth (single + flood-all), beacon/probe spam and karma engine |
+| `main/wifi_hs.*` | WPA handshake / PMKID capture: sniffer (Air + EAPOL + pcap) + co-op deauth |
+| `main/wifi_pwn.*` | Pwnagotchi-style passive handshake harvest: channel-roaming sniffer + mood |
+| `main/wifi_arp.*` | ARP cache poisoning / MITM over the associated link (forged ARP replies, heals on stop) |
 | `main/rogue_ap.*` | open softAP, captive DNS redirector and credential-capturing portal |
 | `main/repeater.*` | APSTA range extender: NAPT router (armed once the SoftAP is up), per-side byte counters, client list |
 | `main/netid.*` | MAC identity: randomize STA/AP/BT MACs to an HP OUI, persisted and re-applied at boot |
-| `main/bt_mgr.*` | BLE (NimBLE): observer scan, Nordic-UART peripheral, broadcast RF test; coexists with Wi-Fi |
+| `main/bt_mgr.*` | BLE (NimBLE): observer scan, Nordic-UART peripheral, broadcast RF test, advert spam, Bad BLE HID keyboard (DuckyScript); coexists with Wi-Fi |
 | `main/ui/ui_bluetooth.cpp` | Bluetooth screen (Scan / Device / Broadcast tabs) |
 | `main/cli.*` | transport-agnostic command console (files, services, scan/hosts/ports/tv/sys...) used by SSH |
 | `main/flashfs.*`, `main/flashmap.*`, `main/fsops.*` | LittleFS on the internal flash; list of flash regions with used bytes; recursive delete |

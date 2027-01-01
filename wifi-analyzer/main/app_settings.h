@@ -66,6 +66,9 @@ typedef struct {
     uint8_t fl_units;       /* units.h: 0 metric (default), 1 aviation, 2 imperial */
     /* (appended later) */
     uint8_t wallpaper;      /* dashboard background, index into UI_WALLPAPER_NAMES (0 = none) */
+    /* (appended later) Full path of an image wallpaper, e.g. "/sdcard/wallpapers/neon.png".
+       When set and the file decodes, it overrides the procedural `wallpaper`. */
+    char wallpaper_img[64];
 } app_settings_t;
 
 /* capture_target values */
